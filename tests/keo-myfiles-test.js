@@ -46,7 +46,7 @@ const readWin = (frame) => frame.evaluate(() => {
     prev: flat(root.querySelector('.mf-prev').innerText), prevName: flat((root.querySelector('.mf-prev .mf-t') || {}).innerText), thumbImg: !!(th && th.querySelector('img')),
     strip: flat((root.querySelector('.mf-selbar') || {}).innerText), query: root.querySelector('[data-el=q]').value, sort: root.querySelector('.mf-sort').value,
     pressed: [...root.querySelectorAll('.mf-kinds button')].filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.innerText).join(),
-    kinds: [...root.querySelectorAll('.mf-kinds button')].map((b) => b.innerText).join(),
+    kinds: [...root.querySelectorAll('.mf-kinds button[data-act=kind]')].map((b) => b.innerText).join(),   // the kinds of file; Worlds and Wikis beside them leave for My worlds (tests/keo-worldsfiles-link-test.js)
     empty: flat((root.querySelector('.mf-empty') || {}).innerText), more: flat((root.querySelector('.mf-more') || {}).innerText), hasPoint: !!root.querySelector('.mf-point'),
     pop: flat((root.querySelector('.mf-pop') || {}).innerText), popItems: [...root.querySelectorAll('.mf-pop .mf-it')].map((i) => flat(i.innerText)),
     primaryDisabled: !!(root.querySelector('.mf-primary') || {}).disabled, size: (() => { const b = wins[0].renderContext().shapeNode.getBoundingClientRect(); return [Math.round(b.width), Math.round(b.height)]; })() };
