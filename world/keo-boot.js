@@ -187,11 +187,15 @@
 
   function openHomestar(session, warning) {
     lively.require('lively.identity.Homestar').toRun(function () {
-      lively.identity.Homestar.open({
-        handle: session.did, displayHandle: session.label, did: session.did,
-        viewer: { handle: session.did, did: session.did }, isOwner: true, profile: { displayName: session.label }
+      // The page shows the profile the person saved on this device (shell/keo-profile.js: name, picture, banner, bio, links, signs). If it
+      // cannot be read, the page still opens, with the webName alone as the name.
+      window.keo.call('profile.get').then(function (r) { return r && r.payload ? r.payload : null; }, function () { return null; }).then(function (saved) {
+        lively.identity.Homestar.open({
+          handle: session.did, displayHandle: session.label, did: session.did,
+          viewer: { handle: session.did, did: session.did }, isOwner: true, profile: saved || { displayName: session.label }
+        });
+        if (warning) $world.inform(warning);
       });
-      if (warning) $world.inform(warning);
       window.keo.call('prefs.get').then(function (p) { applyHomeTheme(p && p.homeTheme); }, function () {});
     });
   }

@@ -86,7 +86,7 @@
       }).then(function (yes) {
         if (!yes) throw new Error('Not removed: it was not confirmed.');
         return window.keoIdentity.remove({ did: did });
-      }).then(function () { return window.keoWorlds.purge(did); }).then(function () { return window.keoChatLog.purge(did); }).then(function () { return window.keoLibrary.purge(did); }).then(function () { return window.keoContacts.purge(did); }).then(function () { return window.keoWiki.purge(did); }).then(function () {
+      }).then(function () { return window.keoWorlds.purge(did); }).then(function () { return window.keoChatLog.purge(did); }).then(function () { return window.keoLibrary.purge(did); }).then(function () { return window.keoContacts.purge(did); }).then(function () { return window.keoWiki.purge(did); }).then(function () { return window.keoProfile.purge(did); }).then(function () {
         return window.keoIdentity.current();
       }).then(function (s) {
         if (!s || s.did !== did) return true;
@@ -197,6 +197,10 @@
       });
     },
     // The identity's own small settings (encrypted with its worlds): only the names keo-worlds.js allows.
+    // The identity's own profile (keo-profile.js): name, bio, picture, links and the rest of what the profile window shows, kept sealed on this
+    // device. The shell checks every field and refuses what is not one; nothing is sent anywhere. Signed in only.
+    'profile.get': function () { return window.keoProfile.get(); },
+    'profile.set': function (a) { return window.keoProfile.set(a.payload); },
     'prefs.get': function () { return window.keoWorlds.prefsGet(); },
     'prefs.set': function (a) { return window.keoWorlds.prefsSet({ key: a.key, value: a.value }); },
     // A link that leaves keo (keo-links.js): what the address says (nothing is fetched), then opening it in a new tab with no referrer. The world
