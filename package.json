@@ -24,7 +24,8 @@
     "test:wikistore": "node tests/keo-wikistore-test.js",
     "test:wikipages": "node tests/keo-wikipages-test.js",
     "test:wikiexport": "node tests/keo-wikiexport-test.js",
-    "test:profile": "node tests/keo-profile-test.js"
+    "test:profile": "node tests/keo-profile-test.js",
+    "test:badges": "node tests/keo-badges-test.js"
   },
   "devDependencies": {
     "jsqr": "1.4.0",
