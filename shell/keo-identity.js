@@ -6,8 +6,8 @@
 //   1. a passkey is created under the extension's own origin (rpId = the extension id), asking for the PRF extension;
 //   2. a random 32-byte `accountSecret` (HMAC key) is generated, and from it the discovery key (Ed25519, keo-did.js);
 //   3. a per-device ECDSA key is generated NON-extractable;
-//   4. the inception event is built (authority = the new passkey, discovery = the Ed25519 public key, next = null) and
-//      hashed; the DID is did:keo:<discovery key>:<that hash>;
+//   4. the inception event is built (authority = the new passkey, discovery = the Ed25519 public key, the first mail key made
+//      from the secret, next = null) and hashed; the DID is did:keo:<discovery key>:<that hash>;
 //   5. the new passkey signs the hash (a WebAuthn assertion whose challenge is H(e)); the same ceremony returns the PRF
 //      output if step 1 did not; the discovery key signs it too (proof of possession);
 //   6. the signed inception is verified (keo-did.js verifyInception) before anything is stored;
@@ -29,6 +29,12 @@
   var enc = new TextEncoder();
   var SALT = enc.encode('keo-unlock-v1');          // PRF input; a label, not a secret (kept from the 9.4g prototype)
   var DB_NAME = 'keo-identities', STORE = 'identities';
+  // A new identity carries its first mail key (keo-mailkey.js, version 1) in its inception, so nobody has to publish one later and no
+  // log needs the `set-encryption-key` event (which an older build refuses: see MAIL_KEY_PUBLISH_ENABLED below). An older build reading
+  // such a log verifies it and ignores the member, which is why this can be on (checked in tests/keo-mailkey-wire-test.js against the keo-did.js
+  // of the commit before the mail key). It is a constant only so that a test can make an identity the way an older build did (a copy of
+  // the package with it false), to test publishing the first key. Never a parameter: nothing a world sends may decide it.
+  var MAIL_KEY_IN_INCEPTION = true;
 
   // ---- storage: one record per identity, keyed by DID --------------------------------------------------------------
   function openDb() {
@@ -144,6 +150,8 @@
     var label = cleanLabel(opts.label);
     var rpId;                                        // what the passkey is bound to; read from the creation response below
     var diag = [];
+    // Before any passkey is made: an identity without its key would need the later event, and a passkey left behind by a refusal here is clutter.
+    if (MAIL_KEY_IN_INCEPTION && (!window.keoMailKey || !window.keoMlkem)) throw new Error('The mail key code is not loaded in this page, so an identity cannot be made.');
 
     // 1. the passkey. rp.id is omitted on purpose: the default is this origin's host, i.e. the extension id.
     var cred = await ceremony(diag, 'creating the passkey', function () { return navigator.credentials.create({ publicKey: {
@@ -167,6 +175,7 @@
 
     // 4. the inception event and the DID
     var now = new Date().toISOString();
+    var mailEntry = MAIL_KEY_IN_INCEPTION ? await window.keoMailKey.entryFor(secret, 1) : null;   // public part only: { alg, version: 1, key }
     var inception = { v: 1, type: 'inception', seq: 0, prev: null, time: now, state: {
       authority: { threshold: 1, keys: [{ id: credentialId, jwk: authJwk, rpId: rpId, kind: attachment === 'cross-platform' ? 'security-key' : 'platform', addedAt: now }] },
       next: null,
@@ -175,6 +184,7 @@
       recovery: { guardians: [], threshold: 2, delayDays: 3 },
       discovery: { key: disc.publicZ32, version: 1 },
       services: [], claims: { handles: [] }, revoked: [] } };
+    if (mailEntry) inception.state.encryption = mailEntry;
     var H = await kd.eventHash(inception);
     var did = kd.didFor(disc.publicZ32, kd.b64u(H));
 
