@@ -726,8 +726,11 @@
   // TWO passkey prompts, not one (enrollGrant needs one because its event is known beforehand): the event carries the public key, which can
   // only be made from the account secret, which only the first prompt unlocks (the PRF output); the second signs the event's hash. Nothing is
   // written until the finished log verifies, and a refusal before the first prompt (the switch, the clock, a key already published) asks for
-  // no passkey at all. Only the FIRST key is published here: a second version would be made from the same secret, so it would protect
-  // nothing the first does not, and it uses up one of the few versions a log may hold (keo-did.js ENCRYPTION_VERSIONS_MAX).
+  // no passkey at all. This is for an identity made before new ones carried their first key in the inception (MAIL_KEY_IN_INCEPTION).
+  // Only the FIRST key is published here. A second version made from the same secret adds no secrecy against a stolen secret (whoever
+  // has the secret derives every version), but it IS the repair when a log publishes a key this device did not make, because a sender uses
+  // the latest version (mailKeyCheck says when that has happened). It is not built; it would use up one of the few versions a log may hold
+  // (keo-did.js ENCRYPTION_VERSIONS_MAX).
   async function publishMailKey(args) {
     if (!MAIL_KEY_PUBLISH_ENABLED) throw new Error('Publishing a mail key is not switched on in this build.');
     var did = String(args && args.did);
