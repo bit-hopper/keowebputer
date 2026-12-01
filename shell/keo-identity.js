@@ -415,6 +415,9 @@
     out.assertionOrigin = JSON.parse(new TextDecoder().decode(a.response.clientDataJSON)).origin;
     out.secretNonExtractable = secret.extractable === false;
     out.session = info;
+    // Does the mail key the log publishes (if it publishes one) belong to this device's secret? A person who is shown a "no" here is being told that
+    // somebody holding one of their passkeys published a key of their own, and mail sent to this identity is being read by them.
+    out.mailKey = await mailKeyCheck(secret, folded.state);
     out.diag = diag;
     return out;
   }
@@ -622,6 +625,8 @@
     }
     var out = summary(rec);
     out.session = sessionInfo();
+    // A device that has just been given the secret can tell whether the log's mail key is the one it makes from it (as signIn does).
+    out.mailKey = await mailKeyCheck(secret, v.state);
     out.done = { v: 1, kind: 'enroll-done', did: rec.did, events: events };
     out.diag = diag;
     return out;
@@ -649,7 +654,122 @@
     return summary(rec);
   }
 
+  // ---- the mail key ---------------------------------------------------------------------------------------------------------------
+  // The key mail is encrypted to (keo-mailkey.js, keo-did.js `set-encryption-key`) is made from the account secret, so a device that holds the
+  // secret can make it and can check what the log publishes against it. Two things live here: CHECKING what the log publishes (every time the
+  // secret is in hand: signing in, and a device that has just been given the secret), and PUBLISHING the key (one signed event on the log).
+  //
+  // PUBLISHING IS OFF IN EVERY BUILD. An extension that does not know the event refuses a whole log that holds one (keo-did.js verifyLog), and
+  // nothing here can tell what the person's OTHER devices run. So the switch below is turned on by hand, in a build that every device of the
+  // people who will use it has been updated to, and not before. Nothing in the world's bridge reaches the action (shell.js has no op for it):
+  // it is for code in this page, a menu entry that the kernel does not have yet, and the tests (which turn the switch on in a scratch copy).
+  var MAIL_KEY_PUBLISH_ENABLED = false;
+
+  // What the log publishes against what this device makes from `secret`. { versions, ok } with ok true (every published key is the one this
+  // device derives, or none is published), false (one is not: `version` and `error` say which), or null (it could not be checked, with
+  // `error`: the code is not loaded or threw). null is NOT a pass: a caller must not read it as "all clear". Costs one key derivation per
+  // published version, so nothing is spent on an identity that publishes none. Never throws.
+  async function mailKeyCheck(secret, state) {
+    var n = ((state && state.encryptionHistory) || []).length;
+    if (!n) return { versions: 0, ok: true };
+    if (!window.keoMailKey || !window.keoMlkem) return { versions: n, ok: null, error: 'The mail key could not be checked: its code is not loaded.' };
+    try {
+      var m = await window.keoMailKey.matchesLog(secret, state);
+      return m.ok ? { versions: n, ok: true } : { versions: n, ok: false, version: m.version, error: m.error };
+    } catch (e) { return { versions: n, ok: null, error: 'The mail key could not be checked: ' + (e && e.message) }; }
+  }
+
+  // What the signed-in identity's kept log says about its mail key, and whether this build would publish one. Needs no passkey: it reads the
+  // log only (so it says nothing of whether the published key is THIS device's: that is checked where the secret is in hand).
+  async function mailKeyState() {
+    if (!session) throw new Error('Sign in first.');
+    var rec = await dbGet(session.info.did);
+    if (!rec) throw new Error('This identity is no longer on this device.');
+    var folded = await kd.verifyLog(logOf(rec));
+    if (!folded.ok) throw new Error('This identity\'s log does not verify: ' + folded.error);
+    var hist = folded.state.encryptionHistory || [];
+    return { did: rec.did, versions: hist.length, version: hist.length ? hist[hist.length - 1].version : null,
+      switchedOn: MAIL_KEY_PUBLISH_ENABLED, canPublish: MAIL_KEY_PUBLISH_ENABLED && !hist.length && folded.state.authority.threshold === 1 };
+  }
+
+  // Appends one event to the kept log, but only if the log still holds `expectLen` events. The passkey is asked between reading the log and
+  // writing it, which can take a minute, and another tab, or the taking of a longer log (enrollAccept), may write in that time: an event
+  // made on the old end would then not follow, and the log would be stuck holding a link that verifyLog refuses.
+  function dbAppendEvent(did, expectLen, entry) {
+    var moved = false;
+    return withStore('readwrite', function (s) {
+      var g = s.get(did);
+      g.onsuccess = function () {
+        var r = g.result;
+        if (!r || (r.events || []).length !== expectLen) { moved = true; try { g.transaction.abort(); } catch (e) {} return; }
+        r.events = (r.events || []).concat([entry]);
+        s.put(r);
+      };
+      return g;
+    }).then(function () { return true; }, function (e) {
+      if (moved) throw new Error('This identity changed on this device while the passkey was being asked, so the mail key was not published. Try again.');
+      throw e;
+    });
+  }
+
+  // Publishes the first mail key of the signed-in identity `args.did`: one `set-encryption-key` event, signed by this device's passkey.
+  // TWO passkey prompts, not one (enrollGrant needs one because its event is known beforehand): the event carries the public key, which can
+  // only be made from the account secret, which only the first prompt unlocks (the PRF output); the second signs the event's hash. Nothing is
+  // written until the finished log verifies, and a refusal before the first prompt (the switch, the clock, a key already published) asks for
+  // no passkey at all. Only the FIRST key is published here: a second version would be made from the same secret, so it would protect
+  // nothing the first does not, and it uses up one of the few versions a log may hold (keo-did.js ENCRYPTION_VERSIONS_MAX).
+  async function publishMailKey(args) {
+    if (!MAIL_KEY_PUBLISH_ENABLED) throw new Error('Publishing a mail key is not switched on in this build.');
+    var did = String(args && args.did);
+    if (!session || session.info.did !== did) throw new Error('Sign in as this identity first.');
+    if (!window.keoMailKey || !window.keoMlkem) throw new Error('The mail key code is not loaded in this page.');
+    var rec = await dbGet(did);
+    if (!rec) throw new Error('No such identity on this device.');
+    var folded = await kd.verifyLog(logOf(rec));
+    if (!folded.ok) throw new Error('This identity\'s log does not verify: ' + folded.error);
+    if (folded.state.authority.threshold !== 1) throw new Error('Publishing a mail key for an identity that needs several passkeys is not supported yet.');
+    var key = folded.state.authority.keys.filter(function (k) { return k.id === rec.credentialId; })[0];
+    if (!key) throw new Error('This device\'s passkey is not in the identity\'s log.');
+    if ((folded.state.encryptionHistory || []).length) throw new Error('This identity already publishes a mail key.');
+    var events = rec.events || [], diag = [];
+    // the same refusal, and for the same reason, as approving a new device (enrollGrant): the date written is this device's clock
+    var early = kd.newEventTimeError(logOf(rec), Date.now());
+    if (early) throw new Error(early.error);
+
+    // 1. unlock the secret (the PRF output), check it, make the public key
+    var a1 = await ceremony(diag, 'unlocking the account secret', function () { return navigator.credentials.get({ publicKey: {
+      challenge: rnd(32), allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required',
+      extensions: { prf: { eval: { first: SALT } } } } }); });
+    var prf = prfOf(a1);
+    if (!prf) throw new Error('No PRF output, so the account secret cannot be unlocked.');
+    var secret = await crypto.subtle.unwrapKey('raw', kd.unb64u(rec.wrappedAccountSecret), await prfKek(prf), 'AES-KW',
+      { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    prf.fill(0);
+    if (kd.b64u(await crypto.subtle.sign('HMAC', secret, enc.encode('keo/check'))) !== rec.check) throw new Error('The account secret did not unlock.');
+    var entry = await window.keoMailKey.entryFor(secret, 1);
+
+    // 2. the event, dated by the clock as it is NOW (the person may have taken a while over the first prompt), and signed by the passkey
+    var nowMs = Date.now(), clock = kd.newEventTimeError(logOf(rec), nowMs);
+    if (clock) throw new Error(clock.error);
+    var ev = await kd.setEncryptionKeyEvent(events.length ? events[events.length - 1].event : rec.inception, entry, new Date(nowMs).toISOString());
+    var H = await kd.eventHash(ev);
+    var a2 = await ceremony(diag, 'signing the mail key', function () { return navigator.credentials.get({ publicKey: {
+      challenge: H, allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required' } }); });
+    var sig = assertionSig(rec.credentialId, a2);
+    if (!(await kd.verifyAssertion(sig, key.jwk, H))) throw new Error('The passkey assertion did not verify.');
+
+    // 3. never keep a log the verifier would refuse; keep it only if nothing else wrote to the log meanwhile
+    if (!session || session.info.did !== did) throw new Error('The signed-in identity changed.');
+    var item = { event: ev, sigs: { authority: [sig] } };
+    var v = await kd.verifyLog({ inception: rec.inception, sigs: rec.sigs, events: events.concat([item]) }, did);
+    if (!v.ok) throw new Error('The log with the mail key does not verify: ' + v.error);
+    if (!v.state.encryption || v.state.encryption.key !== entry.key) throw new Error('The log did not take the mail key that was made.');
+    await dbAppendEvent(did, events.length, item);
+    return { v: 1, published: true, version: entry.version, seq: ev.seq, time: ev.time, event: ev, diag: diag };
+  }
+
   window.keoIdentity = { create: create, list: list, rename: rename, remove: remove, signIn: signIn, current: current,
     signOut: signOut, onEnd: onEnd, resume: resume, sessionWorldKey: sessionWorldKey, place: place, setPlace: setPlace, deviceProof: deviceProof, signWithDevice: signWithDevice,
-    enrollRequest: enrollRequest, enrollWordsMatch: enrollWordsMatch, enrollCancel: enrollCancel, enrollGrant: enrollGrant, enrollPreview: enrollPreview, enrollComplete: enrollComplete, enrollAccept: enrollAccept };
+    enrollRequest: enrollRequest, enrollWordsMatch: enrollWordsMatch, enrollCancel: enrollCancel, enrollGrant: enrollGrant, enrollPreview: enrollPreview, enrollComplete: enrollComplete, enrollAccept: enrollAccept,
+    mailKeyState: mailKeyState, publishMailKey: publishMailKey };
 })();
