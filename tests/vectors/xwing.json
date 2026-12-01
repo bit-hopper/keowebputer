@@ -1,0 +1,90 @@
+{
+ "about": "Known answers for X-Wing (ML-KEM-768 with X25519): seed (the 32-byte secret key), eseed (the 64 bytes of randomness an encapsulation takes), ss (the 32-byte shared secret), and SHA-256 of the 1216-byte public key and the 1120-byte ciphertext (digests instead of the bytes, to keep the file small).",
+ "draft": {
+  "source": "the test vectors of draft-connolly-cfrg-xwing-kem (repository dconnolly/draft-connolly-cfrg-xwing-kem, commit 984c2f7, spec/test-vectors.json)",
+  "vectors": [
+   {
+    "seed": "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26",
+    "eseed": "3cb1eea988004b93103cfb0aeefd2a686e01fa4a58e8a3639ca8a1e3f9ae57e235b8cc873c23dc62b8d260169afa2f75ab916a58d974918835d25e6a435085b2",
+    "ss": "d2df0522128f09dd8e2c92b1e905c793d8f57a54c3da25861f10bf4ca613e384",
+    "pkSha256": "2e816deebcd76c5c80d0cd2d174478871658e8e2ff42bc9d4a6e486372e856bb",
+    "ctSha256": "17cd532d657e44c897ca6583e548a5424fc70bf54f99515a4d2bcf99e3469f33"
+   },
+   {
+    "seed": "badfd6dfaac359a5efbb7bcc4b59d538df9a04302e10c8bc1cbf1a0b3a5120ea",
+    "eseed": "17cda7cfad765f5623474d368ccca8af0007cd9f5e4c849f167a580b14aabdefaee7eef47cb0fca9767be1fda69419dfb927e9df07348b196691abaeb580b32d",
+    "ss": "f2e86241c64d60f6649fbc6c5b7d17180b780a3f34355e64a85749949c45f150",
+    "pkSha256": "c42ba5f8430d7d2c83739338203819f090e8303ce9c8b02107c272bfa5376916",
+    "ctSha256": "1661ea86d608a1924ba30840cb0a65f13ae051e3aec9cf0f064efc0bc92f2154"
+   },
+   {
+    "seed": "ef58538b8d23f87732ea63b02b4fa0f4873360e2841928cd60dd4cee8cc0d4c9",
+    "eseed": "22a96188d032675c8ac850933c7aff1533b94c834adbb69c6115bad4692d8619f90b0cdf8a7b9c264029ac185b70b83f2801f2f4b3f70c593ea3aeeb613a7f1b",
+    "ss": "953f7f4e8c5b5049bdc771d1dffada0dd961477d1a2ae0988baa7ea6898d893f",
+    "pkSha256": "6b080d6b84f095342092fa7a22423e58bd681397ad0ef00eac92bd254db4fa95",
+    "ctSha256": "d3ca5578500344b5896cffc4fd740c9311946b82951df155e6fd86a7966b43c6"
+   }
+  ]
+ },
+ "rustCrate": {
+  "source": "produced by the x-wing crate 0.1.1 (an independent implementation, built on the ml-kem crate) on the 8 first generated cases and equal to what @noble/post-quantum 0.7.1 gave for the same inputs, 2026-12-01",
+  "vectors": [
+   {
+    "seed": "3ebd700bec3d95a9352f3a36f4c125b79b5b7dad4b9a977a44ebc0c857406924",
+    "eseed": "29ed7f8947e369ff2078a4cbd942649db343c860968c0e2f6251f8dcdd156a429054e23ec8126476943abf85ef4a6d15e44eec4110981e8aef0cf9bf27fd27c9",
+    "ss": "bbd9c18a86bf9aedf1442b32d737c62270f0003476f04861309cf83532f08620",
+    "pkSha256": "031b1b960de37412a60b9f560af561a9de5eca9efbad63b0167234f2b74a6166",
+    "ctSha256": "35b96938d5e3b66098decb55b672a90f6e825a0f90f807a9fbe6832ca9ba2ffe"
+   },
+   {
+    "seed": "9b4bbc392104ec87ef021ed2bd907704a03858c86ec8596deac904e007e02c9e",
+    "eseed": "bc45ebb31bdfc523922cbef38a1a6bcbde051a7fb45704d9fa51e94707edc18dd5f721268ec566020c5087a6f46ace127631a564551961dedbcc41f217e4a355",
+    "ss": "6556040eac24e044f10b6a6eadf516764c0c00891d99d95a8373a7fc075db89c",
+    "pkSha256": "e2bc6e0a66e03ebeb6e94625c46dd88c9eae3131c9501c6de6db4ca2bcdae427",
+    "ctSha256": "64f006f0e2aa699abbe5def5e5ee0183c5764d5241cc7f42049612afd0bc16fd"
+   },
+   {
+    "seed": "2c2c81c16bca94c8950cfc9070390962712a961029f92650a5b57c339ee19464",
+    "eseed": "5d4f4a64100a5e9e0427ab5bd04390d6102420d11cfaa5a5d39a44b59c5f2696af067e33d18ad71586ff4d5b22adf3aa0ff8b419273d848686cbb169971114f8",
+    "ss": "0925facc80b155a57e08fa667707e078e72436d3ef046e5ba6ddc9ccdab546c4",
+    "pkSha256": "87a44292f490db7cb1de55862abd867b64e87e2df854335c545df79130d6387a",
+    "ctSha256": "db552888f68b7bad5db3b299d218afac019ae2768de291c368db1043a17cd9da"
+   },
+   {
+    "seed": "a71cf147ab177a334cd74be4ede097654027c5c3fed9c3d903d9aa3430ef6ed7",
+    "eseed": "780a16fae708d0477f60913bfac1a59130ddb5176a25f1ec7c7118b451070c23cd89903a8beea2f2879a859e4c8ed0f5330fa7a9e6528d56f790bfcbfdb5003f",
+    "ss": "5dddb814cc7d4eba5097404fba0125ee475f395ae4c66fbe65d13511d2af83a9",
+    "pkSha256": "4ebae2f78c9da7d89c55c902db226eced5d347249bec4f85e10205a36b63db69",
+    "ctSha256": "ada286aa36e3612a7f0b8f10adb5cb861b0c8913d9a44962e83fdd8458704c58"
+   },
+   {
+    "seed": "77e52441d83366ee42b95b72c052737fd704b1274593ed46c99a27ff1e1ea2d4",
+    "eseed": "5c363705b1d814af9b77d9396ebcdaed9d7ad0710456a638fb967eb0b467a616c94c8e65a07cec026bf2e360a56fa284d6313b205b3cd3e4b140d4dff5def356",
+    "ss": "140cb9e9f0f60d9a61a12a3bba13cbfd62e2f578e204683c59f84528a3ff3bff",
+    "pkSha256": "2e641aff5f5f2fa04206c438f255a8e1dd67090ef3a062ed2802111adc59731d",
+    "ctSha256": "139373e5a6dabe436bfc185bda5af977464397f7e980752ff0ba1fdddb66325f"
+   },
+   {
+    "seed": "d91117af06cc475493458fd9ec3bd2e0715f230def0a05a27599c05b9f76e5fa",
+    "eseed": "3203ba3e20113a9aeaac0e11334a5001b9b71b6be9325d3336f64fc673c272bac105378687c363d0054e44d9946214401cab8289f497143a5534f879846920d1",
+    "ss": "67f4e67f774d9ab46394c7d7e240eb5956f13d7df2dd979e33461a5e4e1c7ff5",
+    "pkSha256": "7b6e27ff03f5acab360dae88e16aed0627d04624acba9a9466593fa6b91d8fe5",
+    "ctSha256": "8f322487ae03016a1c21d25eb0055ac1f65d5a9a3d10c682336737b0a8ada7b8"
+   },
+   {
+    "seed": "c2ab28e6bb56d54f88c5f3f9243ab52082b1fee7f3cd3b0a9d66c1a62b66c68c",
+    "eseed": "2d2c77d95fe543f4b60054e4e7a9ae7f11db1c28ec545827a985d408066929ee71a3c214892f9aba5e14267004502e7de83116d9ac045fd2812fef7e19d6a60a",
+    "ss": "06aa4c1da0605820262085ad77388b20a12dce1e448de3f031697c57f3048bb3",
+    "pkSha256": "a67a17cb2d113f115e1e4cdca3aaf866e79cfe0962ef9ce55934e298358c3588",
+    "ctSha256": "decd4bab96e3a9850c5f6a7798647d3d155aec373fd0b135c49e338a6f3422b7"
+   },
+   {
+    "seed": "4f27bce62a2938e3914e7d3130ad31a88ebefef4d088e7945338d22020873c61",
+    "eseed": "8919b407be3f295b98ed15c2acef6b33d5545a1c4cc254ffddba38c99720372d2dc7703ec82264141c5e870e5d44eb676f19ac74d3887057a07965727adbe70c",
+    "ss": "267228c8ca2e3627fe02d557185c28b6deaf40ff9203337a659d31e948cf53b8",
+    "pkSha256": "29a173d1e0611dff84a635f495a49137a4fd80af9b9ecbaefa8bd91e6e907dbf",
+    "ctSha256": "958b634234e1cd27615107998344b75d8ee8032a0108e4bd570505fb6b3aeabe"
+   }
+  ]
+ }
+}

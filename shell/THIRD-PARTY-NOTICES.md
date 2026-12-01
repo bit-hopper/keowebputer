@@ -47,3 +47,18 @@ the full licence text of both libraries is at the top of the file and must stay 
 wiki page is made of (`keo-wikilog.js`, `keo-yupdate.js`). To refresh the copy, run `node extension/vendor-yjs.js --yjs <the yjs package folder>
 --esbuild <the esbuild package folder>`; nothing in a package build needs either. The file is not listed in the package build yet: nothing in the
 shell page loads it until the wiki pages' storage and exchange exist, and the tests load it straight from `shell/`.
+
+## `keo-mlkem.js` (a built copy of the X-Wing key encapsulation, from the noble libraries)
+
+The X-Wing scheme (ML-KEM-768 hybridised with X25519) from the npm package `@noble/post-quantum` 0.7.1, with the two libraries it is built on,
+`@noble/curves` 2.4.0 and `@noble/hashes` 2.4.0 (all MIT licence, Paul Miller), bundled into one plain script by `extension/vendor-mlkem.js` with esbuild
+0.24.2 (iife, minified, global `keoMlkem`, one member `xwing`). The code is theirs, unchanged apart from being bundled and cut down to what that one
+export reaches; the full licence text of all three is at the top of the file and must stay there. It is used to encrypt mail to a person's published
+key and to open mail sent to it (`keo-mailkey.js`). To refresh the copy, run `node extension/vendor-mlkem.js --pq <the @noble/post-quantum package folder>
+--esbuild <the esbuild package folder>`; nothing in a package build needs either.
+
+What is and is not known about it: the upstream README says the library has not been independently audited (a self-audit at 0.6.1 is the most it
+claims), and it is plain JavaScript with no promise of constant-time execution. What was checked here, from a scratch folder outside this repository: its
+ML-KEM-768 against the published test sets (Wycheproof, NIST ACVP, the C2SP CCTV negative keys), its X-Wing against the draft's vectors and against two
+other implementations on the same inputs (see `dev.md`). `tests/keo-mailkey-test.js` repeats the X-Wing known answers on the built copy. The file is
+not listed in the package build yet: nothing in the shell page loads it until mail exists.

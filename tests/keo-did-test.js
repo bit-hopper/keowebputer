@@ -189,7 +189,7 @@ async function makeAssertion(privateKey, challengeBytes, type) {
   const phoneSign = async (keyId, pair, purpose, h) => ({ keyId, scheme: 'p256-raw', signature: kd.b64u(new Uint8Array(await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, rawMsg(purpose, h)))) });
   const mkPhone = async () => { const m = await mkKey('phone'); m.entry.kind = 'phone'; delete m.entry.rpId; return m; };
   ok('rawMessage is the label, a zero, the purpose, a zero, then the hash', Buffer.from(kd.rawMessage('session', H)).equals(rawMsg('session', H)));
-  ok('the six purposes are the ones the log and the certificate use (the first four unchanged, the two removals after them)', kd.PURPOSES.join() === 'inception,add-authority,add-device,session,remove-authority,remove-device');
+  ok('the seven purposes are the ones the log and the certificate use (the first four unchanged, the two removals, then the mail key)', kd.PURPOSES.join() === 'inception,add-authority,add-device,session,remove-authority,remove-device,set-encryption-key');
 
   // an identity whose ONLY authority is a phone (allowed: a lost phone is then a lost identity unless a second way back exists)
   const ph = await mkPhone();
