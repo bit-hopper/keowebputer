@@ -534,7 +534,12 @@
     var key = folded.state.authority.keys.filter(function (k) { return k.id === rec.credentialId; })[0];
     if (!key) throw new Error('This device\'s passkey is not in the identity\'s log.');
     var events = rec.events || [];
-    var ev = await kd.addAuthorityEvent(events.length ? events[events.length - 1].event : rec.inception, req.key, req.device);
+    // The date written in the event is this device's clock, and verifyLog refuses a log that steps back in time: so a clock that is behind the
+    // log, or a new device whose clock is well ahead of this one (the time on its request), is refused here, before the passkey is asked, with
+    // a sentence the person can act on. Read once, so the date checked is the date written.
+    var nowMs = Date.now(), clock = kd.newEventTimeError(logOf(rec), nowMs, [req.key.addedAt, req.device.addedAt]);
+    if (clock) throw new Error(clock.error);
+    var ev = await kd.addAuthorityEvent(events.length ? events[events.length - 1].event : rec.inception, req.key, req.device, new Date(nowMs).toISOString());
     var H = await kd.eventHash(ev), diag = [];
     // one prompt: the assertion signs the event, and the PRF output it carries unlocks the secret to hand over
     var a = await ceremony(diag, 'approving the new device', function () { return navigator.credentials.get({ publicKey: {

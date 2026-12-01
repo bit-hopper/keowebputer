@@ -470,7 +470,36 @@ async function makeAssertion(privateKey, challengeBytes, type) {
     await check('an event whose time is a number is refused', logOf([await sign(Object.assign({}, eA, { time: T + HOUR }), [A])]), false, 1, /no valid time/);
     // what the rule does NOT do, on record: a removal is dated before a statement the device made, when the log's last event is older than that
     const eOld = await evAdd(good.inception, devA, T + 1 * MIN), sOld = await sign(eOld, [A]);
-    await check('CHARACTERISED: a removal dated hours before it was made is still allowed when the event before it is older still (the rule only holds a log to its own earlier events)', logOf([sOld, await sign(await evRm(eOld, devA.id, T + 2 * MIN), [A])]), true); }
+    await check('CHARACTERISED: a removal dated hours before it was made is still allowed when the event before it is older still (the rule only holds a log to its own earlier events)', logOf([sOld, await sign(await evRm(eOld, devA.id, T + 2 * MIN), [A])]), true);
+
+    // ---- creating an event: the clock of the device that writes it (latestEventTime, newEventTimeError)
+    ok('the clock helpers are exported (the shell calls them when it approves a new device)', typeof kd.latestEventTime === 'function' && typeof kd.newEventTimeError === 'function' && kd.EVENT_TIME_SKEW_MS === 10 * MIN);
+    ok('latestEventTime: the inception alone gives the inception\'s time', kd.latestEventTime(logOf([])) === T);
+    ok('latestEventTime: the running maximum, so an event dated earlier does not lower it', kd.latestEventTime(logOf([sA, { event: { time: iso(T + 1 * HOUR) } }])) === T + 2 * HOUR);
+    ok('latestEventTime: events with no valid time are skipped; a log with nothing dated gives NaN, not a crash',
+      kd.latestEventTime(logOf([{ event: {} }, { event: { time: 'yesterday' } }, { event: { time: T + 5 } }])) === T && Number.isNaN(kd.latestEventTime(null)) && Number.isNaN(kd.latestEventTime({ inception: {}, events: 'x' })));
+    const nl = (log, at, others) => kd.newEventTimeError(log, at, others);
+    ok('newEventTimeError: a clock after the latest time, and no other clock given, is allowed', nl(logOf([sA]), T + 3 * HOUR) === null && nl(logOf([sA]), T + 2 * HOUR) === null);
+    // the same boundary as verifyLog, checked against verifyLog itself: whatever this allows, the verifier accepts, and what it refuses, the verifier refuses
+    const agree = async (at) => { const e = await evRm(eA, devA.id, at), r = await kd.verifyLog(logOf([sA, await sign(e, [A])])); return { helper: nl(logOf([sA]), at) === null, verifier: r.ok === true }; };
+    for (const [label, at] of [['an hour before', T + 1 * HOUR], ['ten minutes and a second before', T + 2 * HOUR - 10 * MIN - 1000], ['ten minutes before', T + 2 * HOUR - 10 * MIN], ['five minutes before', T + 2 * HOUR - 5 * MIN], ['after', T + 2 * HOUR + MIN]]) {
+      const a = await agree(at);
+      ok('newEventTimeError agrees with verifyLog for a clock ' + label + ' the latest event (' + (a.verifier ? 'both allow' : 'both refuse') + ')', a.helper === a.verifier, a);
+    }
+    const behind = nl(logOf([sA]), T + 2 * HOUR - 25 * MIN);
+    ok('newEventTimeError: a clock 25 minutes behind says "behind", 25 minutes, and the sentence tells the person to check the date and time', !!behind && behind.kind === 'behind' && behind.minutes === 25 && /clock is about 25 minutes behind/.test(behind.error) && /Check the date and time/.test(behind.error), behind);
+    ok('newEventTimeError: a clock a second over ten minutes behind rounds UP to 11 minutes', nl(logOf([sA]), T + 2 * HOUR - 10 * MIN - 1000).minutes === 11);
+    const noClock = nl(logOf([sA]), NaN);
+    ok('newEventTimeError: no clock at all is refused, not trusted', !!noClock && noClock.kind === 'no-clock' && nl(logOf([sA]), 0) !== null && nl(logOf([sA]), undefined) !== null, noClock);
+    const NOW = T + 3 * HOUR;
+    ok('newEventTimeError: the other device\'s clock exactly ten minutes ahead is allowed, a second more is refused with the minutes (rounded up)',
+      nl(logOf([sA]), NOW, [iso(NOW + 10 * MIN)]) === null && (nl(logOf([sA]), NOW, [iso(NOW + 10 * MIN + 1000)]) || {}).kind === 'other-ahead' && nl(logOf([sA]), NOW, [iso(NOW + 10 * MIN + 1000)]).minutes === 11);
+    ok('newEventTimeError: the second clock given is checked too, and the sentence names the other device', (nl(logOf([sA]), NOW, [iso(NOW), iso(NOW + HOUR)]) || {}).minutes === 60 && /The other device's clock is about 60 minutes ahead of this one\. Set the right date and time on both devices, then try again\.$/.test(nl(logOf([sA]), NOW, [iso(NOW), iso(NOW + HOUR)]).error));
+    ok('newEventTimeError: LIMITS ON RECORD: another device\'s clock far BEHIND this one is not seen (a request is old when the person is slow), and a reading that is not a time is ignored',
+      nl(logOf([sA]), NOW, [iso(NOW - 5 * HOUR)]) === null && nl(logOf([sA]), NOW, ['yesterday', 12345, null, undefined]) === null && nl(logOf([sA]), NOW, 'not a list') === null);
+    ok('newEventTimeError: when both are wrong, this device\'s clock is reported first', (nl(logOf([sA]), T + HOUR, [iso(T + 9 * HOUR)]) || {}).kind === 'behind');
+    ok('newEventTimeError: a log whose latest event is dated in the FUTURE of this clock refuses every honest new event until the clock catches up (the poisoned-log case, on record)',
+      (nl(logOf([await sign(await evAdd(good.inception, devA, T + 3 * 24 * HOUR), [A])]), T + 5 * MIN) || {}).kind === 'behind'); }
 
   console.log(passed + ' checks passed' + (process.exitCode ? ', SOME FAILED' : ''));
 })().catch((e) => { console.error(e); process.exit(1); });

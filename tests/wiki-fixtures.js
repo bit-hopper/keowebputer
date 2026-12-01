@@ -36,7 +36,8 @@ async function makePerson() {
     log: { inception, sigs: { discovery: kd.b64u(await subtle.sign({ name: 'Ed25519' }, disc.privateKey, H)), authority: [Object.assign({ keyId }, await assertion(authPair.privateKey, H))] }, events: [] } };
   const last = () => (p.log.events.length ? p.log.events[p.log.events.length - 1].event : p.log.inception);
   const push = async (e, sigsFrom) => { const entry = { event: e, sigs: { authority: [Object.assign({ keyId }, await assertion(authPair.privateKey, await kd.eventHash(e)))] } }; (sigsFrom || p.log.events).push(entry); return entry; };
-  p.addDevice = async () => { const d = await makeDevice(); await push(await kd.addDeviceEvent(last(), { id: d.id, jwk: d.jwk, addedAt: new Date().toISOString() })); return d; };
+  // `at` (ms since the epoch), when given, is the date written in the event: a test can make a log whose times step back or run ahead. Without it, now.
+  p.addDevice = async (at) => { const d = await makeDevice(), when = new Date(at === undefined ? Date.now() : at).toISOString(); await push(await kd.addDeviceEvent(last(), { id: d.id, jwk: d.jwk, addedAt: when }, at === undefined ? undefined : when)); return d; };
   p.removeDevice = async (d) => { await push(await kd.removeDeviceEvent(last(), d.id)); return p.log.events.length; };
   p.snapshot = () => JSON.parse(JSON.stringify(p.log));
   p.point = () => W.logPoint(p.log);
