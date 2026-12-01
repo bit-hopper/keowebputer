@@ -450,5 +450,27 @@ async function makeAssertion(privateKey, challengeBytes, type) {
   ok('compareLogs: a fork is a fork even when the shown log is shorter than the kept one', cmp(logOf([s1, sRmB]), logOf([sDw])).status === 'fork');
   ok('compareLogs: a shown log with no events is the inception alone', cmp(logOf([]), {}).status === 'same' && cmp(logOf([]), null).status === 'same' && cmp(logOf([s1]), {}).status === 'shorter');
 
+  // ---- a log may not go back in time: the time of a device removal is what a reader uses to say when it happened
+  { const T = Date.parse(good.inception.time), iso = (ms) => new Date(ms).toISOString(), MIN = 60 * 1000, HOUR = 60 * MIN;
+    const devA = dev2, devB = { id: 'device-x', jwk: k3.entry.jwk, addedAt: iso(T) };
+    const evAdd = (prev, dev, at) => kd.addDeviceEvent(prev, dev, iso(at)), evRm = (prev, id, at) => kd.removeDeviceEvent(prev, id, iso(at));
+    const eA = await evAdd(good.inception, devA, T + 2 * HOUR), sA = await sign(eA, [A]);
+    await check('control: events dated after the inception, in order, verify', logOf([sA, await sign(await evRm(eA, devA.id, T + 3 * HOUR), [A])]), true);
+    await check('a removal dated an hour before the event it follows is refused', logOf([sA, await sign(await evRm(eA, devA.id, T + 1 * HOUR), [A])]), false, 2, /dated before an earlier event/);
+    await check('...but the same removal dated a few minutes before it is allowed (two of a person\'s own devices need not agree to the second)', logOf([sA, await sign(await evRm(eA, devA.id, T + 2 * HOUR - 5 * MIN), [A])]), true);
+    await check('...exactly ten minutes before is allowed', logOf([sA, await sign(await evRm(eA, devA.id, T + 2 * HOUR - 10 * MIN), [A])]), true);
+    await check('...ten minutes and a second before is refused', logOf([sA, await sign(await evRm(eA, devA.id, T + 2 * HOUR - 10 * MIN - 1000), [A])]), false, 2, /dated before/);
+    await check('an event dated before the inception it follows is refused', logOf([await sign(await evAdd(good.inception, devA, T - HOUR), [A])]), false, 1, /dated before/);
+    // the allowance does not add up: each event is held to the LATEST time so far, not to the one before it
+    const eB = await evAdd(eA, devB, T + 2 * HOUR - 9 * MIN), sB = await sign(eB, [A]);
+    await check('an event nine minutes before the latest is allowed', logOf([sA, sB]), true);
+    await check('...but a third nine minutes before THAT (eighteen before the latest) is refused: the allowance does not drift', logOf([sA, sB, await sign(await evRm(eB, devA.id, T + 2 * HOUR - 18 * MIN), [A])]), false, 3, /dated before/);
+    await check('an event with no time is refused', logOf([await sign(Object.assign({}, eA, { time: undefined }), [A])]), false, 1, /no valid time/);
+    await check('an event whose time is not a time is refused', logOf([await sign(Object.assign({}, eA, { time: 'yesterday' }), [A])]), false, 1, /no valid time/);
+    await check('an event whose time is a number is refused', logOf([await sign(Object.assign({}, eA, { time: T + HOUR }), [A])]), false, 1, /no valid time/);
+    // what the rule does NOT do, on record: a removal is dated before a statement the device made, when the log's last event is older than that
+    const eOld = await evAdd(good.inception, devA, T + 1 * MIN), sOld = await sign(eOld, [A]);
+    await check('CHARACTERISED: a removal dated hours before it was made is still allowed when the event before it is older still (the rule only holds a log to its own earlier events)', logOf([sOld, await sign(await evRm(eOld, devA.id, T + 2 * MIN), [A])]), true); }
+
   console.log(passed + ' checks passed' + (process.exitCode ? ', SOME FAILED' : ''));
 })().catch((e) => { console.error(e); process.exit(1); });
