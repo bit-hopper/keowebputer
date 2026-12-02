@@ -101,6 +101,7 @@
   // FOCUS_WAIT_MS, for the page to have focus. If it never does, the call is made anyway and the browser's own error
   // surfaces, now naming the step. `diag` records what each step saw, so a failure can be told apart from a slow focus.
   var FOCUS_WAIT_MS = 15000;
+  var AFTER_CREATE_PAUSE_MS = 2000;      // see create, step 5
   function whenFocused(maxMs) {
     return new Promise(function (resolve) {
       var t0 = Date.now();
@@ -189,6 +190,14 @@
     var did = kd.didFor(disc.publicZ32, kd.b64u(H));
 
     // 5. signatures: the new passkey over H(e), the discovery key over H(e)
+    // A short pause first. Checked 2026-12-02 on one machine (a desktop computer's built-in authenticator, the browser's own test build, a person
+    // answering): a request for this passkey made about 45 ms after it was created was offered only the phone and the security key,
+    // never the built-in authenticator (keo's own create, twice; a probe with the same request and no pause, once), while the same request
+    // after a pause of 2 s was answered by the built-in authenticator (the probe, once), and so was the first request of two probe runs that
+    // went through the script between the create and the get (a gap that was not timed). One trial of the pause, no measurement of how short
+    // it can be, no other machine, no other authenticator.
+    // The pause is not needed by an authenticator that does not behave this way, and costs a person making a new identity two seconds.
+    await new Promise(function (resolve) { setTimeout(resolve, AFTER_CREATE_PAUSE_MS); });
     var assertion = await ceremony(diag, 'signing the new identity', function () { return navigator.credentials.get({ publicKey: {
       challenge: H, allowCredentials: [{ type: 'public-key', id: cred.rawId }], userVerification: 'required',
       extensions: { prf: { eval: { first: SALT } } } } }); });
