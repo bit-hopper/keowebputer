@@ -453,6 +453,52 @@
     return kd.b64u(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, rec.deviceKey.privateKey, bytes));
   }
 
+  // A delegation certificate for ONE keo-server host (keo-server lib/statement.js): the same document signIn makes, with `aud` the
+  // host's origin instead of this extension's, so a host never receives something that works anywhere else and the shell's own certificate
+  // is never shown to a host. For code in THIS page only (keo-hostclient.js): never behind a bridge op, because it spends a passkey prompt
+  // and hands out a signed delegation.
+  //   args: { did, origin (the host's origin as keo-hostclient.js spells it), via (optional: 'inception') }
+  // Without `via` it is ONE passkey prompt (no PRF, the account secret is not needed: the session already holds it), checked against the
+  // authority key in the identity's own log like signIn does. With via 'inception' there is NO prompt: the certificate has no passkey signature
+  // and a host accepts it only for a device the identity's INCEPTION lists, and only for that device's first 12.5 hours (statement.js
+  // FIRST_SESSION_MS), so it is for an identity just made on this device and is refused here for any other. Either way it ends no later than
+  // the session does, and it is for the device the session is using (signWithDevice signs the statement with that key).
+  var HOST_FIRST_SESSION_MS = 12 * 60 * 60 * 1000 + 30 * 60 * 1000, HOST_CERT_MIN_MS = 60 * 1000;
+  async function hostCertificate(args) {
+    var did = String(args.did), origin = String(args.origin);
+    if (!/^https?:\/\/[^\s\/]+$/.test(origin)) throw new Error('That is not the origin of a host.');
+    if (!session || session.info.did !== did) throw new Error('The signed-in identity changed.');
+    var rec = await dbGet(did);
+    if (!rec) throw new Error('This identity is no longer on this device.');
+    var now = Date.now(), diag = [];
+    var cert = { v: 1, did: rec.did, devicePubKeyJwk: rec.deviceKey.publicJwk, issuedAt: new Date(now).toISOString(), exp: null,
+      aud: origin, scope: SESSION_SCOPE.slice(), authorityKeyId: rec.credentialId };
+    var end = Math.min(now + SESSION_MS, Date.parse(session.info.exp));
+    if (args.via === 'inception') {
+      var jwk = rec.deviceKey.publicJwk, listed = ((rec.inception.state && rec.inception.state.devices) || []).some(function (d) {
+        return d && d.jwk && plainEcJwk(d.jwk).x === plainEcJwk(jwk).x && plainEcJwk(d.jwk).y === plainEcJwk(jwk).y; });
+      if (!listed) throw new Error('This device is not listed in the identity\'s first record, so it needs its passkey to be vouched for.');
+      end = Math.min(end, Date.parse(rec.inception.time) + HOST_FIRST_SESSION_MS);
+      if (!(end - now >= HOST_CERT_MIN_MS)) throw new Error('This device\'s first session has run out: use the passkey.');
+      cert.via = 'inception';
+      cert.exp = new Date(end).toISOString();
+      return cert;
+    }
+    if (!(end - now >= HOST_CERT_MIN_MS)) throw new Error('This session is about to end: sign in again first.');
+    cert.exp = new Date(end).toISOString();
+    var challenge = await kd.eventHash(cert);
+    var a = await ceremony(diag, 'vouching for this device to a host', function () { return navigator.credentials.get({ publicKey: {
+      challenge: challenge, allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required' } }); });
+    var folded = await kd.verifyLog(logOf(rec));
+    if (!folded.ok) throw new Error('This identity\'s log does not verify: ' + folded.error);
+    var key = folded.state.authority.keys.filter(function (k) { return k.id === rec.credentialId; })[0];
+    var sig = assertionSig(rec.credentialId, a);
+    if (!key || !(await kd.verifyAssertion(sig, key.jwk, challenge))) throw new Error('The passkey assertion did not verify.');
+    // the person may have signed out, or in as somebody else, while the prompt was open
+    if (!session || session.info.did !== did) throw new Error('The signed-in identity changed.');
+    return Object.assign({}, cert, { assertion: { authenticatorData: sig.authenticatorData, clientDataJSON: sig.clientDataJSON, signature: sig.signature } });
+  }
+
   // ---- the same identity on another origin -------------------------------------------------------------------------------
   // A passkey is bound to the origin it was made on. To use an identity on another origin (the desktop app, a new extension id) a
   // SECOND passkey is made there and added to the identity's log by an event (keo-did.js add-authority), and the account secret is
@@ -851,7 +897,7 @@
   }
 
   window.keoIdentity = { create: create, list: list, rename: rename, remove: remove, signIn: signIn, current: current,
-    signOut: signOut, onEnd: onEnd, resume: resume, sessionWorldKey: sessionWorldKey, place: place, setPlace: setPlace, deviceProof: deviceProof, signWithDevice: signWithDevice,
+    signOut: signOut, onEnd: onEnd, resume: resume, sessionWorldKey: sessionWorldKey, place: place, setPlace: setPlace, deviceProof: deviceProof, signWithDevice: signWithDevice, hostCertificate: hostCertificate,
     enrollRequest: enrollRequest, enrollWordsMatch: enrollWordsMatch, enrollCancel: enrollCancel, enrollGrant: enrollGrant, enrollPreview: enrollPreview, enrollComplete: enrollComplete, enrollAccept: enrollAccept,
     mailKeyState: mailKeyState, publishMailKey: publishMailKey };
 })();

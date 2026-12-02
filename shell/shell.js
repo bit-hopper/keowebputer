@@ -86,7 +86,7 @@
       }).then(function (yes) {
         if (!yes) throw new Error('Not removed: it was not confirmed.');
         return window.keoIdentity.remove({ did: did });
-      }).then(function () { return window.keoWorlds.purge(did); }).then(function () { return window.keoChatLog.purge(did); }).then(function () { return window.keoLibrary.purge(did); }).then(function () { return window.keoContacts.purge(did); }).then(function () { return window.keoWiki.purge(did); }).then(function () { return window.keoProfile.purge(did); }).then(function () { return window.keoBadges.purge(did); }).then(function () {
+      }).then(function () { return window.keoWorlds.purge(did); }).then(function () { return window.keoChatLog.purge(did); }).then(function () { return window.keoLibrary.purge(did); }).then(function () { return window.keoContacts.purge(did); }).then(function () { return window.keoWiki.purge(did); }).then(function () { return window.keoProfile.purge(did); }).then(function () { return window.keoBadges.purge(did); }).then(function () { return window.keoHostClient.purge(did); }).then(function () {
         return window.keoIdentity.current();
       }).then(function (s) {
         if (!s || s.did !== did) return true;
@@ -204,6 +204,27 @@
     // The identity's own badge row (keo-badges.js): the whole list is read and written at once, checked as a whole, sealed on this device. Signed in only.
     'badges.get': function () { return window.keoBadges.get(); },
     'badges.set': function (a) { return window.keoBadges.set(a.badges); },
+    // Claiming a name on a keo-server host (keo-hostclient.js). The world can only ASK: this page puts the question to the person, worded from
+    // what it checked itself (the name and the host as the rules of a host read them), and nothing is sent to the host until they click Claim.
+    // The passkey prompt for a certificate that names that host follows. The world cannot choose the kind of certificate (no `via`), and it is
+    // never given a key, a certificate or the host's answer beyond the public summary. Signed in only.
+    'host.claim': function (a) {
+      var hc = window.keoHostClient, name = hc.canonicalName(a.name), host = typeof a.host === 'string' ? a.host.trim().toLowerCase() : a.host;
+      var bad = hc.nameError(name) || hc.hostError(host);
+      if (bad) return Promise.reject(new Error(bad));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        return window.keoConfirm.ask({
+          title: 'Claim ' + name + '@' + host + '?', did: s.did, label: s.label, yes: 'Claim', no: 'Cancel',
+          text: 'The world you are in asked for this. The host ' + host + ' is sent the public record of your identity and a signed request for the name ' + name + ', and your passkey is asked once to vouch for this device to that host. The host may refuse the name. It does not send anything else.'
+        });
+      }).then(function (yes) {
+        if (!yes) throw new Error('Not claimed: it was not confirmed.');
+        return hc.claim({ name: name, host: host });
+      });
+    },
+    // The names this identity holds on hosts, as the hosts last said (public data: no key, no log). Signed in only.
+    'host.records': function () { return window.keoHostClient.records(); },
     'prefs.get': function () { return window.keoWorlds.prefsGet(); },
     'prefs.set': function (a) { return window.keoWorlds.prefsSet({ key: a.key, value: a.value }); },
     // A link that leaves keo (keo-links.js): what the address says (nothing is fetched), then opening it in a new tab with no referrer. The world
@@ -309,7 +330,7 @@
   // Connections, a call under way (closing its connection ends it and stops the camera and microphone) and messages nobody has taken
   // yet belong to the identity that was signed in. However its session ends (sign-out, expiry, removal), they go with it: the
   // connections were proven with that identity's device key, and the next one to sign in must not inherit them.
-  window.keoIdentity.onEnd(function () { window.keoP2p.closeAll(); window.keoDm.clear(); window.keoFriend.reset(); window.keoCards.reset(); window.keoIntro.reset(); window.keoLan.reset(); window.keoPoint.reset(); window.keoPhone.reset(); window.keoEnroll.reset(); window.keoTransfer.reset(); window.keoLibrary.reset(); window.keoContacts.clear(); window.keoWiki.reset(); });
+  window.keoIdentity.onEnd(function () { window.keoP2p.closeAll(); window.keoDm.clear(); window.keoFriend.reset(); window.keoCards.reset(); window.keoIntro.reset(); window.keoLan.reset(); window.keoPoint.reset(); window.keoPhone.reset(); window.keoEnroll.reset(); window.keoTransfer.reset(); window.keoLibrary.reset(); window.keoContacts.clear(); window.keoWiki.reset(); window.keoHostClient.reset(); });
 
   window.addEventListener('message', function (ev) {
     var m = ev.data;

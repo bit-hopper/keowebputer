@@ -1,0 +1,287 @@
+// Claiming a name on a keo-server host (name@host) as the signed-in identity: the person's side of POST /handles (keo-server lib/handles.js).
+// Runs in the extension's own page. The sandboxed world reaches it only through the bridge op `host.claim` (which asks the person first) and
+// `host.records`, never with a key. Not the desktop-app bridge: that is keo-host.js, which has nothing to do with this file.
+//
+// WHAT IS SENT. A statement { msg: { hello, sig }, bundle }:
+//   hello   { v: 1, purpose: 'keo-host-claim', aud: <the host's origin>, nonce, time, did, bundle: <ref>, name }
+//   sig     the identity's DEVICE key over canonicalJson(hello) (keo-identity.js signWithDevice: no passkey prompt for this)
+//   bundle  { did, inception, inceptionSigs, events, cert }: the identity's log and a delegation certificate whose `aud` is THIS host's origin
+//           (keo-identity.js hostCertificate: ONE passkey prompt, or none for the first half hour of an identity made on this device).
+//   ref     base64url SHA-256 of canonicalJson(bundle), so the statement is small and the proof travels beside it.
+// The certificate is for this host alone: a host that receives it cannot use it anywhere else, and the certificate the shell signed in with
+// (aud = the extension's own origin) is never sent to a host. A certificate is kept in memory for the session and asked for again when it is
+// about to run out or the session ends.
+//
+// WHAT COMES BACK AND WHAT IS CHECKED. The host answers { ok, record: { attestation, sig, claim }, address, web }. Before anything is kept this
+// file checks that the attestation is for the address asked, for this identity, active, rests on exactly the claim that was sent (its hash),
+// has sane dates, and is SIGNED BY THE HOST'S KEY. That key comes from /.well-known/keo/host.json (self-signed) and is PINNED the first time it
+// is seen for a host: a different key for the same host later is refused, never believed (keo-server lib/hostkey.js). It is read BEFORE the claim
+// is sent, so a host whose key changed is found out before this device says anything to it.
+//
+// WHAT IS KEPT. One record per identity, sealed under the identity's world key (AES-GCM, the identity as additional data, so it cannot be
+// moved to another identity), IndexedDB `keo-hostclient`: the pinned host keys and, per address, the host's answer with the claim it rests on
+// (a reader needs both to check the binding with no call to the host). The simplest thing that follows the other stores (keo-profile.js); not
+// a design for many hosts or for refreshing a record that expires (a record lives a week; asking the host again is not built).
+//
+// NOT HERE: a screen, releasing a name, one prompt for a list of hosts (a certificate here names one host), the mailbox.
+(function (root) {
+  'use strict';
+  var kd = root.keoDid;
+  var enc = new TextEncoder(), dec = new TextDecoder();
+
+  var CLAIM_PURPOSE = 'keo-host-claim', ATT_PURPOSE = 'handle', HOST_LABEL = 'keo/host/v1';
+  var FETCH_MS = 15000, MAX_TEXT = 1024 * 1024, REUSE_MS = 5 * 60 * 1000;
+  var ATT_TTL_MS = 7 * 24 * 60 * 60 * 1000, SKEW_MS = 2 * 60 * 1000;
+
+  // ---- names and hosts: the rules of keo-server lib/names.js, which a host applies to what it receives. A name or host this file lets
+  //      through and the host refuses costs a prompt for nothing. The browser test compares the two on a table of inputs.
+  //      ONE DIFFERENCE, on purpose: a host started with --dev may have any name with a port, and any IPv4 address counts as "on this machine".
+  //      Here plain http (no TLS) is only ever used for a LOOPBACK name (localhost, *.localhost, 127.x.x.x), so a claim, which carries the
+  //      identity's log and a signature, is never sent unencrypted across a network, and a real domain on an odd port is refused instead of
+  //      being reached over http.
+  var RESERVED = ['www', 'c', 'api', 'mail', 'admin', 'root', 'keo', 'relay', 'turn', 'stun', 'static', 'assets', 'host', 'hosts', 'help', 'support',
+    'about', 'login', 'logout', 'register', 'signin', 'signup', 'inbox', 'outbox', 'me', 'new', 'settings', 'status', 'federation',
+    'wellknown', 'well-known', 'ns', 'ns1', 'ns2', 'smtp', 'imap', 'ftp', 'cdn', 'files', 'blog', 'dev', 'test', 'null', 'undefined'];
+  var NAME_RE = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/, LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  function nameError(name) {
+    if (typeof name !== 'string') return 'A name is text.';
+    if (!NAME_RE.test(name)) return 'A name is 3 to 32 letters (a-z), digits and hyphens, and starts and ends with a letter or a digit.';
+    if (name.indexOf('--') >= 0) return 'A name has no double hyphen.';
+    if (RESERVED.indexOf(name) >= 0) return 'That name is kept for the host.';
+    return null;
+  }
+  function canonicalName(text) { return typeof text === 'string' ? text.trim().toLowerCase() : text; }
+  function isLocalName(n) { return n === 'localhost' || /\.localhost$/.test(n) || /^\d{1,3}(\.\d{1,3}){3}$/.test(n); }
+  function isLoopback(n) { return n === 'localhost' || /\.localhost$/.test(n) || /^127(\.\d{1,3}){3}$/.test(n); }
+  // null when `host` may be claimed on: a real host (a public name on the standard port, https) or a loopback one (http).
+  function hostError(host) {
+    var real = hostErrorOf(host, false);
+    if (real === null) return null;
+    var m = typeof host === 'string' && /^([a-z0-9.-]+)(?::\d{1,5})?$/.exec(host);
+    if (m && isLoopback(m[1]) && hostErrorOf(host, true) === null) return null;
+    return real;
+  }
+  // the host's own rule; dev = the host's --dev, under which a name on this machine (and any name with a port) counts
+  function hostErrorOf(host, dev) {
+    if (typeof host !== 'string' || host.length === 0 || host.length > 260) return 'A host is a name such as example.org.';
+    var m = /^([a-z0-9.-]+)(?::(\d{1,5}))?$/.exec(host);
+    if (!m) return 'That is not a host name (lower case letters, digits, dots and hyphens).';
+    var name = m[1], port = m[2];
+    if (name.length > 253) return 'That host name is too long.';
+    var labels = name.split('.');
+    if (labels.some(function (l) { return !LABEL_RE.test(l); })) return 'That is not a host name.';
+    if (port !== undefined && !(+port >= 1 && +port <= 65535 && String(+port) === port)) return 'That port is not valid.';
+    if (isLocalName(name)) {
+      if (/^\d+(\.\d+){3}$/.test(name) && name.split('.').some(function (o) { return +o > 255; })) return 'That is not a host name.';
+      return dev ? null : 'A host on this machine is for testing only.';
+    }
+    if (labels.length < 2) return 'A host needs a domain, such as example.org.';
+    if (/^\d+$/.test(labels[labels.length - 1])) return 'A host is a name, not an address.';
+    if (port !== undefined && !dev) return 'A host uses the standard port.';
+    return null;
+  }
+  // The origin a certificate and a statement must name for this host (names.js originOf): https for a real host, http for one on this machine.
+  function originOf(host) {
+    if (hostErrorOf(host, false) === null) return 'https://' + host;
+    if (hostError(host) === null) return 'http://' + host;
+    throw new Error('That is not a host.');
+  }
+
+  function fail(msg, extra) { var e = new Error(msg); e.name = 'HostError'; if (extra) Object.keys(extra).forEach(function (k) { e[k] = extra[k]; }); return e; }
+
+  // ---- the network: one request, a time limit, a size limit, no cookies, no redirect (a host that redirects is not the host that was named)
+  async function request(url, init) {
+    var ctl = new AbortController(), timer = setTimeout(function () { ctl.abort(); }, FETCH_MS), res, text;
+    try {
+      res = await fetch(url, Object.assign({ credentials: 'omit', cache: 'no-store', redirect: 'error', signal: ctl.signal }, init));
+      text = await res.text();
+    } catch (e) {
+      throw fail(ctl.signal.aborted ? 'The host did not answer in time.' : 'Could not reach the host (' + (e && e.message ? e.message : 'no answer') + ').', { network: true });
+    } finally { clearTimeout(timer); }
+    if (text.length > MAX_TEXT) throw fail('The host\'s answer is too large.');
+    var body = null;
+    try { body = JSON.parse(text); } catch (e) { /* not JSON: judged by the caller */ }
+    return { status: res.status, ok: res.ok, body: body };
+  }
+
+  // ---- the host's key, as the host publishes it and as this device pins it
+  async function hostMessage(purpose, obj) {
+    var a = enc.encode(HOST_LABEL), b = enc.encode(purpose), c = enc.encode(kd.canonicalJson(obj));
+    var out = new Uint8Array(a.length + 1 + b.length + 1 + c.length);
+    out.set(a, 0); out[a.length] = 0; out.set(b, a.length + 1); out[a.length + 1 + b.length] = 0; out.set(c, a.length + b.length + 2);
+    return out;
+  }
+  async function verifyHost(keyZ32, purpose, obj, sig) {
+    try {
+      var raw = kd.z32decode(keyZ32);
+      if (raw.length !== 32 || kd.z32encode(raw) !== keyZ32) return false;
+      var key = await crypto.subtle.importKey('raw', raw, { name: 'Ed25519' }, false, ['verify']);
+      return await crypto.subtle.verify({ name: 'Ed25519' }, key, kd.unb64u(sig), await hostMessage(purpose, obj));
+    } catch (e) { return false; }
+  }
+  // The key the host publishes for itself, or a sentence why not. Self-signed: it proves the key's holder wrote it, nothing more.
+  async function fetchHostKey(host, origin) {
+    var r = await request(origin + '/.well-known/keo/host.json');
+    var rec = r.body;
+    if (!r.ok || !rec || typeof rec !== 'object' || rec.v !== 1 || typeof rec.sig !== 'string' || typeof rec.key !== 'string') throw fail('That is not a keo host (it gave no host record).');
+    if (rec.host !== host) throw fail('That host record is for another host.');
+    var body = { v: rec.v, host: rec.host, key: rec.key, created: rec.created, handleDomain: rec.handleDomain };
+    if (!(await verifyHost(rec.key, 'host-record', body, rec.sig))) throw fail('That host record is not signed by its own key.');
+    return rec.key;
+  }
+
+  // ---- the sealed record of one identity
+  var DB_NAME = 'keo-hostclient', STORE = 'records', dbPromise = null;
+  function openDb() {
+    if (dbPromise) return dbPromise;
+    var p = new Promise(function (resolve, reject) {
+      var q = indexedDB.open(DB_NAME, 1);
+      q.onupgradeneeded = function () { q.result.createObjectStore(STORE); };
+      q.onsuccess = function () {
+        var db = q.result;
+        db.onversionchange = function () { db.close(); if (dbPromise === p) dbPromise = null; };
+        db.onclose = function () { if (dbPromise === p) dbPromise = null; };
+        resolve(db);
+      };
+      q.onerror = function () { reject(q.error); };
+    });
+    dbPromise = p;
+    p.catch(function () { if (dbPromise === p) dbPromise = null; });
+    return p;
+  }
+  function run(mode, fn) {
+    return openDb().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var t = db.transaction(STORE, mode), out;
+        try { out = fn(t.objectStore(STORE)); } catch (e) { try { t.abort(); } catch (e2) { /* already over */ } return reject(e); }
+        t.oncomplete = function () { resolve(typeof out === 'function' ? out() : out); };
+        t.onabort = t.onerror = function () { reject(t.error || new Error('The host record could not be written.')); };
+      });
+    });
+  }
+  var aadOf = function (did) { return enc.encode('keo-hostclient\n' + did); };
+  async function readRecord(s) {
+    var rec = await run('readonly', function (st) { var r = st.get(s.did); return function () { return r.result; }; });
+    if (!rec) return { v: 1, hosts: {}, names: {} };
+    var obj;
+    try { obj = JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.iv, additionalData: aadOf(s.did) }, s.key, rec.ct))); }
+    catch (e) { throw fail('The kept host records could not be decrypted (wrong identity, or the record was changed).'); }
+    if (!obj || obj.v !== 1 || !obj.hosts || !obj.names) throw fail('The kept host records could not be read.');
+    return obj;
+  }
+  async function writeRecord(s, obj) {
+    var iv = crypto.getRandomValues(new Uint8Array(12));
+    var ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv, additionalData: aadOf(s.did) }, s.key, enc.encode(JSON.stringify(obj))));
+    await run('readwrite', function (st) { st.put({ iv: iv, ct: ct }, s.did); });
+  }
+  // Changes to the record run one after another, so two cannot start from the same record and lose one.
+  var chain = Promise.resolve();
+  function serial(fn) { var p = chain.then(fn); chain = p.catch(function () {}); return p; }
+
+  // What the world may be told about a kept record: no keys, no log.
+  function publicView(address, e) {
+    var a = e.attestation;
+    return { address: address, host: a.host, name: a.name, did: a.did, status: a.status, seq: a.seq, time: a.time, exp: a.exp, keptAt: e.keptAt };
+  }
+
+  // ---- the certificate for a host, kept in memory for the session
+  var certs = {}, certWaiting = {};
+  async function certificateFor(did, origin, via) {
+    var key = did + '|' + origin, have = certs[key];
+    if (have && Date.parse(have.exp) - Date.now() > REUSE_MS) return have;
+    if (certWaiting[key]) return certWaiting[key];
+    var p = root.keoIdentity.hostCertificate({ did: did, origin: origin, via: via }).then(function (c) { certs[key] = c; return c; });
+    certWaiting[key] = p;
+    var done = function () { if (certWaiting[key] === p) delete certWaiting[key]; };
+    p.then(done, done);
+    return p;
+  }
+
+  function signedIn() {
+    var s = root.keoIdentity.sessionWorldKey();
+    if (!s) return Promise.reject(fail('Sign in first.'));
+    return root.keoIdentity.current().then(function (cur) {
+      if (!cur || cur.did !== s.did) throw fail('The session changed.');
+      return { did: s.did, key: s.key, label: cur.label };
+    });
+  }
+
+  // Is what the host answered a good record of THIS claim, signed by the key that is pinned? Throws a sentence when not.
+  async function judge(rec, o) {
+    var a = rec && rec.attestation;
+    if (!a || typeof a !== 'object' || a.v !== 1 || a.type !== 'handle' || typeof rec.sig !== 'string') throw fail('The host\'s answer is not a handle record.');
+    if (a.host !== o.host || a.name !== o.name) throw fail('The host\'s record is for another address.');
+    if (a.did !== o.did) throw fail('The host\'s record is for another identity.');
+    if (a.status !== 'active') throw fail('The host\'s record is not an active one.');
+    if (!Number.isInteger(a.seq) || a.seq < 1) throw fail('The host\'s record has a bad sequence number.');
+    if (!(await verifyHost(o.hostKey, ATT_PURPOSE, a, rec.sig))) throw fail('The host\'s record is not signed by the key pinned for that host.');
+    var t = Date.parse(a.time), exp = Date.parse(a.exp), now = Date.now();
+    if (!(t > 0) || !(exp > t) || exp - t > ATT_TTL_MS) throw fail('The host\'s record has bad dates.');
+    if (t > now + SKEW_MS) throw fail('The host\'s record is dated in the future (check the clock).');
+    if (!(exp > now)) throw fail('The host\'s record has already expired (check the clock).');
+    if (a.claim !== kd.b64u(await kd.eventHash(o.hello))) throw fail('The host\'s record rests on a claim other than the one sent.');
+    return a;
+  }
+
+  // args: { name, host, via? }. `via` is for code in this page only (see hostCertificate); the bridge op never passes one.
+  // Resolves what publicView gives. Rejects with a sentence; `e.status` is the host's HTTP status when it answered.
+  async function claim(args) {
+    var s = await signedIn();
+    var name = canonicalName(args && args.name), host = typeof (args && args.host) === 'string' ? args.host.trim().toLowerCase() : args && args.host;
+    var e = nameError(name) || hostError(host);
+    if (e) throw fail(e);
+    var origin = originOf(host);
+    if (args.via !== undefined && args.via !== 'inception') throw fail('That kind of certificate is not known.');
+
+    // 1. the host's key, and the pin. Nothing is sent to a host whose key is not the one pinned.
+    var hostKey = await fetchHostKey(host, origin);
+    var pinned = (await readRecord(s)).hosts[host];
+    if (pinned && pinned.key !== hostKey) throw fail('This host\'s key is not the one pinned for it: it changed since this device first saw it. Nothing was sent.', { keyChanged: true });
+
+    // 2. the statement
+    var cert = await certificateFor(s.did, origin, args.via);
+    var proof = await root.keoIdentity.deviceProof();
+    if (proof.did !== s.did) throw fail('The session changed.');
+    var bundle = { did: s.did, inception: proof.inception, inceptionSigs: proof.sigs, events: proof.events || [], cert: cert };
+    var hello = { v: 1, purpose: CLAIM_PURPOSE, aud: origin, nonce: kd.b64u(crypto.getRandomValues(new Uint8Array(16))), time: new Date().toISOString(), did: s.did,
+      bundle: kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(bundle)))), name: name };
+    var sig = await root.keoIdentity.signWithDevice(enc.encode(kd.canonicalJson(hello)), s.did);
+
+    // 3. the claim
+    var r = await request(origin + '/handles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ msg: { hello: hello, sig: sig }, bundle: bundle }) });
+    if (!r.ok || !r.body || r.body.ok !== true) throw fail((r.body && typeof r.body.error === 'string' && r.body.error) || ('The host answered ' + r.status + '.'), { status: r.status });
+
+    // 4. judge the answer, then keep it. A host that answered with something that does not check out has still taken the name on its side.
+    var att = await judge(r.body.record, { host: host, name: name, did: s.did, hello: hello, hostKey: hostKey });
+    // The claim kept is the one THIS device sent, not whatever the host handed back with its record: the record's claim hash was checked against it.
+    var kept = { attestation: att, sig: r.body.record.sig, claim: { msg: { hello: hello, sig: sig }, bundle: bundle }, keptAt: new Date().toISOString() };
+    return serial(async function () {
+      var cur = await signedIn();
+      if (cur.did !== s.did) throw fail('The session changed.');
+      var rec = await readRecord(s);
+      if (!rec.hosts[host]) rec.hosts[host] = { key: hostKey, since: kept.keptAt };
+      rec.names[name + '@' + host] = kept;
+      await writeRecord(s, rec);
+      return publicView(name + '@' + host, kept);
+    });
+  }
+
+  // The names this identity holds, as the host last said (public data only). No network.
+  function records() {
+    return signedIn().then(function (s) { return serial(function () { return readRecord(s); }); }).then(function (rec) {
+      return Object.keys(rec.names).sort().map(function (k) { return publicView(k, rec.names[k]); });
+    });
+  }
+
+  root.keoHostClient = {
+    claim: claim, records: records,
+    nameError: nameError, canonicalName: canonicalName, hostError: hostError, originOf: originOf,
+    // Removes what this device kept for an identity (it needs no key). Not a way to give the name back: the host still has it.
+    purge: function (did) {
+      if (typeof did !== 'string' || !did) return Promise.reject(new Error('The host client needs an identity.'));
+      return chain.catch(function () {}).then(function () { return run('readwrite', function (st) { st['delete'](did); }); });
+    },
+    // Called when the session ends: the certificates are for that session's device and are not kept.
+    reset: function () { certs = {}; certWaiting = {}; }
+  };
+})(window);
