@@ -223,6 +223,26 @@
         return hc.claim({ name: name, host: host });
       });
     },
+    // Giving a name back (keo-hostclient.js release): the same rule as a claim, the person is asked first and the world cannot do it alone. The
+    // question names the address as this page parsed it, so a world cannot word it to mean something else. Signed in only.
+    'host.release': function (a) {
+      var hc = window.keoHostClient, address = typeof a.address === 'string' ? a.address.trim().toLowerCase() : '';
+      var at = address.indexOf('@'), bad = at < 1 || hc.nameError(address.slice(0, at)) || hc.hostError(address.slice(at + 1));
+      if (bad) return Promise.reject(new Error('That is not a name on a host.'));
+      return Promise.all([window.keoIdentity.current(), hc.records().catch(function () { return null; })]).then(function (both) {
+        var s = both[0];
+        if (!s) throw new Error('Sign in first.');
+        // no question about a name this device holds no record of (release says the same in words)
+        if (both[1] && !both[1].some(function (x) { return x.address === address; })) throw new Error('This device holds no record of ' + address + '.');
+        return window.keoConfirm.ask({
+          title: 'Give back ' + address + '?', did: s.did, label: s.label, yes: 'Give back', no: 'Cancel',
+          text: 'The world you are in asked for this. The host ' + address.slice(at + 1) + ' is told, with a signed request, that you give the name ' + address.slice(0, at) + ' back, and your passkey is asked once to vouch for this device to that host. Anyone may then take the name, and so may you again.'
+        });
+      }).then(function (yes) {
+        if (!yes) throw new Error('Not given back: it was not confirmed.');
+        return hc.release({ address: address });
+      });
+    },
     // The names this identity holds on hosts, as the hosts last said (public data: no key, no log). Signed in only.
     'host.records': function () { return window.keoHostClient.records(); },
     'prefs.get': function () { return window.keoWorlds.prefsGet(); },

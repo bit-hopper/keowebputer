@@ -45,7 +45,7 @@ let hostN = 0;
 async function realHost(dir, port) { return start({ dataDir: path.join(WORK, 'hc-host-' + process.pid + '-' + (dir || hostN++)), dev: true, port: port || 0 }); }
 async function fakeHost() {
   const key = await hostkey.generateHostKey(), other = await hostkey.generateHostKey();
-  const F = { mode: 'good', posts: 0, key, hostRecordMode: 'good' };
+  const F = { mode: 'good', posts: 0, key, hostRecordMode: 'good', relMode: 'good', releases: 0 };
   F.server = http.createServer((req, res) => {
     const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, content-type', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' };
     const send = (code, o) => { res.writeHead(code, Object.assign({ 'Content-Type': 'application/json' }, cors)); res.end(JSON.stringify(o)); };
@@ -62,6 +62,19 @@ async function fakeHost() {
         const att = { v: 1, type: 'handle', host: F.host, name: m === 'wrongName' ? 'someotherna' : h.name, did: m === 'otherDid' ? 'did:keo:z:' + 'A'.repeat(43) : h.did,
           claim: m === 'otherClaim' ? 'A'.repeat(43) : await stmt.helloHash(h), seq: 1, status: m === 'released' ? 'released' : 'active',
           time: new Date(m === 'expired' ? now - 8 * 86400000 : now).toISOString(), exp: new Date(m === 'expired' ? now - 86400000 : now + 7 * 86400000).toISOString() };
+        const sig = await hostkey.signHost((m === 'wrongKey' ? other : key).privateKey, 'handle', att);
+        send(200, { ok: true, record: { attestation: att, sig }, address: att.name + '@' + F.host });
+      });
+      return;
+    }
+    // a release: F.relMode 'good' says released with the next sequence number; the others each do one thing wrong
+    if (req.method === 'POST' && req.url === '/handles/release') {
+      F.releases++;
+      const chunks = []; req.on('data', (c) => chunks.push(c));
+      req.on('end', async () => {
+        const o = JSON.parse(Buffer.concat(chunks).toString('utf8')), h = o.msg.hello, now = Date.now(), m = F.relMode;
+        const att = { v: 1, type: 'handle', host: F.host, name: h.name, did: h.did, claim: await stmt.helloHash(h), seq: m === 'old' ? 1 : 2,
+          status: m === 'notReleased' ? 'active' : 'released', time: new Date(now).toISOString(), exp: new Date(now + 7 * 86400000).toISOString() };
         const sig = await hostkey.signHost((m === 'wrongKey' ? other : key).privateKey, 'handle', att);
         send(200, { ok: true, record: { attestation: att, sig }, address: att.name + '@' + F.host });
       });
@@ -307,6 +320,36 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     check('...and the host\'s record of it verifies under the host key', (await handles.verifyRecord(pubB.record, { host: H.host, name: 'bobby', hostKeyZ32: H.hostKey.publicZ32, now: Date.now() })).ok);
     check('the host now holds two names for two identities', H.store.handle('alice').did === DID1 && H.store.handle('bobby').did === DID2);
 
+    // a sealed record moved to another identity's place is refused, never read. Two ways, so a failure says which part of the sealing did it:
+    // the bytes of identity one put where identity two's are (different key AND different additional data), then a record made with identity
+    // two's OWN key but bound to identity one (the key is right, only the binding is wrong)
+    const putRaw = (did, rec) => page.evaluate(async ([d, v]) => {
+      const db = await new Promise((res, rej) => { const q = indexedDB.open('keo-hostclient'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+      try { await new Promise((res, rej) => { const t = db.transaction('records', 'readwrite'); t.objectStore('records').put({ iv: new Uint8Array(v.iv), ct: new Uint8Array(v.ct) }, d); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); }
+      finally { db.close(); }
+    }, [did, rec]);
+    const own2 = await rawRecord(DID2), one = await rawRecord(DID1);
+    await putRaw(DID2, one);
+    r = await inPage(page, () => window.keoHostClient.records());
+    check('the sealed bytes of identity one, put in identity two\'s place, are refused in words and nothing of identity one is shown', !r.ok && /could not be decrypted/.test(r.e) && !/alice/.test(r.e), r);
+    const posts0 = postsH.n, signs0 = await signCount();
+    r = await claimIn(page, { name: 'bobby', host: H.host });
+    check('...a claim does not quietly replace what is kept there either: it is refused the same way, no claim is POSTed and no passkey prompt is spent (the host\'s public key is read first, as always)', !r.ok && /could not be decrypted/.test(r.e) && postsH.n === posts0 && await signCount() === signs0, [r, postsH.n - posts0]);
+    const sealWith = (didForAad) => page.evaluate(async (d) => {
+      const s = window.keoIdentity.sessionWorldKey(), enc = new TextEncoder(), iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode('keo-hostclient\n' + d) }, s.key, enc.encode(JSON.stringify({ v: 1, hosts: {}, names: {} }))));
+      return { iv: Array.from(iv), ct: Array.from(ct) };
+    }, didForAad);
+    await putRaw(DID2, await sealWith(DID1));
+    r = await inPage(page, () => window.keoHostClient.records());
+    check('a record sealed with identity two\'s own key but bound to identity one is refused (the binding alone does it)', !r.ok && /could not be decrypted/.test(r.e), r);
+    await putRaw(DID2, await sealWith(DID2));
+    r = await inPage(page, () => window.keoHostClient.records());
+    check('CONTROL: the same record bound to identity two is read (so the refusals above were the binding, not a broken store)', r.ok && Array.isArray(r.r) && r.r.length === 0, r);
+    await putRaw(DID2, own2);
+    r = await inPage(page, () => window.keoHostClient.records());
+    check('identity two\'s own record, put back, is read again: bobby@' + H.host, r.ok && r.r.length === 1 && r.r[0].address === 'bobby@' + H.host, r);
+
     // ============================================================ E
     phase = 'E';
     r = await claimIn(page, { name: 'zedd', host: H2.host });
@@ -321,6 +364,10 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     check('...and NOTHING was sent to it (no claim reached the new host, which holds no name)', postsH2b.n === 0 && !H2b.store.handle('zedd2'));
     r = await inPage(page, () => window.keoHostClient.records());
     check('...the name kept from before is still listed', r.ok && r.r.map((x) => x.address).indexOf('zedd@' + H2.host) >= 0, r);
+    r = await inPage(page, (x) => window.keoHostClient.release(x), { address: 'zedd@' + H2.host });
+    check('giving that name back is refused the same way, and nothing was sent to the host with the other key', !r.ok && r.keyChanged === true && /not the one pinned/.test(r.e) && postsH2b.n === 0, r);
+    r = await inPage(page, () => window.keoHostClient.records());
+    check('...and the kept record is still there', r.ok && r.r.some((x) => x.address === 'zedd@' + H2.host), r);
 
     // ============================================================ F
     phase = 'F';
@@ -346,6 +393,26 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     r = await claimIn(page, { name: 'fakeunreach', host: 'localhost:1' });
     check('nobody listening: a sentence that says so, flagged as a network failure', !r.ok && r.network === true && /Could not reach/.test(r.e), r);
     check('(the pin of the fake host is the key it published, and listed under the one host only)', (await inPage(page, () => window.keoHostClient.records())).r.filter((x) => x.host === F.host).length === 1);
+
+    // a host that answers a RELEASE wrongly: the kept record is left alone and the sentence says the host may have released the name all the same
+    const fakeAddr = 'fake0name@' + F.host, releaseIn = (a) => inPage(page, (x) => window.keoHostClient.release(x), { address: a });
+    const keptFake = async () => (await inPage(page, () => window.keoHostClient.records())).r.filter((x) => x.address === fakeAddr).length;
+    check('(setup) the fake host\'s well-behaved record of fake0name is kept', await keptFake() === 1);
+    for (const [mode, re] of [['notReleased', /does not say the name was given back/], ['old', /not newer than the one kept/], ['wrongKey', /not signed by the key pinned/]]) {
+      F.relMode = mode;
+      r = await releaseIn(fakeAddr);
+      check('a host answering a release with "' + mode + '" is refused in words, says it may have released the name, and the kept record stays', !r.ok && re.test(r.e) && /may have given the name back/.test(r.e) && await keptFake() === 1, r);
+    }
+    F.relMode = 'good';
+    r = await releaseIn('fake0name@' + F.host.toUpperCase());
+    check('CONTROL: a well-behaved answer is believed: the name is given back (an address typed in capitals is read as the host will read it) and the kept record is removed', r.ok && r.r.address === fakeAddr && r.r.status === 'released' && r.r.seq === 2 && await keptFake() === 0, r);
+    r = await releaseIn(fakeAddr);
+    const relBefore = F.releases;
+    check('a name no record is kept of is refused in words before anything is sent', !r.ok && /holds no record/.test(r.e) && F.releases === relBefore, r);
+    for (const bad of ['nobody', 'x@' + F.host, 'admin@' + F.host, 'fake0name@nohost', '@' + F.host, 5, null]) {
+      r = await releaseIn(bad);
+      check('"' + bad + '" is not a name on a host: refused in words, nothing sent', !r.ok && /not a name on a host|holds no record/.test(r.e) && F.releases === relBefore, r);
+    }
 
     // ============================================================ G: the bridge op
     phase = 'G';
@@ -373,7 +440,39 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     check('the answer the world gets is the public summary only (no key, no certificate, no log)', r.ok && JSON.stringify(Object.keys(r.r).sort()) === '["address","did","exp","host","keptAt","name","seq","status","time"]', r.ok && Object.keys(r.r));
     r = await keoCall(frame, 'host.records', {});
     check('host.records lists what is kept, with the same public fields', r.ok && r.r.some((x) => x.address === 'carl@' + H3.host) && r.r.every((x) => JSON.stringify(Object.keys(x).sort()) === '["address","did","exp","host","keptAt","name","seq","status","time"]'), r);
-    for (const op of ['host.certificate', 'host.sign', 'host.post', 'host.release']) {
+    // giving a name back through the bridge: the same gate as a claim
+    const postsBeforeRel = postsH3.n;
+    r = await keoCall(frame, 'host.release', { address: 'admin@' + H3.host });
+    check('release through the bridge: an address that is no name on a host is refused with no question put to the person', !r.ok && /not a name on a host/.test(r.e) && await page.locator('#keo-confirm').isHidden(), r);
+    r = await keoCall(frame, 'host.release', { address: 'nobodyhere@' + H3.host });
+    check('...so is a name this device holds no record of, with no question', !r.ok && /holds no record/.test(r.e) && await page.locator('#keo-confirm').isHidden() && postsH3.n === postsBeforeRel, r);
+    s0 = await signCount(); const relPosts = [];
+    H3.server.on('request', (rq) => { if (rq.method === 'POST' && /release/.test(rq.url)) relPosts.push(rq.url); });
+    const pendingRel = keoCall(frame, 'host.release', { address: 'Carl@' + H3.host.toUpperCase() });
+    await page.locator('#keo-confirm:not([hidden])').waitFor({ timeout: 8000 });
+    const dlgR = await page.evaluate(() => ({ title: document.querySelector('#keo-confirm .title').textContent, text: document.querySelector('#keo-confirm .text').textContent, who: document.querySelector('#keo-confirm .who-name').textContent,
+      yes: document.querySelector('#keo-confirm button[data-ans=yes]').textContent, no: document.querySelector('#keo-confirm button[data-ans=no]').textContent }));
+    check('the question names the address as the host will read it, the identity, and what giving a name back means', dlgR.title === 'Give back carl@' + H3.host + '?' && dlgR.who === 'Hostb' && dlgR.yes === 'Give back' && dlgR.no === 'Cancel'
+      && /asked for this/.test(dlgR.text) && /Anyone may then take the name/.test(dlgR.text), dlgR);
+    await click(false);
+    r = await pendingRel;
+    check('Cancel: the op fails in words, nothing was sent, and the name is still held by the host and kept here', !r.ok && /not confirmed/.test(r.e) && relPosts.length === 0 && H3.store.handle('carl').status === 'active' && (await signCount()) === s0
+      && (await inPage(page, () => window.keoHostClient.records())).r.some((x) => x.address === 'carl@' + H3.host), r);
+    await sleep(10500);
+    const seqHeld = H3.store.handle('carl').seq;
+    const pendingRel2 = keoCall(frame, 'host.release', { address: 'carl@' + H3.host });
+    await click(true);
+    r = await pendingRel2;
+    check('Give back: the host marks the name released with the next sequence number', r.ok && r.r.status === 'released' && r.r.address === 'carl@' + H3.host && r.r.seq === seqHeld + 1 && H3.store.handle('carl').status === 'released' && relPosts.length === 1, [r, seqHeld]);
+    check('...the certificate kept for the session was reused: no new passkey prompt', (await signCount()) === s0);
+    const pubR = await (await fetch(H3.url + '/.well-known/keo/id/carl')).json();
+    const hvR = await handles.verifyRecord(pubR.record, { host: H3.host, name: 'carl', hostKeyZ32: H3.hostKey.publicZ32, now: Date.now() });
+    check('the host\'s published record says released, and the host\'s own verifier (a stranger\'s) reads it so', pubR.ok && hvR.ok && hvR.status === 'released' && hvR.did === DID2, [pubR.record && pubR.record.attestation, hvR]);
+    r = await keoCall(frame, 'host.records', {});
+    check('what this device kept for carl is gone from the list', r.ok && !r.r.some((x) => x.address === 'carl@' + H3.host), r);
+    r = await claimIn(page, { name: 'carl', host: H3.host });
+    check('the name can be taken again, by the identity that gave it back (the host\'s sequence number goes on)', r.ok && r.r.seq === seqHeld + 2 && H3.store.handle('carl').status === 'active', r);
+    for (const op of ['host.certificate', 'host.sign', 'host.post']) {
       const u = await keoCall(frame, op, {});
       check('there is no bridge op "' + op + '"', !u.ok && /unknown op/.test(u.e), u);
     }

@@ -6,7 +6,7 @@
 //   hello   { v: 1, purpose: 'keo-host-claim', aud: <the host's origin>, nonce, time, did, bundle: <ref>, name }
 //   sig     the identity's DEVICE key over canonicalJson(hello) (keo-identity.js signWithDevice: no passkey prompt for this)
 //   bundle  { did, inception, inceptionSigs, events, cert }: the identity's log and a delegation certificate whose `aud` is THIS host's origin
-//           (keo-identity.js hostCertificate: ONE passkey prompt, or none for the first half hour of an identity made on this device).
+//           (keo-identity.js hostCertificate: ONE passkey prompt, or none for the first 12.5 hours of an identity made on this device).
 //   ref     base64url SHA-256 of canonicalJson(bundle), so the statement is small and the proof travels beside it.
 // The certificate is for this host alone: a host that receives it cannot use it anywhere else, and the certificate the shell signed in with
 // (aud = the extension's own origin) is never sent to a host. A certificate is kept in memory for the session and asked for again when it is
@@ -23,13 +23,17 @@
 // (a reader needs both to check the binding with no call to the host). The simplest thing that follows the other stores (keo-profile.js); not
 // a design for many hosts or for refreshing a record that expires (a record lives a week; asking the host again is not built).
 //
-// NOT HERE: a screen, releasing a name, one prompt for a list of hosts (a certificate here names one host), the mailbox.
+// RELEASING a name is the same statement with another purpose (keo-host-release), sent to /handles/release; the host's answer must say
+// `released` and be newer than the kept record, and then the kept record is removed. REFRESHING a record that is about to expire is a claim of the
+// same name again (the host takes it from the identity that holds it and raises the sequence number): `claim` does it, nothing here asks for it.
+//
+// NOT HERE: a screen, one prompt for a list of hosts (a certificate here names one host), the mailbox.
 (function (root) {
   'use strict';
   var kd = root.keoDid;
   var enc = new TextEncoder(), dec = new TextDecoder();
 
-  var CLAIM_PURPOSE = 'keo-host-claim', ATT_PURPOSE = 'handle', HOST_LABEL = 'keo/host/v1';
+  var CLAIM_PURPOSE = 'keo-host-claim', RELEASE_PURPOSE = 'keo-host-release', ATT_PURPOSE = 'handle', HOST_LABEL = 'keo/host/v1';
   var FETCH_MS = 15000, MAX_TEXT = 1024 * 1024, REUSE_MS = 5 * 60 * 1000;
   var ATT_TTL_MS = 7 * 24 * 60 * 60 * 1000, SKEW_MS = 2 * 60 * 1000;
 
@@ -206,14 +210,16 @@
     });
   }
 
-  // Is what the host answered a good record of THIS claim, signed by the key that is pinned? Throws a sentence when not.
+  // Is what the host answered a good record of THIS statement (a claim, or a release when o.status is 'released'), signed by the key that is
+  // pinned? Throws a sentence when not.
   async function judge(rec, o) {
-    var a = rec && rec.attestation;
+    var a = rec && rec.attestation, want = o.status || 'active';
     if (!a || typeof a !== 'object' || a.v !== 1 || a.type !== 'handle' || typeof rec.sig !== 'string') throw fail('The host\'s answer is not a handle record.');
     if (a.host !== o.host || a.name !== o.name) throw fail('The host\'s record is for another address.');
     if (a.did !== o.did) throw fail('The host\'s record is for another identity.');
-    if (a.status !== 'active') throw fail('The host\'s record is not an active one.');
+    if (a.status !== want) throw fail(want === 'active' ? 'The host\'s record is not an active one.' : 'The host\'s record does not say the name was given back.');
     if (!Number.isInteger(a.seq) || a.seq < 1) throw fail('The host\'s record has a bad sequence number.');
+    if (o.minSeq !== undefined && !(a.seq > o.minSeq)) throw fail('The host\'s record is not newer than the one kept.');
     if (!(await verifyHost(o.hostKey, ATT_PURPOSE, a, rec.sig))) throw fail('The host\'s record is not signed by the key pinned for that host.');
     var t = Date.parse(a.time), exp = Date.parse(a.exp), now = Date.now();
     if (!(t > 0) || !(exp > t) || exp - t > ATT_TTL_MS) throw fail('The host\'s record has bad dates.');
@@ -221,6 +227,32 @@
     if (!(exp > now)) throw fail('The host\'s record has already expired (check the clock).');
     if (a.claim !== kd.b64u(await kd.eventHash(o.hello))) throw fail('The host\'s record rests on a claim other than the one sent.');
     return a;
+  }
+
+  // The host's key as it publishes it now, refused when this device pinned a different one for that host. Resolves { key, rec, pinned } (`rec` is
+  // the kept record read on the way; `pinned` is the pin or undefined for a host seen for the first time).
+  async function checkedHostKey(s, host, origin) {
+    var key = await fetchHostKey(host, origin), rec = await readRecord(s), pinned = rec.hosts[host];
+    if (pinned && pinned.key !== key) throw fail('This host\'s key is not the one pinned for it: it changed since this device first saw it. Nothing was sent.', { keyChanged: true });
+    return { key: key, rec: rec, pinned: pinned };
+  }
+  // The statement a host is sent for `purpose` (a claim or a release of `name`): { hello, sig, bundle }, the hello signed by the device key, the
+  // bundle carrying the identity's log and the certificate that names THIS host.
+  async function statementFor(s, host, origin, purpose, name, via) {
+    var cert = await certificateFor(s.did, origin, via);
+    var proof = await root.keoIdentity.deviceProof();
+    if (proof.did !== s.did) throw fail('The session changed.');
+    var bundle = { did: s.did, inception: proof.inception, inceptionSigs: proof.sigs, events: proof.events || [], cert: cert };
+    var hello = { v: 1, purpose: purpose, aud: origin, nonce: kd.b64u(crypto.getRandomValues(new Uint8Array(16))), time: new Date().toISOString(), did: s.did,
+      bundle: kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(bundle)))), name: name };
+    var sig = await root.keoIdentity.signWithDevice(enc.encode(kd.canonicalJson(hello)), s.did);
+    return { hello: hello, sig: sig, bundle: bundle };
+  }
+  // Sends a statement; resolves the host's answer when it is { ok: true, record }, else rejects with the host's own words and `e.status`.
+  async function post(url, st) {
+    var r = await request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ msg: { hello: st.hello, sig: st.sig }, bundle: st.bundle }) });
+    if (!r.ok || !r.body || r.body.ok !== true) throw fail((r.body && typeof r.body.error === 'string' && r.body.error) || ('The host answered ' + r.status + '.'), { status: r.status });
+    return r;
   }
 
   // args: { name, host, via? }. `via` is for code in this page only (see hostCertificate); the bridge op never passes one.
@@ -234,22 +266,14 @@
     if (args.via !== undefined && args.via !== 'inception') throw fail('That kind of certificate is not known.');
 
     // 1. the host's key, and the pin. Nothing is sent to a host whose key is not the one pinned.
-    var hostKey = await fetchHostKey(host, origin);
-    var pinned = (await readRecord(s)).hosts[host];
-    if (pinned && pinned.key !== hostKey) throw fail('This host\'s key is not the one pinned for it: it changed since this device first saw it. Nothing was sent.', { keyChanged: true });
+    var hostKey = (await checkedHostKey(s, host, origin)).key;
 
     // 2. the statement
-    var cert = await certificateFor(s.did, origin, args.via);
-    var proof = await root.keoIdentity.deviceProof();
-    if (proof.did !== s.did) throw fail('The session changed.');
-    var bundle = { did: s.did, inception: proof.inception, inceptionSigs: proof.sigs, events: proof.events || [], cert: cert };
-    var hello = { v: 1, purpose: CLAIM_PURPOSE, aud: origin, nonce: kd.b64u(crypto.getRandomValues(new Uint8Array(16))), time: new Date().toISOString(), did: s.did,
-      bundle: kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(bundle)))), name: name };
-    var sig = await root.keoIdentity.signWithDevice(enc.encode(kd.canonicalJson(hello)), s.did);
+    var st = await statementFor(s, host, origin, CLAIM_PURPOSE, name, args.via);
+    var hello = st.hello, sig = st.sig, bundle = st.bundle;
 
     // 3. the claim
-    var r = await request(origin + '/handles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ msg: { hello: hello, sig: sig }, bundle: bundle }) });
-    if (!r.ok || !r.body || r.body.ok !== true) throw fail((r.body && typeof r.body.error === 'string' && r.body.error) || ('The host answered ' + r.status + '.'), { status: r.status });
+    var r = await post(origin + '/handles', st);
 
     // 4. judge the answer, then keep it. A host that answered with something that does not check out has still taken the name on its side.
     var att = await judge(r.body.record, { host: host, name: name, did: s.did, hello: hello, hostKey: hostKey });
@@ -266,6 +290,35 @@
     });
   }
 
+  // Giving a name back: args { address } (name@host as `records` lists it, a name this device holds a record of). The host marks the name
+  // released (it can then be taken by anyone, this identity included), and what this device kept for it is removed once the host's answer
+  // has checked out. Costs what a claim costs (one passkey prompt for a certificate for that host, none when this session already holds one).
+  // Resolves { address, status: 'released', seq }. A host that answered with something that does not check out has still released the name
+  // on its side: the sentence says so and the kept record stays (it ends by itself within a week).
+  async function release(args) {
+    var s = await signedIn();
+    var address = typeof (args && args.address) === 'string' ? args.address.trim().toLowerCase() : '';
+    var at = address.indexOf('@'), name = address.slice(0, at), host = address.slice(at + 1);
+    if (at < 1 || nameError(name) || hostError(host)) throw fail('That is not a name on a host.');
+    var held = (await serial(function () { return readRecord(s); })).names[address];
+    if (!held) throw fail('This device holds no record of ' + address + '.');
+    var origin = originOf(host);
+    var hostKey = (await checkedHostKey(s, host, origin)).key;
+    var st = await statementFor(s, host, origin, RELEASE_PURPOSE, name);
+    var r = await post(origin + '/handles/release', st);
+    var att;
+    try { att = await judge(r.body.record, { host: host, name: name, did: s.did, hello: st.hello, hostKey: hostKey, status: 'released', minSeq: held.attestation.seq }); }
+    catch (e) { throw fail(e.message + ' The host may have given the name back all the same; what this device kept for it is left as it was.'); }
+    return serial(async function () {
+      var cur = await signedIn();
+      if (cur.did !== s.did) throw fail('The session changed.');
+      var rec = await readRecord(s);
+      delete rec.names[address];
+      await writeRecord(s, rec);
+      return { address: address, status: 'released', seq: att.seq };
+    });
+  }
+
   // The names this identity holds, as the host last said (public data only). No network.
   function records() {
     return signedIn().then(function (s) { return serial(function () { return readRecord(s); }); }).then(function (rec) {
@@ -274,7 +327,7 @@
   }
 
   root.keoHostClient = {
-    claim: claim, records: records,
+    claim: claim, release: release, records: records,
     nameError: nameError, canonicalName: canonicalName, hostError: hostError, originOf: originOf,
     // Removes what this device kept for an identity (it needs no key). Not a way to give the name back: the host still has it.
     purge: function (did) {
