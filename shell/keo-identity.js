@@ -473,24 +473,60 @@
   // read from the old device. The words must come from a dialog the SHELL draws: a caller that could supply them could compute them.
   // A pending request lives in this page's memory only. If the page is closed after the passkey was made, the passkey stays
   // unused in the authenticator (a page cannot delete one) and the person starts again.
+  //
+  // HYBRID (version 2). The first version sealed the secret under an ECDH P-256 exchange alone, so anyone who kept a request and its grant
+  // could open the grant once a quantum computer can break P-256: the account secret, and everything sealed under it, with it. Version 2
+  // adds an X-Wing key (keo-mlkem.js: X25519 with ML-KEM-768) to the request, and the grant carries the ciphertext for it; the sealing key
+  // is derived from BOTH shared secrets, so an attacker needs to break both. The request's eight words cover the whole request, the X-Wing
+  // key included, so a key swapped on the way changes the words. The new side that asked for version 2 REFUSES a version 1 grant (it never
+  // falls back: a downgrade would be invisible to the person). A version 1 request (an older build on the new side) can still be answered,
+  // by the old classical way, while ENROLL_CLASSICAL_REQUESTS is true; the dialog says so.
   var pendingEnroll = null;
   var ENROLL_OK_KINDS = ['platform', 'security-key'];
+  var ENROLL_PQ_ALG = 'x-wing', ENROLL_PQ_KEY_BYTES = 1216, ENROLL_PQ_CT_BYTES = 1120;
+  // What a NEW side asks for. False makes version 1 requests exactly as an older build did; it exists so a test can stand for one, and
+  // so the build can be switched back if a device that cannot answer version 2 has to be linked. Never a parameter.
+  var ENROLL_HYBRID_REQUESTS = true;
+  // Whether this side, as the OLD side, still answers a version 1 request (classical only). Turn off when no such device is expected.
+  var ENROLL_CLASSICAL_REQUESTS = true;
 
   function enrollText(req) { return kd.canonicalJson(req); }
+  function exactBytes(s, n) { try { var r = kd.unb64u(s); return typeof s === 'string' && /^[A-Za-z0-9_-]+$/.test(s) && r.length === n && kd.b64u(r) === s; } catch (e) { return false; } }
+  function wipeBytes() { for (var i = 0; i < arguments.length; i++) if (arguments[i] && arguments[i].fill) arguments[i].fill(0); }
+  function needPq() { if (!window.keoMlkem || !window.keoMlkem.xwing) throw new Error('The code that protects a link against future computers is not loaded in this page.'); return window.keoMlkem.xwing; }
   async function deviceIdOf(jwk) { return kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(plainEcJwk(jwk))))); }
   // Rebuilds a request from its known members only, so nothing else a sender added can enter the log; throws on anything malformed.
   async function cleanRequest(req) {
     var bad = new Error('That is not a valid request to add a device.');
-    if (!req || req.v !== 1 || req.kind !== 'enroll-request' || !req.key || !req.device || !req.ecdh) throw bad;
+    if (!req || (req.v !== 1 && req.v !== 2) || req.kind !== 'enroll-request' || !req.key || !req.device || !req.ecdh) throw bad;
+    if (req.v === 2 && (!req.pq || typeof req.pq !== 'object' || Object.keys(req.pq).some(function (m) { return m !== 'alg' && m !== 'key'; }) ||
+        req.pq.alg !== ENROLL_PQ_ALG || !exactBytes(req.pq.key, ENROLL_PQ_KEY_BYTES))) throw bad;
     var k = req.key, d = req.device;
     if (typeof k.id !== 'string' || !k.id || k.id.length > 1400 || !kd.isPublicEcJwk(k.jwk) || typeof k.rpId !== 'string' || !k.rpId ||
         ENROLL_OK_KINDS.indexOf(k.kind) < 0 || typeof k.addedAt !== 'string') throw bad;
     if (typeof d.id !== 'string' || !kd.isPublicEcJwk(d.jwk) || d.id !== await deviceIdOf(d.jwk) || typeof d.addedAt !== 'string') throw bad;
     if (!kd.isPublicEcJwk(req.ecdh)) throw bad;
-    return { v: 1, kind: 'enroll-request',
+    var clean = { v: req.v, kind: 'enroll-request',
       key: { id: k.id, jwk: plainEcJwk(k.jwk), rpId: k.rpId, kind: k.kind, addedAt: k.addedAt },
       device: { id: d.id, jwk: plainEcJwk(d.jwk), addedAt: d.addedAt },
       ecdh: plainEcJwk(req.ecdh) };
+    if (req.v === 2) clean.pq = { alg: req.pq.alg, key: req.pq.key };
+    return clean;
+  }
+  // The hybrid key (version 2): ECDH and the X-Wing shared secret go in together, so breaking one is not enough. The salt is the event hash
+  // (as in version 1) and the info carries a hash of the whole exchange (the cleaned request, the grant's ephemeral key and the ciphertext),
+  // so a grant is tied to this request, this event and these two public values and cannot be moved under another.
+  async function enrollTranscript(req, grantEcdhJwk, ct) {
+    return new Uint8Array(await kd.sha256(enc.encode(kd.canonicalJson({ request: enrollText(req), ecdh: plainEcJwk(grantEcdhJwk), ct: ct }))));
+  }
+  async function sealingKeyHybrid(privateKey, peerPublicJwk, pqShared, eventHash, transcript) {
+    var pub = await crypto.subtle.importKey('jwk', plainEcJwk(peerPublicJwk), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    var bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: pub }, privateKey, 256)), ikm = new Uint8Array(bits.length + pqShared.length), base;
+    ikm.set(bits, 0); ikm.set(pqShared, bits.length);
+    try { base = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']); } finally { wipeBytes(bits, ikm); }
+    var label = enc.encode('keo/enroll/v2/'), info = new Uint8Array(label.length + transcript.length);
+    info.set(label, 0); info.set(transcript, label.length);
+    return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: eventHash, info: info }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   }
   // The key the secret is sealed under: ECDH between the two ephemeral keys, then HKDF salted with the event hash, so a grant is
   // tied to this request AND this event and cannot be replayed under another.
@@ -512,6 +548,8 @@
   async function enrollRequest(opts) {
     opts = opts || {};
     var label = cleanLabel(opts.label), diag = [];
+    // Checked before any passkey is made (a refusal later would leave one behind). A new side never quietly asks for less than it can.
+    var xw = ENROLL_HYBRID_REQUESTS ? needPq() : null;
     var cred = await ceremony(diag, 'creating the passkey', function () { return navigator.credentials.create({ publicKey: {
       rp: { name: 'keo' }, user: { id: rnd(16), name: label, displayName: label }, challenge: rnd(32),
       pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
@@ -525,14 +563,20 @@
     var deviceKey = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
     var deviceJwk = plainEcJwk(await crypto.subtle.exportKey('jwk', deviceKey.publicKey));
     var ecdh = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
-    var request = await cleanRequest({ v: 1, kind: 'enroll-request',
+    var pq = xw ? xw.keygen(rnd(32)) : null;        // the secret half stays in this page's memory only, until the grant is opened or the request dropped
+    var raw = { v: ENROLL_HYBRID_REQUESTS ? 2 : 1, kind: 'enroll-request',
       key: { id: kd.b64u(cred.rawId), jwk: authJwk, rpId: rpId, kind: attachment === 'cross-platform' ? 'security-key' : 'platform', addedAt: now },
       device: { id: await deviceIdOf(deviceJwk), jwk: deviceJwk, addedAt: now },
-      ecdh: plainEcJwk(await crypto.subtle.exportKey('jwk', ecdh.publicKey)) });
-    pendingEnroll = { request: request, label: label, rawId: cred.rawId, prfAtCreate: prfOf(cred), deviceKey: deviceKey, ecdh: ecdh };
+      ecdh: plainEcJwk(await crypto.subtle.exportKey('jwk', ecdh.publicKey)) };
+    if (pq) raw.pq = { alg: ENROLL_PQ_ALG, key: kd.b64u(pq.publicKey) };
+    var request = await cleanRequest(raw);
+    dropPendingEnroll();
+    pendingEnroll = { request: request, label: label, rawId: cred.rawId, prfAtCreate: prfOf(cred), deviceKey: deviceKey, ecdh: ecdh, pqSecret: pq ? pq.secretKey : null };
     return { request: request, words: await window.keoFingerprint.requestWords(enrollText(request)), rpId: rpId, diag: diag };
   }
-  function enrollCancel() { pendingEnroll = null; return Promise.resolve(true); }
+  // Forgets a waiting request, overwriting the secret half of its X-Wing key first.
+  function dropPendingEnroll() { if (pendingEnroll) wipeBytes(pendingEnroll.pqSecret); pendingEnroll = null; }
+  function enrollCancel() { dropPendingEnroll(); return Promise.resolve(true); }
 
   // OLD side. `args`: { did, request, confirm } where `confirm` is the words the person typed from the NEW device's screen.
   async function enrollGrant(args) {
@@ -541,6 +585,9 @@
     if (!rec) throw new Error('No such identity on this device.');
     var req = await cleanRequest(args.request);
     if (!(await window.keoFingerprint.requestMatches(enrollText(req), args.confirm))) throw new Error('The words do not match the request, so nothing was approved.');
+    // After the words (a request that fails them is "not approved" whatever its version) and before any passkey is asked.
+    if (req.v === 1 && !ENROLL_CLASSICAL_REQUESTS) throw new Error('The other webputer is on an older version of keo that cannot be linked. Update it, then start again.');
+    var xw = req.v === 2 ? needPq() : null;
     var folded = await kd.verifyLog(logOf(rec));
     if (!folded.ok) throw new Error('This identity\'s log does not verify: ' + folded.error);
     if (folded.state.authority.threshold !== 1) throw new Error('Adding a device to an identity that needs several passkeys is not supported yet.');
@@ -567,11 +614,21 @@
     if (kd.b64u(await crypto.subtle.sign('HMAC', secret, enc.encode('keo/check'))) !== rec.check) throw new Error('The account secret did not unlock.');
     var raw = new Uint8Array(await crypto.subtle.exportKey('raw', secret));
     var eph = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
-    var iv = rnd(12), sealed;
-    try { sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv, additionalData: H }, await sealingKey(eph.privateKey, req.ecdh, H), raw); }
-    finally { raw.fill(0); }
-    return { v: 1, kind: 'enroll-grant', inception: rec.inception, sigs: rec.sigs, events: events, event: ev, authority: sig,
-      ecdh: plainEcJwk(await crypto.subtle.exportKey('jwk', eph.publicKey)), iv: kd.b64u(iv), sealed: kd.b64u(new Uint8Array(sealed)), check: rec.check };
+    var iv = rnd(12), sealed, ephJwk = plainEcJwk(await crypto.subtle.exportKey('jwk', eph.publicKey)), pqPart = null, shared = null;
+    try {
+      var sealKey;
+      if (xw) {
+        var capsule = xw.encapsulate(kd.unb64u(req.pq.key));
+        shared = capsule.sharedSecret;
+        pqPart = { alg: ENROLL_PQ_ALG, ct: kd.b64u(capsule.cipherText) };
+        sealKey = await sealingKeyHybrid(eph.privateKey, req.ecdh, shared, H, await enrollTranscript(req, ephJwk, pqPart.ct));
+      } else sealKey = await sealingKey(eph.privateKey, req.ecdh, H);
+      sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv, additionalData: H }, sealKey, raw);
+    } finally { wipeBytes(raw, shared); }
+    var grant = { v: xw ? 2 : 1, kind: 'enroll-grant', inception: rec.inception, sigs: rec.sigs, events: events, event: ev, authority: sig,
+      ecdh: ephJwk, iv: kd.b64u(iv), sealed: kd.b64u(new Uint8Array(sealed)), check: rec.check };
+    if (pqPart) grant.pq = pqPart;
+    return grant;
   }
 
   // NEW side, before asking the person anything: whose identity this grant is for, and the words to compare with the old device's.
@@ -585,7 +642,14 @@
   async function enrollComplete(args) {
     var p = pendingEnroll, g = args && args.grant;
     if (!p) throw new Error('No request is waiting. Start again from "add this device".');
-    if (!g || g.kind !== 'enroll-grant' || g.v !== 1 || !g.event || !g.authority || typeof g.sealed !== 'string' || typeof g.iv !== 'string' || !g.ecdh) throw new Error('That is not a valid grant.');
+    if (!g || g.kind !== 'enroll-grant' || (g.v !== 1 && g.v !== 2) || !g.event || !g.authority || typeof g.sealed !== 'string' || typeof g.iv !== 'string' || !g.ecdh) throw new Error('That is not a valid grant.');
+    // What this side asked for is what it accepts: a request that carried an X-Wing key is answered with a version 2 grant or not at all
+    // (a version 1 reply would hide a downgrade), and a version 2 reply to a version 1 request is not for that request.
+    var asked = p.request.v;
+    if (asked === 2 && g.v !== 2) throw new Error('The other webputer is on an older version of keo, so it could not add the protection against future computers that this one asked for. Update it, then start again.');
+    if (asked === 1 && g.v !== 1) throw new Error('That reply is not for the request this webputer made.');
+    if (g.v === 2 && (!g.pq || typeof g.pq !== 'object' || Object.keys(g.pq).some(function (m) { return m !== 'alg' && m !== 'ct'; }) || g.pq.alg !== ENROLL_PQ_ALG || !exactBytes(g.pq.ct, ENROLL_PQ_CT_BYTES))) throw new Error('That is not a valid grant.');
+    var xw = g.v === 2 ? needPq() : null;
     var base = await kd.verifyLog({ inception: g.inception, sigs: g.sigs, events: g.events });
     if (!base.ok) throw new Error('That is not a valid grant: ' + base.error);
     if (!(await window.keoFingerprint.matches(base.did, args.confirm))) throw new Error('The words do not match the identity, so nothing was added.');
@@ -606,11 +670,16 @@
     var log = { inception: g.inception, sigs: g.sigs, events: events };
     var v = await kd.verifyLog(log, base.did);
     if (!v.ok) throw new Error('The finished log does not verify: ' + v.error);
-    var raw;
+    var raw, shared = null;
     try {
-      raw = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: kd.unb64u(g.iv), additionalData: H },
-        await sealingKey(p.ecdh.privateKey, g.ecdh, H), kd.unb64u(g.sealed)));
+      var openKey;
+      if (xw) {
+        shared = xw.decapsulate(kd.unb64u(g.pq.ct), p.pqSecret);      // a ciphertext that is not ours gives a different secret, so the open below fails
+        openKey = await sealingKeyHybrid(p.ecdh.privateKey, g.ecdh, shared, H, await enrollTranscript(p.request, g.ecdh, g.pq.ct));
+      } else openKey = await sealingKey(p.ecdh.privateKey, g.ecdh, H);
+      raw = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: kd.unb64u(g.iv), additionalData: H }, openKey, kd.unb64u(g.sealed)));
     } catch (e) { throw new Error('The secret in the grant could not be opened.'); }
+    finally { wipeBytes(shared); }
     var secret = await crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);
     raw.fill(0);
     var check = kd.b64u(await crypto.subtle.sign('HMAC', secret, enc.encode('keo/check')));
@@ -625,7 +694,7 @@
       deviceKey: { privateKey: p.deviceKey.privateKey, publicKey: p.deviceKey.publicKey, publicJwk: p.request.device.jwk },
       discoveryKey: disc.privateKey };
     await dbPut(rec);
-    pendingEnroll = null;
+    dropPendingEnroll();
     if (!session) {
       await startSession(rec, secret, await worldKeyFrom(secret), {
         v: 1, via: 'log', did: rec.did, devicePubKeyJwk: p.request.device.jwk, authorityKeyId: rec.credentialId,

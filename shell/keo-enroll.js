@@ -143,7 +143,8 @@
       show.head = show.typed = show.words = true; u.yes.textContent = 'Approve this webputer'; u.gTyped.labelEl.textContent = 'The words the new webputer shows';
       u.gWords.labelEl.textContent = 'The words of this identity: the new webputer asks for these later';
     } else if (!isNew && s === 'granted') {
-      u.text.textContent = 'Give the reply below to the new webputer (copy it, or save it as a file). It will ask for the words of this identity, shown below: type them there. When it has finished it shows one more code: paste it below so this webputer keeps the same list of passkeys. You can do that later.';
+      u.text.textContent = 'Give the reply below to the new webputer (copy it, or save it as a file). It will ask for the words of this identity, shown below: type them there. When it has finished it shows one more code: paste it below so this webputer keeps the same list of passkeys. You can do that later.'
+        + (q.older ? ' The new webputer is on an older version of keo, so this link is kept safe from computers that exist today but not from future ones. Update keo there and link it again if you can.' : '');
       show.head = show.out = show.inp = show.words = true; show.yes = false; u.no.textContent = 'Close';
       u.gOut.labelEl.textContent = 'Reply to give to the new webputer'; u.gIn.labelEl.textContent = 'Finished code from the new webputer (optional)';
       u.gWords.labelEl.textContent = 'The words of this identity: the new webputer asks for these';
@@ -242,7 +243,7 @@
         if (!(await ident.enrollWordsMatch(q.request, u.typed.value))) { q.busy = false; u.no.disabled = false; return checkWords(); }
         var g = await ident.enrollGrant({ did: q.did, request: q.request, confirm: u.typed.value });
         if (open !== q) return;
-        q.code = codec.encode('grant', g); q.step = 'granted';
+        q.code = codec.encode('grant', g); q.step = 'granted'; q.older = g.v !== 2;
         emit({ type: 'enroll', kind: 'granted', did: q.did });
       }
       q.busy = false; u.no.disabled = false; render();
