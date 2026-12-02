@@ -24,6 +24,9 @@ const K1 = key('one'), K3 = key('three'), K2 = h.ratchet(K1, space, 2);
 const e1 = h.makeEpoch({ space, epoch: 1, prev: null, reason: 'create', history: true, key: K1, members: [withSeed('A'), withSeed('B')] });
 const e2 = h.makeEpoch({ space, epoch: 2, prev: evId('epoch 1'), reason: 'add', history: false, key: K2, members: [withSeed('C')] });
 const e3 = h.makeEpoch({ space, epoch: 3, prev: evId('epoch 2'), reason: 'remove', history: true, key: K3, previousKey: K2, members: [withSeed('A'), withSeed('C')] });
+// what each person sealed to would fetch: their copy and the path (made by the hand-written tree)
+const downloads = (e) => Object.fromEntries(e.copies.map((c) => [c.to, h.download(e.copies, c.to)]));
+const sealedTo = (e) => e.copies.map((c) => c.to);
 const salt = new Uint8Array(sha('keo epoch vector body salt')).slice(0, 16);
 const plain = new TextEncoder().encode('Meet at the library at six.');
 const body = h.sealBody(K3, space, 3, people.A, plain, salt);
@@ -34,9 +37,9 @@ const out = {
   people: Object.fromEntries(Object.keys(M).map((n) => [n, { did: people[n], accountSecret: hex(secretOf(n)), mailKeyVersion: 1 }])),
   ratchet: { from: hex(K1), epoch: 2, space, to: hex(K2) },
   epochs: [
-    { name: 'create (history on), sealed to A and B', key: hex(K1), body: e1 },
-    { name: 'add C by ratchet (history off): only C is sealed to', key: hex(K2), previousKey: hex(K1), body: e2 },
-    { name: 'remove B (history on): fresh key sealed to A and C, with the chain to the key before', key: hex(K3), previousKey: hex(K2), body: e3 },
+    { name: 'create (history on), for A and B', key: hex(K1), body: e1.body, copies: e1.copies, sealedTo: sealedTo(e1), downloads: downloads(e1) },
+    { name: 'add C by ratchet (history off): only C has a copy', key: hex(K2), previousKey: hex(K1), body: e2.body, copies: e2.copies, sealedTo: sealedTo(e2), downloads: downloads(e2) },
+    { name: 'remove B (history on): fresh key for A and C, with the chain to the key before', key: hex(K3), previousKey: hex(K2), body: e3.body, copies: e3.copies, sealedTo: sealedTo(e3), downloads: downloads(e3) },
   ],
   sealedBody: { key: hex(K3), space, epoch: 3, author: people.A, plaintext: hex(plain), body },
 };
