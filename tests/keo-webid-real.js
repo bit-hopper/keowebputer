@@ -139,7 +139,7 @@ const settled = (frame, ok) => (async () => { for (;;) { const r = await readWin
     outside.length = 0;
     await click(page, await partRect(frame, WEBID, 'webidClaim'), 'Claim');
     const q1 = await answer(true);
-    check('the shell asked its own question, naming the address', q1 === 'Claim realwebid@' + host.host + '?', q1);
+    check('the shell asked its own question, naming the address', q1 === 'Claim the webID realwebid@' + host.host + '?', q1);
     await page.bringToFront();
     say('>>> PROMPT 3 of 5 next: the claim. Your passkey vouches for this device to the host ' + host.host + '. Approve it.');
     t0 = Date.now();
@@ -175,7 +175,7 @@ const settled = (frame, ok) => (async () => { for (;;) { const r = await readWin
     check('the webIDs window lists it', !!w, w);
     await click(page, await partRect(frame, WEBID, 'webidGive'), 'Give back');
     const q2 = await answer(true);
-    check('the shell asked its own question for the give-back, naming the address', q2 === 'Give back realwebid@' + host.host + '?', q2);
+    check('the shell asked its own question for the give-back, naming the address', q2 === 'Give back the webID realwebid@' + host.host + '?', q2);
     await page.bringToFront();
     say('>>> PROMPT 5 of 5 (expected, because the reload ended the session\'s certificate): giving the name back. Approve it. If NO prompt appears, say so.');
     t0 = Date.now();

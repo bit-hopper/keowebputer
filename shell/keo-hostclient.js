@@ -299,7 +299,7 @@
     var s = await signedIn();
     var address = typeof (args && args.address) === 'string' ? args.address.trim().toLowerCase() : '';
     var at = address.indexOf('@'), name = address.slice(0, at), host = address.slice(at + 1);
-    if (at < 1 || nameError(name) || hostError(host)) throw fail('That is not a name on a host.');
+    if (at < 1 || nameError(name) || hostError(host)) throw fail('That is not a webID (name@host).');
     var held = (await serial(function () { return readRecord(s); })).names[address];
     if (!held) throw fail('This device holds no record of ' + address + '.');
     var origin = originOf(host);

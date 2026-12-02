@@ -215,8 +215,9 @@
       return window.keoIdentity.current().then(function (s) {
         if (!s) throw new Error('Sign in first.');
         return window.keoConfirm.ask({
-          title: 'Claim ' + name + '@' + host + '?', did: s.did, label: s.label, yes: 'Claim', no: 'Cancel',
-          text: 'The world you are in asked for this. The host ' + host + ' is sent the public record of your identity and a signed request for the name ' + name + ', and your passkey is asked once to vouch for this device to that host. The host may refuse the name. It does not send anything else.'
+          title: 'Claim the webID ' + name + '@' + host + '?', did: s.did, label: s.label, yes: 'Claim', no: 'Cancel', safe: true,
+          // The shell cannot tell a person's press from a world acting alone, so it says who asked and what to do when that was not the person.
+          text: 'The world you are in asked for this. If you did not just press Claim, press Cancel. The host ' + host + ' is sent the public record of your identity and a signed request for the webID ' + name + '@' + host + ', and your passkey is asked once to vouch for this device to that host. The host may refuse it. Nothing else is sent.'
         });
       }).then(function (yes) {
         if (!yes) throw new Error('Not claimed: it was not confirmed.');
@@ -228,15 +229,15 @@
     'host.release': function (a) {
       var hc = window.keoHostClient, address = typeof a.address === 'string' ? a.address.trim().toLowerCase() : '';
       var at = address.indexOf('@'), bad = at < 1 || hc.nameError(address.slice(0, at)) || hc.hostError(address.slice(at + 1));
-      if (bad) return Promise.reject(new Error('That is not a name on a host.'));
+      if (bad) return Promise.reject(new Error('That is not a webID (name@host).'));
       return Promise.all([window.keoIdentity.current(), hc.records().catch(function () { return null; })]).then(function (both) {
         var s = both[0];
         if (!s) throw new Error('Sign in first.');
         // no question about a name this device holds no record of (release says the same in words)
         if (both[1] && !both[1].some(function (x) { return x.address === address; })) throw new Error('This device holds no record of ' + address + '.');
         return window.keoConfirm.ask({
-          title: 'Give back ' + address + '?', did: s.did, label: s.label, yes: 'Give back', no: 'Cancel',
-          text: 'The world you are in asked for this. The host ' + address.slice(at + 1) + ' is told, with a signed request, that you give the name ' + address.slice(0, at) + ' back, and your passkey is asked once to vouch for this device to that host. Anyone may then take the name, and so may you again.'
+          title: 'Give back the webID ' + address + '?', did: s.did, label: s.label, yes: 'Give back', no: 'Cancel',
+          text: 'The world you are in asked for this. If you did not just press Give back, press Cancel. The host ' + address.slice(at + 1) + ' is told, with a signed request, that you give the webID ' + address + ' back, and your passkey is asked once to vouch for this device to that host. Anyone may then take the name, and so may you again.'
         });
       }).then(function (yes) {
         if (!yes) throw new Error('Not given back: it was not confirmed.');

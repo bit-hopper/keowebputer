@@ -411,7 +411,7 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     check('a name no record is kept of is refused in words before anything is sent', !r.ok && /holds no record/.test(r.e) && F.releases === relBefore, r);
     for (const bad of ['nobody', 'x@' + F.host, 'admin@' + F.host, 'fake0name@nohost', '@' + F.host, 5, null]) {
       r = await releaseIn(bad);
-      check('"' + bad + '" is not a name on a host: refused in words, nothing sent', !r.ok && /not a name on a host|holds no record/.test(r.e) && F.releases === relBefore, r);
+      check('"' + bad + '" is not a name on a host: refused in words, nothing sent', !r.ok && /not a webID|holds no record/.test(r.e) && F.releases === relBefore, r);
     }
 
     // ============================================================ G: the bridge op
@@ -423,9 +423,11 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     const pending = keoCall(frame, 'host.claim', { name: 'Carl', host: H3.host, via: 'inception' });
     await page.locator('#keo-confirm:not([hidden])').waitFor({ timeout: 8000 });
     const dlg = await page.evaluate(() => ({ title: document.querySelector('#keo-confirm .title').textContent, text: document.querySelector('#keo-confirm .text').textContent, who: document.querySelector('#keo-confirm .who-name').textContent,
-      yes: document.querySelector('#keo-confirm button[data-ans=yes]').textContent, no: document.querySelector('#keo-confirm button[data-ans=no]').textContent }));
+      yes: document.querySelector('#keo-confirm button[data-ans=yes]').textContent, no: document.querySelector('#keo-confirm button[data-ans=no]').textContent,
+      yesBg: getComputedStyle(document.querySelector('#keo-confirm button[data-ans=yes]')).backgroundColor }));
     check('the shell asks the person, in its own words, naming the name, the host and the identity (the name typed with a capital is shown as the host will read it)',
-      dlg.title === 'Claim carl@' + H3.host + '?' && dlg.who === 'Hostb' && dlg.yes === 'Claim' && dlg.no === 'Cancel' && /asked for this/.test(dlg.text) && dlg.text.indexOf(H3.host) >= 0, dlg);
+      dlg.title === 'Claim the webID carl@' + H3.host + '?' && dlg.who === 'Hostb' && dlg.yes === 'Claim' && dlg.no === 'Cancel' && /asked for this/.test(dlg.text) && dlg.text.indexOf(H3.host) >= 0, dlg);
+    check('...it says what to do when the person did not ask (press Cancel), calls it a webID, and the Claim button is green, not red', /If you did not just press Claim, press Cancel/.test(dlg.text) && dlg.text.indexOf('webID carl@' + H3.host) >= 0 && dlg.yesBg === 'rgb(47, 158, 91)', dlg);
     check('...and nothing has been sent or signed while the question is up', postsH3.n === 0 && (await signCount()) === s0);
     await click(false);
     r = await pending;
@@ -443,7 +445,7 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     // giving a name back through the bridge: the same gate as a claim
     const postsBeforeRel = postsH3.n;
     r = await keoCall(frame, 'host.release', { address: 'admin@' + H3.host });
-    check('release through the bridge: an address that is no name on a host is refused with no question put to the person', !r.ok && /not a name on a host/.test(r.e) && await page.locator('#keo-confirm').isHidden(), r);
+    check('release through the bridge: an address that is no name on a host is refused with no question put to the person', !r.ok && /not a webID/.test(r.e) && await page.locator('#keo-confirm').isHidden(), r);
     r = await keoCall(frame, 'host.release', { address: 'nobodyhere@' + H3.host });
     check('...so is a name this device holds no record of, with no question', !r.ok && /holds no record/.test(r.e) && await page.locator('#keo-confirm').isHidden() && postsH3.n === postsBeforeRel, r);
     s0 = await signCount(); const relPosts = [];
@@ -451,9 +453,11 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     const pendingRel = keoCall(frame, 'host.release', { address: 'Carl@' + H3.host.toUpperCase() });
     await page.locator('#keo-confirm:not([hidden])').waitFor({ timeout: 8000 });
     const dlgR = await page.evaluate(() => ({ title: document.querySelector('#keo-confirm .title').textContent, text: document.querySelector('#keo-confirm .text').textContent, who: document.querySelector('#keo-confirm .who-name').textContent,
-      yes: document.querySelector('#keo-confirm button[data-ans=yes]').textContent, no: document.querySelector('#keo-confirm button[data-ans=no]').textContent }));
-    check('the question names the address as the host will read it, the identity, and what giving a name back means', dlgR.title === 'Give back carl@' + H3.host + '?' && dlgR.who === 'Hostb' && dlgR.yes === 'Give back' && dlgR.no === 'Cancel'
+      yes: document.querySelector('#keo-confirm button[data-ans=yes]').textContent, no: document.querySelector('#keo-confirm button[data-ans=no]').textContent,
+      yesBg: getComputedStyle(document.querySelector('#keo-confirm button[data-ans=yes]')).backgroundColor }));
+    check('the question names the address as the host will read it, the identity, and what giving a name back means', dlgR.title === 'Give back the webID carl@' + H3.host + '?' && dlgR.who === 'Hostb' && dlgR.yes === 'Give back' && dlgR.no === 'Cancel'
       && /asked for this/.test(dlgR.text) && /Anyone may then take the name/.test(dlgR.text), dlgR);
+    check('...it says what to do when the person did not ask, and Give back stays red (someone else may then take the name)', /If you did not just press Give back, press Cancel/.test(dlgR.text) && dlgR.yesBg === 'rgb(192, 57, 43)', dlgR);
     await click(false);
     r = await pendingRel;
     check('Cancel: the op fails in words, nothing was sent, and the name is still held by the host and kept here', !r.ok && /not confirmed/.test(r.e) && relPosts.length === 0 && H3.store.handle('carl').status === 'active' && (await signCount()) === s0

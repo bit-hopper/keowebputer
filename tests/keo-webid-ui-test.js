@@ -128,7 +128,7 @@ const typeInto = async (page, frame, name, text) => { await click(page, await pa
     check('what is typed with real keys is in the fields', w.fields.name === 'maya' && w.fields.host === H.host, w.fields);
     await click(page, await partRect(frame, WEBID, 'webidClaim'), 'Claim');
     let q = await answer(false);
-    check('the shell asks its own question, naming the address, outside the window', q.title === 'Claim maya@' + H.host + '?' && /public record of your identity/.test(q.text), q);
+    check('the shell asks its own question, naming the address, outside the window', q.title === 'Claim the webID maya@' + H.host + '?' && /public record of your identity/.test(q.text), q);
     w = await until(async () => { const r = await readWin(frame, WEBID); return r && !r.busy && r.note && /not confirmed/.test(r.note) ? r : null; }, 10000);
     check('answering No sends nothing, and the window says so without calling it an error', !!w && posts === before && /Nothing was sent/.test(w.note) && w.items.length === 0, w);
     check('what was typed is still there', !!w && w.fields.name === 'maya' && w.fields.host === H.host, w && w.fields);
@@ -189,7 +189,7 @@ const typeInto = async (page, frame, name, text) => { await click(page, await pa
     const beforeGive = posts;
     await click(page, await partRect(frame, WEBID, 'webidGive'), 'Give back');
     q = await answer(false);
-    check('the shell asks before giving back, naming the address', q.title === 'Give back maya@' + H.host + '?', q);
+    check('the shell asks before giving back, naming the address', q.title === 'Give back the webID maya@' + H.host + '?', q);
     w = await until(async () => { const r = await readWin(frame, WEBID); return r && !r.busy && r.note && /not confirmed/.test(r.note) ? r : null; }, 10000);
     check('No keeps it: nothing sent, the list as it was', !!w && posts === beforeGive && w.items.length === 1, w);
     await sleep(10500);

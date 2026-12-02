@@ -58,7 +58,8 @@
     q.resolve(!!yes);
   }
 
-  // opts: { title, text, did?, label?, yes, no }. Every field is text chosen by the caller in THIS page. `did` and `label` (an
+  // opts: { title, text, did?, label?, yes, no, safe? }. Every field is text chosen by the caller in THIS page (`safe` is true or not: it only
+  // changes the confirming button from red to green). `did` and `label` (an
   // identity this page holds) are shown with the identity's picture. Resolves true only after a real click on the confirming button.
   function ask(opts) {
     if (open) return Promise.reject(new Error('Another question is waiting for an answer.'));
@@ -75,6 +76,9 @@
     }
     u.no.textContent = String(opts.no || 'Keep');
     u.yes.textContent = String(opts.yes || 'OK');
+    // The confirming button is red unless the caller says the act is safe to confirm (a claim, say). Red stays the default: a caller that
+    // forgets it gets the careful look.
+    u.yes.className = 'yes' + (opts.safe === true ? ' safe' : '');
     return new Promise(function (resolve) {
       open = { resolve: resolve, timer: setTimeout(function () { lastNo = Date.now(); finish(false); }, WAIT_MS) };
       u.root.hidden = false;
