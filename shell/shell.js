@@ -86,7 +86,7 @@
       }).then(function (yes) {
         if (!yes) throw new Error('Not removed: it was not confirmed.');
         return window.keoIdentity.remove({ did: did });
-      }).then(function () { return window.keoWorlds.purge(did); }).then(function () { return window.keoChatLog.purge(did); }).then(function () { return window.keoLibrary.purge(did); }).then(function () { return window.keoContacts.purge(did); }).then(function () { return window.keoWiki.purge(did); }).then(function () { return window.keoProfile.purge(did); }).then(function () { return window.keoBadges.purge(did); }).then(function () { return window.keoEpochKeys.purge(did); }).then(function () { return window.keoHostClient.purge(did); }).then(function () {
+      }).then(function () { return window.keoWorlds.purge(did); }).then(function () { return window.keoChatLog.purge(did); }).then(function () { return window.keoLibrary.purge(did); }).then(function () { return window.keoContacts.purge(did); }).then(function () { return window.keoWiki.purge(did); }).then(function () { return window.keoProfile.purge(did); }).then(function () { return window.keoBadges.purge(did); }).then(function () { return window.keoEpochKeys.purge(did); }).then(function () { return window.keoCxList.purge(did); }).then(function () { return window.keoHostClient.purge(did); }).then(function () {
         return window.keoIdentity.current();
       }).then(function (s) {
         if (!s || s.did !== did) return true;

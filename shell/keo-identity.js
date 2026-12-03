@@ -283,6 +283,7 @@
   var HEARTBEAT_MS = 20 * 1000, RESUME_WINDOW_MS = 2 * 60 * 1000;
   var SESSION_DB = 'keo-session', SESSION_STORE = 's', TAB_KEY = 'keo.session';
   var session = null;      // { id, info, worldKey, timer, beat }
+  var groupRun = null;     // the group-key opening that signing in started: { sid, state, report, error, promise } (see "group keys" below)
 
   function sessionDb() {
     return new Promise(function (res, rej) {
@@ -330,6 +331,7 @@
       if (session.beat) clearInterval(session.beat);
       var id = session.id;
       session = null;
+      groupRun = null;   // the opening of group keys stops at its next step (it asks whether its session is still the one that started it)
       tabId(null);
       endListeners.forEach(function (fn) { try { fn(); } catch (e) {} });
       return sessionTx('readwrite', function (st) { return st.delete(id); }).catch(function () {});
@@ -437,6 +439,7 @@
     // Does the mail key the log publishes (if it publishes one) belong to this device's secret? A person who is shown a "no" here is being told that
     // somebody holding one of their passkeys published a key of their own, and mail sent to this identity is being read by them.
     out.mailKey = await mailKeyCheck(secret, folded.state);
+    out.groupKeys = startGroupKeys(secret, folded.state, out.mailKey);
     out.diag = diag;
     return out;
   }
@@ -826,6 +829,62 @@
       switchedOn: MAIL_KEY_PUBLISH_ENABLED, canPublish: MAIL_KEY_PUBLISH_ENABLED && !hist.length && folded.state.authority.threshold === 1 };
   }
 
+  // ---- group keys ---------------------------------------------------------------------------------------------------------------
+  // Opening a copy of a private group's key (keo-epoch.js openEpoch) needs the ACCOUNT SECRET, and the session keeps only the world key, never the secret
+  // (a reload, `resume`, has none at all). So the only moments this device can open a copy by itself are the ones where the one sign-in prompt has just
+  // unlocked the secret: signIn calls startGroupKeys below with it. What to open is worked out elsewhere from plain data (keo-cxopen.js: the list of groups
+  // from keo-cxlist.js, each group's log read and checked by keoHostClient.readConstellation, the keys already held in keo-epochkeys.js); this file
+  // contributes ONE function to that, `open`, which closes over the secret. The secret does not leave this file: `open` does the opening, gives the key to
+  // keoEpochKeys.put and overwrites it, and answers { how }. Nothing here ever prompts: a key that needs the secret when it is not in hand (after a reload,
+  // or a removal that happens mid-session) waits for an approval step that is not built yet.
+  //
+  // It runs in the BACKGROUND of signing in (signIn does not wait for it: a host that does not answer must not keep a person from signing in) and is
+  // bounded: at most GROUP_KEYS_MS, and it stops at its next step when the session that started it ends. The result is plain data kept in memory only:
+  // `groupKeys()` says where it stands and what it found, `whenGroupKeys()` resolves when it is over. Neither is behind the bridge (the report names the
+  // person's groups), and a failure in it never fails the sign-in.
+  var GROUP_KEYS_MS = 60 * 1000;
+
+  // -> { started: true } or { started: false, why }. Never throws.
+  function startGroupKeys(secret, state, mailKey) {
+    try {
+      var sid = session && session.id, did = session && session.info.did;
+      if (!sid) return { started: false, why: 'no-session' };
+      if (!window.keoCxList || !window.keoCxOpen || !window.keoCxReady || !window.keoEpochKeys || !window.keoEpoch || !window.keoHostClient) return { started: false, why: 'not-loaded' };
+      // the log publishes a mail key this device did not make: nothing is opened with it (keo-epoch.js would refuse every copy for the same reason)
+      if (mailKey && mailKey.ok === false) {
+        groupRun = { sid: sid, state: 'done', report: null, error: window.keoCxReady.describeOpenFault({ code: 'key-mismatch' }).text, promise: Promise.resolve() };
+        return { started: false, why: 'identity' };
+      }
+      var deadline = Date.now() + GROUP_KEYS_MS, mine = { sid: sid, state: 'running', report: null, error: null, promise: null };
+      var live = function () { return !!session && session.id === sid && groupRun === mine && Date.now() < deadline; };
+      var open = async function (item) {
+        var r = await window.keoEpoch.openEpoch(item.body, { accountSecretKey: secret, did: did, state: state }, { sealedTo: item.sealedTo, download: item.download });
+        try { await window.keoEpochKeys.put(item.space, item.epoch, r.key); } finally { r.key.fill(0); }
+        return { how: r.how };
+      };
+      groupRun = mine;
+      mine.promise = (async function () {
+        try {
+          var groups = await window.keoCxList.list();
+          if (!live()) return;
+          mine.report = await window.keoCxOpen.run({
+            did: did, groups: groups, live: live, open: open,
+            read: function (g) { return window.keoHostClient.readConstellation({ host: g.host, name: g.name }); },
+            held: function (space) { return window.keoEpochKeys.epochs(space); },
+            reach: function (space, n, reasons) { return window.keoEpochKeys.reach(space, n, reasons); }
+          });
+        } catch (e) { mine.error = (e && e.message) || 'The keys of the groups could not be opened.'; }
+        mine.state = 'done';
+      })();
+      return { started: true };
+    } catch (e) { return { started: false, why: 'error' }; }
+  }
+  // Where the opening of group keys that this session's sign-in started stands, as plain data, or null when sign-in started none (a reload does not).
+  function groupKeys() {
+    return groupRun ? JSON.parse(JSON.stringify({ state: groupRun.state, report: groupRun.report, error: groupRun.error })) : null;
+  }
+  function whenGroupKeys() { return groupRun ? groupRun.promise.then(function () { return groupKeys(); }) : Promise.resolve(null); }
+
   // Appends one event to the kept log, but only if the log still holds `expectLen` events. The passkey is asked between reading the log and
   // writing it, which can take a minute, and another tab, or the taking of a longer log (enrollAccept), may write in that time: an event
   // made on the old end would then not follow, and the log would be stuck holding a link that verifyLog refuses.
@@ -908,5 +967,5 @@
   window.keoIdentity = { create: create, list: list, rename: rename, remove: remove, signIn: signIn, current: current,
     signOut: signOut, onEnd: onEnd, resume: resume, sessionWorldKey: sessionWorldKey, place: place, setPlace: setPlace, deviceProof: deviceProof, signWithDevice: signWithDevice, hostCertificate: hostCertificate,
     enrollRequest: enrollRequest, enrollWordsMatch: enrollWordsMatch, enrollCancel: enrollCancel, enrollGrant: enrollGrant, enrollPreview: enrollPreview, enrollComplete: enrollComplete, enrollAccept: enrollAccept,
-    mailKeyState: mailKeyState, publishMailKey: publishMailKey };
+    mailKeyState: mailKeyState, publishMailKey: publishMailKey, groupKeys: groupKeys, whenGroupKeys: whenGroupKeys };
 })();
