@@ -140,9 +140,17 @@ lively.Config.set('checkWriteAuthorizationOfUsers', false);
   const boot = '<script type="text/javascript" src="core/lively/bootstrap.js"></script>';
   if (!html.includes(boot)) throw new Error('bootstrap script tag not found in blank.html');
   // the bootstrap is NOT a static tag any more: keo-boot.js adds it once the shell has answered the bridge handshake
-  html = html.replace(boot, ['keo-shim.js', 'keo-bridge.js', 'keo-idb.js', 'keo-boot.js'].map((f) => '<script src="' + f + '"></script>').join(''));
+  html = html.replace(boot, ['keo-shim.js', 'keo-bridge.js', 'keo-idb.js', 'keo-landing.js', 'keo-boot.js'].map((f) => '<script src="' + f + '"></script>').join(''));
   put('world.html', html);
-  for (const f of ['keo-shim.js', 'keo-bridge.js', 'keo-idb.js', 'keo-boot.js']) put(f, fs.readFileSync(path.join(WORLD, f)));
+  for (const f of ['keo-shim.js', 'keo-bridge.js', 'keo-idb.js', 'keo-landing.js', 'keo-boot.js']) put(f, fs.readFileSync(path.join(WORLD, f)));
+  // the landing page's stylesheet, pictures and fonts (with the fonts' licences): files of the package, so the page makes no outside request
+  (function copyLanding(rel) {
+    for (const e of fs.readdirSync(path.join(WORLD, rel), { withFileTypes: true })) {
+      const r = rel + '/' + e.name;
+      if (e.isDirectory()) copyLanding(r);
+      else put(r, fs.readFileSync(path.join(WORLD, r)));
+    }
+  })('landing');
 
   // 4. shell page, the vault page and the manifest
   put('start.html', fs.readFileSync(path.join(SHELL, 'start.html')));
@@ -203,8 +211,8 @@ lively.Config.set('checkWriteAuthorizationOfUsers', false);
   for (const [from, to] of [['LICENSE', 'LICENSE-lively-kernel'], ['AUTHORS', 'AUTHORS-lively-kernel']]) put(to, fs.readFileSync(path.join(KERNEL, from)));
 
   // 5b. Work in progress that is not committed: whatever is under extension/local/ (gitignored) is copied into the package at the
-  //     same path. It is for a LOCAL build (the landing page the world starts from while it is unfinished, and the pictures it
-  //     shows); a CI build has no such folder and ships none of it. It may add files, never replace one the build wrote.
+  //     same path. It is for a LOCAL build (work in progress, such as a page or pictures that are not ready to be public);
+  //     a CI build has no such folder and ships none of it. (The landing page is no longer one of those: it is world/landing/.) It may add files, never replace one the build wrote.
   const LOCAL = path.join(__dirname, 'local');
   if (fs.existsSync(LOCAL)) {
     const walk = (dir, rel) => {
@@ -222,12 +230,11 @@ lively.Config.set('checkWriteAuthorizationOfUsers', false);
   }
 
   // 5. where this package came from: the kernel commit the snapshot in kernel/ was taken from (the snapshot is verbatim, so
-  //    the commit says what the runtime's files are). gateWorld says the package carries a landing page for the world to start
-  //    from (see 5b). The shell does not read it (a package without one starts the blank world with the sign-in dialog open); it
-  //    is there so a test, or a person looking at a package, can tell which of the two it is. Written after 5b for that.
+  //    the commit says what the runtime's files are). landing says the package carries the landing page's files (world/landing/, drawn by
+  //    world/keo-landing.js). The shell does not read it; it is there so a test, or a person looking at a package, can tell.
   put('keo-build.json', JSON.stringify({
     builtAt: new Date().toISOString(), version: VERSION, target: DESKTOP ? 'desktop' : 'extension', extensionId: DESKTOP ? null : id, origin: EXT_ORIGIN, bundleHash: hash,
-    kernel: { commit: SNAPSHOT.commit }, gateWorld: fs.existsSync(path.join(OUT, 'gate-world.html'))
+    kernel: { commit: SNAPSHOT.commit }, landing: fs.existsSync(path.join(OUT, 'landing', 'landing.css'))
   }, null, 2) + '\n');
 
   // 6. every file with its hash, written last. It is the baseline an update is diffed against (what the package has), not a

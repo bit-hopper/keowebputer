@@ -4,7 +4,8 @@
 // out the code base, which a dynamically added script satisfies just like the static tag it replaces.
 //
 // The handshake also says how to start (init.startup, decided by the shell, see shell/keo-gate.js):
-//   gate      nobody signed in: the package's landing page (gate-world.html), or the blank world with the sign-in dialog open
+//   gate      nobody signed in: the blank world with the landing page (world/keo-landing.js) laid over it, or, if that cannot be drawn,
+//             with the sign-in dialog open
 //   guest     the document as it is: the blank world
 //   world     a saved world: its serialized data replaces the blank world's in this document, before the bootstrap reads it
 //   homestar  a new identity (nothing saved yet): the blank world, then the identity's home page opened on it
@@ -238,6 +239,17 @@
     });
   }
 
+  // The landing page (world/keo-landing.js) over the blank world. If it cannot be drawn (its files missing, a kernel module that will
+  // not load) the person still gets in: the blank world with the sign-in dialog open, as a package without a landing page always did.
+  function openLanding() {
+    var landing = window.keoLanding;
+    if (!landing) { console.warn('keo: no landing page, opening the sign-in dialog on the blank world'); return openSignIn(); }
+    landing.mount().catch(function (e) {
+      console.warn('keo: the landing page could not be drawn (' + (e && e.message || e) + '), opening the sign-in dialog on the blank world');
+      openSignIn();
+    });
+  }
+
   // The runtime's own "world is loaded" queue (lively.whenLoaded) exists before its configuration does, and a callback queued
   // that early fails. So poll for the loaded world itself, the way the tests do, and install once it is there.
   function afterLoad(startup) {
@@ -260,7 +272,7 @@
         }
         refreshList();
         if (startup && startup.kind === 'homestar') openHomestar(startup.session, startup.warning);
-        if (startup && startup.noLanding) openSignIn();
+        if (startup && startup.kind === 'gate') openLanding();
         return;
       }
       if (++tries < 1200) setTimeout(wait, 100);
@@ -285,23 +297,8 @@
 
   function start(init) {
     var startup = init && init.startup;
-    if (startup && startup.kind === 'gate') {
-      // Nobody is signed in: start from the package's own landing page (a saved world shipped as gate-world.html), whose
-      // buttons sign in or create an identity through the shell. Without it the blank world starts with the sign-in dialog
-      // open on it, so a package with no landing page can still be entered.
-      try {
-        var x = new XMLHttpRequest();
-        x.open('GET', 'gate-world.html', false);
-        x.send(null);
-        if (x.status !== 200 && x.status !== 0) throw new Error('HTTP ' + x.status);
-        // The page names its pictures as uploads on some host; here they are files of the package, so make those addresses
-        // relative to the package (the world works with no network).
-        applySavedWorld(x.responseText.replace(/https?:\/\/[^"\\\/]+(?=\/users\/[^"\\]+\/uploads\/)/g, ''));
-      } catch (e) {
-        console.warn('keo: no landing page (' + e.message + '), opening the sign-in dialog on the blank world');
-        startup = { kind: 'gate', noLanding: true };
-      }
-    } else if (startup && startup.kind === 'world') {
+    // (A gate start needs nothing done to the document: the landing page is laid over the blank world once it is up, see openLanding.)
+    if (startup && startup.kind === 'world') {
       try { applySavedWorld(startup.doc); }
       catch (e) { console.warn('keo: starting the blank world (' + e.message + ')'); startup = { kind: 'homestar', session: startup.session, warning: 'Your saved world could not be opened.' }; }
     }

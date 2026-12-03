@@ -5,11 +5,11 @@
 // made through the shell, then the dialog is opened inside a world that has no session (start.html#guest, which every package
 // can run) and driven like a person would: the list shows the identities by label, a click is ONE passkey prompt and lands on the
 // home page or on the world saved last, "New identity" creates one in two prompts and lands on its home page. The same is done from
-// the page the shell starts with no hash: the package's landing page (keo-build.json gateWorld, a local build only; the dialog
-// is opened from it), or on a package without one the blank world with the dialog already open. The shell draws no sign-in
+// the page the shell starts with no hash: the package's landing page (keo-build.json landing; the dialog
+// is opened from it, tests/keo-landing-test.js covers the page itself), or on a package without one the blank world with the dialog already open. The shell draws no sign-in
 // screen of its own.
-// NOT covered: a real authenticator, a browser restart, clicking the landing page's own "get started" link (it is the user's
-// unfinished page; the dialog it opens is what is tested).
+// NOT covered: a real authenticator, a browser restart, clicking the landing page's own buttons (tests/keo-landing-test.js does that;
+// the dialogs they open are what is tested here).
 const fs = require('fs');
 const path = require('path');
 const { REPO, EXT, WORK } = require('./args.js')();
@@ -89,15 +89,15 @@ const delta = (a, b) => JSON.stringify({ create: b.create - a.create, get: b.get
 
     // ---- 1. which sign-in screen the shell starts
     await openShell(page, '#guest');
-    const gateWorld = await page.evaluate(() => fetch('keo-build.json').then((r) => r.json()).then((b) => !!b.gateWorld));
-    console.log('INFO the package ' + (gateWorld ? 'has' : 'has no') + ' landing page (keo-build.json gateWorld)');
+    const hasLanding = await page.evaluate(() => fetch('keo-build.json').then((r) => r.json()).then((b) => !!b.landing));
+    console.log('INFO the package ' + (hasLanding ? 'has' : 'has no') + ' landing page (keo-build.json landing)');
     await openShell(page, '');
     const f0 = await waitForWorld(page, 'gate');
     check('start: the shell page draws no sign-in screen of its own', await page.evaluate(() => !document.getElementById('gate') && !document.getElementById('idlist') && !document.getElementById('create')));
     // the default scrollbar is a soft pink in both directions: the world's root carries it (every box that scrolls inherits it), and so do the shell's dark dialog boxes (they are made when opened, so the rule is read, not an element)
     check('scrollbars: the world page and the shell dialog boxes are pink', await f0.evaluate(() => getComputedStyle(document.documentElement).scrollbarColor) === 'rgb(244, 167, 198) rgba(240, 26, 105, 0.08)'
       && await page.evaluate(() => { const r = Array.from(document.styleSheets).flatMap((x) => Array.from(x.cssRules)).find((x) => x.selectorText === '#keo-enroll .box, #keo-transfer .box'); return !!r && r.style.scrollbarColor === 'rgb(255, 156, 193) rgba(255, 156, 193, 0.14)'; }));
-    if (gateWorld) {
+    if (hasLanding) {
       // (Whether the landing page itself opens the dialog is its own business and not asserted.)
       console.log('INFO landing page started; the dialog is ' + ((await dialogState(f0).catch(() => null)) ? 'already' : 'not') + ' open on it');
     } else {
@@ -202,7 +202,7 @@ const delta = (a, b) => JSON.stringify({ create: b.create - a.create, get: b.get
     await sleep(1500);
     await openShell(page, '');
     frame = await waitForWorld(page, 'gate');
-    if (gateWorld) await openLogin(frame);
+    if (hasLanding) await openLogin(frame);
     st = await waitDialog(frame, 3);
     check('start page: the dialog lists the three identities', st && st.buttons.slice().sort().join() === 'Maya,Noor,Ola', st);
     // The landing page gives two of its pictures an explicit z-index, which a morph opened later does not have: the dialog must
@@ -224,9 +224,9 @@ const delta = (a, b) => JSON.stringify({ create: b.create - a.create, get: b.get
     frame = await waitForWorld(page, 'world');
     check('start page: a refresh goes straight back in, with no prompt', (await creds(page)).get === 0 && (await keoCall(frame, 'session.current')).r.label === 'Noor', await creds(page));
 
-    // The landing page is the user's own world; it embeds a video player and a map that want location, which the extension's policy blocks, and a refresh asks to confirm.
-    // The refresh in section 7 asks to confirm leaving a world that has unsaved changes (any package), and the landing page adds the rest.
-    const mine = errors.filter((e) => !(/beforeunload/.test(e) || (gateWorld && /youtube\.com|Geolocation access/.test(e))));
+    // The landing page holds a video player (the Musicpod) and a map that wants location; the extension's policy blocks both, so those errors are expected.
+    // The refresh in section 7 asks to confirm leaving a world that has unsaved changes (any package).
+    const mine = errors.filter((e) => !(/beforeunload/.test(e) || (hasLanding && /youtube\.com|Geolocation access/.test(e))));
     check('no page errors', mine.length === 0, mine.slice(0, 5));
   } catch (e) {
     console.log('FAIL test aborted: ' + (e && e.stack || e));
