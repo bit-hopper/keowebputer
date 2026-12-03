@@ -237,7 +237,7 @@
         if (both[1] && !both[1].some(function (x) { return x.address === address; })) throw new Error('This device holds no record of ' + address + '.');
         return window.keoConfirm.ask({
           title: 'Give back the webID ' + address + '?', did: s.did, label: s.label, yes: 'Give back', no: 'Cancel',
-          text: 'The world you are in asked for this. If you did not just press Give back, press Cancel. The host ' + address.slice(at + 1) + ' is told, with a signed request, that you give the webID ' + address + ' back, and your passkey is asked once to vouch for this device to that host. Anyone may then take the name, and so may you again.'
+          text: 'The world you are in asked for this. If you did not just press Give back, press Cancel. The host ' + address.slice(at + 1) + ' is told, with a signed request, that you give the webID ' + address + ' back, and your passkey is asked once to vouch for this device to that host. The name stops working for good and the host never gives it to anyone else; only you may take it again.'
         });
       }).then(function (yes) {
         if (!yes) throw new Error('Not given back: it was not confirmed.');

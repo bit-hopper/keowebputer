@@ -456,8 +456,8 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
       yes: document.querySelector('#keo-confirm button[data-ans=yes]').textContent, no: document.querySelector('#keo-confirm button[data-ans=no]').textContent,
       yesBg: getComputedStyle(document.querySelector('#keo-confirm button[data-ans=yes]')).backgroundColor }));
     check('the question names the address as the host will read it, the identity, and what giving a name back means', dlgR.title === 'Give back the webID carl@' + H3.host + '?' && dlgR.who === 'Hostb' && dlgR.yes === 'Give back' && dlgR.no === 'Cancel'
-      && /asked for this/.test(dlgR.text) && /Anyone may then take the name/.test(dlgR.text), dlgR);
-    check('...it says what to do when the person did not ask, and Give back stays red (someone else may then take the name)', /If you did not just press Give back, press Cancel/.test(dlgR.text) && dlgR.yesBg === 'rgb(192, 57, 43)', dlgR);
+      && /asked for this/.test(dlgR.text) && /the host never gives it to anyone else/.test(dlgR.text), dlgR);
+    check('...it says what to do when the person did not ask, and Give back stays red (the name is not given to anyone else)', /If you did not just press Give back, press Cancel/.test(dlgR.text) && dlgR.yesBg === 'rgb(192, 57, 43)', dlgR);
     await click(false);
     r = await pendingRel;
     check('Cancel: the op fails in words, nothing was sent, and the name is still held by the host and kept here', !r.ok && /not confirmed/.test(r.e) && relPosts.length === 0 && H3.store.handle('carl').status === 'active' && (await signCount()) === s0
