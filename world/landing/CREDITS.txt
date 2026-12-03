@@ -1,0 +1,9 @@
+Credits for the pictures and the game on the start page
+=======================================================
+
+img/polaroid.webp     image credit: Crunchyroll (the picture shows a Polaroid camera). A placeholder; the final picture will replace it.
+img/cartridge.png     photo of a cartridge made by Fairchild Camera and Instrument.
+femtoboy/games/HimesQuest.gb
+                      the game on the cartridge. It is available free of charge for personal use.
+
+The emulator's own licence and notice are in femtoboy/.

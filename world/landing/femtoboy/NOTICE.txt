@@ -1,0 +1,12 @@
+femtoBoy, the handheld-console player on the start page's cartridge
+==========================================================
+
+wasm/gambatte.js and wasm/gambatte.wasm: the gambatte emulator core built for the browser (https://github.com/EmulationOnline/gambatte-core),
+available under the GNU General Public License, version 2 (LICENSE-GPL-2.0 beside this file). The source of the core is at that address.
+
+audio-worklet.js: part of femtoBoy, under the same licence.
+
+femtoBoy.js: femtoBoy's own browser glue, changed so that it can be put into and taken out of a page that is not its own (the changes are listed
+at its top). It is under the same licence.
+
+games/HimesQuest.gb: the game the cartridge starts with, a file that came with femtoBoy. It is available free of charge for personal use (see ../CREDITS.txt).

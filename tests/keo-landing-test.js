@@ -6,7 +6,10 @@
 // What it does NOT cover: a person signing in or creating an identity from those dialogs (tests/keo-gate-test.js does that from the same
 // dialogs), a real authenticator, how the page looks (the screenshots are written to the work dir, a person has to look at them), the map with
 // a real location, the Musicpod playing (it asks a video platform's server for its player, which the package's policy blocks and this test
-// does not allow), and any window size but the two used here.
+// does not allow), the emulator's sound (a headless run has no audio output; only that its module loads without an error is seen), a
+// phone-sized window, and any window size but the ones used here.
+// The colour check measures the text against the pixels the page really draws under it (the text is made transparent for the picture), so a
+// change to a colour or to the veil over the pattern is caught; it is a measurement of one browser's drawing, not a reading of the standard.
 const fs = require('fs');
 const path = require('path');
 const { REPO, EXT, WORK } = require('./args.js')();
@@ -99,11 +102,44 @@ const closeDialogs = (frame) => frame.evaluate(() => { const all = []; (function
     }));
     check('the three type families are the package\'s own files, loaded (Jost 400 and 600, Silkscreen 700, Cormorant Garamond 500 and 400 italic)',
       ['Jost 400 normal', 'Jost 600 normal', 'Silkscreen 700 normal', 'Cormorant Garamond 500 normal', 'Cormorant Garamond 400 italic'].every((f) => assets.fonts.includes(f)), assets.fonts);
-    check('every picture on the page loaded', assets.imgs.length === 4 && assets.imgs.every((i) => i[1]), assets.imgs);
+    check('every picture on the page loaded (the door, postcard, collectibles, cartridge and polaroid)', assets.imgs.length === 5 && assets.imgs.every((i) => i[1]), assets.imgs);
+    check('the polaroid is the file polaroid.webp', assets.imgs.some((i) => i[0] === 'landing/img/polaroid.webp'), assets.imgs);
     check('the buttons keep their own type (Sign in 19px at 600, Create a passkey 23px italic)', assets.type.go === '19px 600' && assets.type.create === '23px italic', assets.type);
     const bad = outside.filter((u) => !/^https:\/\/www\.youtube\.com\//.test(u));
     console.log('INFO requests outside the package: ' + JSON.stringify(outside));
     check('nothing outside the package is asked for, except the Musicpod\'s own player script (the package\'s policy blocks it)', bad.length === 0, bad);
+
+
+    // ---- 3b. the colours of the text, measured against what is drawn under it
+    const TEXT = ['.kl-h-small', '.kl-h-card', '.kl-body', '.kl-body-s', '.kl-sub', '.kl-create', '.kl-door span'];
+    const boxes = await frame.evaluate((sels) => sels.map((s) => Array.from(document.querySelectorAll(s)).map((e) => {
+      const b = e.getBoundingClientRect(), c = getComputedStyle(e);
+      return { s, text: e.textContent.slice(0, 20), box: [b.left, b.top, b.width, b.height].map(Math.round), color: c.color, visible: b.width > 2 && b.height > 2 };
+    })).flat().filter((x) => x.visible), TEXT);
+    const head = await frame.evaluate(() => { const e = document.querySelector('.kl-headline'), b = e.getBoundingClientRect(); return { box: [b.left, b.top, b.width, b.height].map(Math.round), stops: (getComputedStyle(e).backgroundImage.match(/rgb\([^)]*\)/g) || []) }; });
+    await frame.evaluate(() => { const s = document.createElement('style'); s.id = 'kl-test-hide'; s.textContent = '.kl-root h1,.kl-root h2,.kl-root h3,.kl-root p,.kl-root button span,.kl-root .kl-quiet{color:transparent !important;-webkit-text-fill-color:transparent !important;-webkit-text-stroke:0 !important;text-shadow:none !important;text-decoration-color:transparent !important}.kl-root .kl-headline{background:none !important}'; document.head.appendChild(s); });
+    await sleep(300);
+    const bare = (await page.screenshot({ type: 'png' })).toString('base64');
+    await frame.evaluate(() => document.getElementById('kl-test-hide').remove());
+    const contrast = await page.evaluate(async ({ bare, boxes, head }) => {
+      const img = new Image(); img.src = 'data:image/png;base64,' + bare; await img.decode();
+      const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+      const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0);
+      const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+      const lum = (r, g, b) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+      const rgb = (s) => (s.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
+      const ratio = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      const under = (box) => { const d = x.getImageData(box[0], box[1], Math.min(box[2], c.width - box[0]), Math.min(box[3], c.height - box[1])).data; const out = []; for (let i = 0; i < d.length; i += 16) out.push(lum(d[i], d[i + 1], d[i + 2])); return out; };
+      const worst = [];
+      for (const b of boxes) { const t = rgb(b.color), tl = lum(t[0], t[1], t[2]); worst.push({ s: b.s, text: b.text, color: b.color, min: Math.min.apply(null, under(b.box).map((l) => ratio(tl, l))) }); }
+      const hb = under(head.box), hl = Math.min.apply(null, hb), hh = Math.max.apply(null, hb);
+      const stops = head.stops.map((s) => { const t = rgb(s), tl = lum(t[0], t[1], t[2]); return { stop: s, min: Math.min(ratio(tl, hl), ratio(tl, hh)) }; });
+      return { worst, stops };
+    }, { bare, boxes, head });
+    const lowest = contrast.worst.reduce((a, b) => (b.min < a.min ? b : a), { min: 99 });
+    console.log('INFO lowest text contrast: ' + lowest.min.toFixed(2) + ' (' + lowest.s + ' "' + lowest.text + '"), over ' + contrast.worst.length + ' lines of text; headline stops: ' + contrast.stops.map((s) => s.min.toFixed(2)).join(', '));
+    check('every pink line of text is 4.5:1 or better against the darkest and the lightest pixel drawn under it', contrast.worst.length >= 8 && contrast.worst.every((w) => w.min >= 4.5), contrast.worst.filter((w) => w.min < 4.5));
+    check('the headline\'s gradient stops are each 3:1 or better against the pixels under it (large type)', contrast.stops.length === 3 && contrast.stops.every((s) => s.min >= 3), contrast.stops);
 
     // ---- 4. real clicks: each of the three opens the kernel's dialog, drawn over the page and the map
     const press = async (sel, name) => {
@@ -130,6 +166,40 @@ const closeDialogs = (frame) => frame.evaluate(() => { const all = []; (function
     let k = [];
     for (let i = 0; i < 40 && !k.includes('IdentityLoginDialog'); i++) { await sleep(300); k = await dialogs(frame); }
     check('the keyboard works too: Enter on the focused Sign in opens the dialog', k.includes('IdentityLoginDialog'), k);
+    await closeDialogs(frame);
+
+
+    // ---- 4b. the cartridge: a real click loads femtoBoy into a panel over the page, a real key reaches the game, "Take it out" removes it
+    const stageOf = () => frame.evaluate(() => document.querySelector('.kl-cart-card').getAttribute('data-stage'));
+    const waitStage = async (name) => { let s = ''; for (let i = 0; i < 100 && s !== name; i++) { s = await stageOf(); if (s !== name) await sleep(300); } return s; };
+    const screenSig = () => frame.evaluate(() => { const c = document.querySelector('.kl-console canvas'); if (!c) return null; const d = c.getContext('2d').getImageData(0, 0, 160, 144).data; const seen = new Set(); let h = 0; for (let i = 0; i < d.length; i += 4) { seen.add(d[i] << 16 | d[i + 1] << 8 | d[i + 2]); h = (h * 31 + d[i] + d[i + 1] * 3 + d[i + 2] * 7) | 0; } return { colours: seen.size, hash: h }; });
+    const idle = await frame.evaluate(() => ({ stage: document.querySelector('.kl-cart-card').getAttribute('data-stage'), panel: document.querySelector('.kl-console').hidden, loaded: typeof window.FemtoBoyModule, caption: document.querySelector('.kl-cart-idle').textContent }));
+    check('before a click: the cartridge is idle, no panel, and the emulator is not even loaded', idle.stage === 'idle' && idle.panel && idle.loaded === 'undefined' && /Load a cartridge/.test(idle.caption), idle);
+    const outsideBefore = outside.length;
+    await frame.locator('.kl-cart').click();
+    check('a click on the cartridge loads femtoBoy and the game starts', (await waitStage('playing')) === 'playing', await stageOf());
+    await sleep(1500);
+    const shown = await frame.evaluate(() => { const p = document.querySelector('.kl-console'), b = p.getBoundingClientRect(), e = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return { open: !p.hidden, over: p.contains(e), caption: document.querySelector('.kl-cart-title').textContent, status: document.querySelector('.kl-fb-status').textContent, focus: document.activeElement === p }; });
+    check('the panel is open over the page, says what is playing, and has the keys', shown.open && shown.over && shown.status === 'Playing HimesQuest.gb' && /running/.test(shown.caption) && shown.focus, shown);
+    await page.screenshot({ path: path.join(WORK, 'landing-cartridge.png') });
+    const first = await screenSig();
+    check('the game draws a picture (three or more colours; a flat screen is one)', first && first.colours >= 3, first);
+    let changed = false;
+    for (let i = 0; i < 8 && !changed; i++) { await page.keyboard.press('Enter'); await sleep(500); const s = await screenSig(); changed = !!s && s.hash !== first.hash; }
+    check('real Enter presses reach the game (the picture changes)', changed, await screenSig());
+    check('the emulator asked for nothing outside the package', outside.slice(outsideBefore).filter((u) => !/^https:\/\/www\.youtube\.com\//.test(u)).length === 0, outside.slice(outsideBefore));
+    await frame.locator('.kl-eject').click();
+    const gone = await frame.evaluate(() => ({ stage: document.querySelector('.kl-cart-card').getAttribute('data-stage'), hidden: document.querySelector('.kl-console').hidden, empty: document.querySelector('.kl-console').childElementCount === 0, fb: keoLanding.state.fb === null }));
+    check('"Take it out" closes the panel, empties it and stops the game', gone.stage === 'idle' && gone.hidden && gone.empty && gone.fb, gone);
+    await frame.locator('.kl-cart').click();
+    check('the cartridge goes in again after it was taken out', (await waitStage('playing')) === 'playing', await stageOf());
+    await frame.locator('.kl-cart').click();
+    check('a second click on the cartridge itself takes it out', (await stageOf()) === 'idle', await stageOf());
+    await frame.locator('.kl-go').focus();
+    await page.keyboard.press('Enter');
+    let again = [];
+    for (let i = 0; i < 40 && !again.includes('IdentityLoginDialog'); i++) { await sleep(300); again = await dialogs(frame); }
+    check('with the cartridge out, the keys are the page\'s own again (Enter on Sign in)', again.includes('IdentityLoginDialog'), again);
     await closeDialogs(frame);
 
     // ---- 5. the Musicpod is the real one, and a click on its screen is a click on a morph
