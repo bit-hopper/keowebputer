@@ -30,7 +30,8 @@
     "test:epoch": "node tests/keo-epoch-test.js",
     "test:cxstate": "node tests/keo-cxstate-test.js",
     "test:cxready": "node tests/keo-cxready-test.js",
-    "test:epochkeys": "node tests/keo-epochkeys-test.js"
+    "test:epochkeys": "node tests/keo-epochkeys-test.js",
+    "test:cxlog": "node tests/keo-cxlog-test.js"
   },
   "devDependencies": {
     "jsqr": "1.4.0",

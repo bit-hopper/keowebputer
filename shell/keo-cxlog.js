@@ -1,0 +1,350 @@
+// A reader of a host's constellation log: what a device may BELIEVE of a log a host hands it, and what it then gives the rest of the shell.
+// Loaded as a plain script in the shell page (window.keoCxLog) and require()d by the tests that run without a browser. NOT called by anything yet:
+// no screen, no bridge op, no sign-in step uses it (the glue that fetches with a pinned host key is keoHostClient.readConstellation).
+//
+// What it checks, entry by entry and in the order the host numbered them (keo-server lib/clog.js verifyEntry and lib/statement.js verifyStatement, copied
+// rule for rule with their sentences, so that a device and a host never disagree about what an entry did; keo-server tests/cxlog-agreement.test.js runs
+// the same entries through both):
+//   1. THE HOST'S RECEIPT. Signed by the host's key (the one this device PINNED for that host, never the one a log page says), numbered one after the last,
+//      pointing at the last receipt's hash, dated no earlier than the one before and not in the future, naming this event and this constellation. The
+//      receipts are a hash chain: a host cannot reorder, drop or insert an entry for anybody who saw the chain.
+//   2. THE AUTHOR'S STATEMENT. Signed from a device the author's identity log vouches for, made for THIS host's origin, judged as of the moment the host
+//      received it (an author may be offline for hours), through the log book (`pin`) so a removed device cannot show an older log of its identity.
+//   3. THE RULE. Only then does the entry go to keo-cxstate.js, which says whether this author may do this and what it changes.
+// An entry whose statement or rule fails is DISPUTED, not a fault: it keeps its place in the numbering and has no effect (the host's own reading). A
+// fault in the host's receipts or chain is STRUCTURAL: an honest host never produces one. The reader then stops for good ("fault"), keeps what it took
+// before it, and refuses everything after.
+//
+// What it hands on, all read from entries that were checked and applied (never from what a host says about itself):
+//   state / plan / canPost   for keo-cxstate.js's callers (who is in, what the next key change must be);
+//   epochs / reasonOf        each key change's number, id, reason, the people it was sealed to and its checked body, so keo-epochkeys.js `reach` is given
+//                            the REASON of every epoch from the log and nowhere else (a reason that is not 'add' stops it, which is what keeps a removed
+//                            person out), and keo-epoch.js openEpoch is given `sealedTo`;
+//   logOf(did)               the identity log an author showed, the longest one seen, for keo-cxready.js (which checks it again itself).
+// `fetchCopy` asks the host for a member's copy of a key change and checks only that the answer is for that place and has the shape of a copy with its
+// path; keo-epoch.js openEpoch checks the path leads to the root this reader holds, and opens it.
+//
+// What this does NOT do. It keeps nothing between runs: a reader starts from the first entry every time, so the cost grows with the log, and a host that
+// later shows a SHORTER or different history is noticed only if the caller keeps `chain()` and compares it (compareChains). It does not read a mirror (the
+// copy a second host keeps; a mirror serves no key-change copies yet either). It keeps no posts: a post is checked and numbered, nothing more (sealed
+// posts are the next piece). It does not fetch a member's identity log from anywhere but the entries it read. It decides nothing about the host's key:
+// the caller pins it (first key seen for a host stays, a different one later is refused) and passes the pinned one in.
+(function (root, factory) {
+  var node = typeof module === 'object' && module.exports;
+  var api = factory(node ? require('./keo-did.js') : root.keoDid, node ? require('./keo-epoch.js') : root.keoEpoch, node ? require('./keo-cxstate.js') : root.keoCxState);
+  if (node) module.exports = api; else root.keoCxLog = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (kd, ke, cs) {
+  'use strict';
+
+  var EVENT_PURPOSE = 'keo-cx-event', RECEIPT_PURPOSE = 'cx-receipt', HOST_LABEL = 'keo/host/v1';
+  var EVENT_QUEUE_MS = 24 * 60 * 60 * 1000;                  // how old an author's statement may be when the host took it in
+  var SKEW_MS = 2 * 60 * 1000, MAX_CERT_MS = 13 * 60 * 60 * 1000, FIRST_SESSION_MS = 12 * 60 * 60 * 1000 + 30 * 60 * 1000, MAX_AUD = 16;
+  var NONCE_RE = /^[A-Za-z0-9_-]{16,32}$/;
+  var PAGE = 50, MAX_ENTRIES = 20000;                        // entries asked for at a time; the most one read takes (a host may hold more: said in words)
+  var subtle = globalThis.crypto.subtle, enc = new TextEncoder();
+
+  function isObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
+  function plainJwk(j) { return { kty: j.kty, crv: j.crv, x: j.x, y: j.y }; }
+  function jwkText(j) { return kd.canonicalJson(plainJwk(j)); }
+  function signedBytes(hello) { return enc.encode(kd.canonicalJson(hello)); }
+  async function bundleRef(bundle) { return kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(bundle)))); }
+  async function helloHash(hello) { return kd.b64u(await kd.eventHash(hello)); }
+  async function receiptHash(r) { return kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(r)))); }
+
+  // ---- the host's signature (keo-server lib/hostkey.js verifyHost): label 0x00 purpose 0x00 canonicalJson(obj), Ed25519, the key as z-base-32
+  async function verifyHost(keyZ32, purpose, obj, sig) {
+    try {
+      var raw = kd.z32decode(keyZ32);
+      if (raw.length !== 32 || kd.z32encode(raw) !== keyZ32) return false;
+      var a = enc.encode(HOST_LABEL), b = enc.encode(purpose), c = enc.encode(kd.canonicalJson(obj));
+      var msg = new Uint8Array(a.length + 1 + b.length + 1 + c.length);
+      msg.set(a, 0); msg[a.length] = 0; msg.set(b, a.length + 1); msg[a.length + 1 + b.length] = 0; msg.set(c, a.length + b.length + 2);
+      var key = await subtle.importKey('raw', raw, { name: 'Ed25519' }, false, ['verify']);
+      return await subtle.verify({ name: 'Ed25519' }, key, kd.unb64u(sig), msg);
+    } catch (e) { return false; }
+  }
+
+  // ---- the author's statement (keo-server lib/statement.js), judged as of `received`
+  // When (ms) the log removed each device, keyed by the device's public key. `seenAt` (one entry per event: when the log book first saw it) stops a removal
+  // written with an old date from reaching back over what was received before the book knew of it.
+  function removalTimes(log, seenAt) {
+    var idToJwk = new Map(), out = new Map(), st = log.inception && log.inception.state;
+    ((st && st.devices) || []).forEach(function (d) { idToJwk.set(d.id, d.jwk); });
+    (log.events || []).forEach(function (x, i) {
+      var e = x && x.event;
+      if (!e) return;
+      if (e.add && e.add.device) idToJwk.set(e.add.device.id, e.add.device.jwk);
+      if (e.remove && e.remove.deviceId && idToJwk.has(e.remove.deviceId)) {
+        var own = Date.parse(e.time), seen = seenAt && seenAt[i];
+        out.set(jwkText(idToJwk.get(e.remove.deviceId)), typeof seen === 'number' && seen > own ? seen : own);
+      }
+    });
+    return out;
+  }
+  function listedAt(devJwk, log) {
+    var want = jwkText(devJwk);
+    function has(l) { return (l || []).some(function (d) { return d && d.jwk && jwkText(d.jwk) === want; }); }
+    if (has(log.inception.state.devices)) return Date.parse(log.inception.time);
+    var evs = log.events || [];
+    for (var i = 0; i < evs.length; i++) { var e = evs[i] && evs[i].event; if (e && e.add && e.add.device && has([e.add.device])) return Date.parse(e.time); }
+    return null;
+  }
+  // null when the certificate stands for the device at time t (ms), else a sentence. The certificate is for the HOST: cert.aud is its origin or a list that has it.
+  async function certError(cert, bundleLog, state, did, t, received, audience, seenAt) {
+    if (!cert || typeof cert !== 'object' || cert.v !== 1 || cert.did !== did) return 'the delegation is not for this identity';
+    var exp = Date.parse(cert.exp), iat = Date.parse(cert.issuedAt);
+    if (!(iat > 0) || !(exp > 0)) return 'the delegation has no dates';
+    if (!(exp > t)) return 'the delegation had expired when the statement was made';
+    if (!(iat <= t + SKEW_MS)) return 'the delegation is dated after the statement';
+    if (exp - iat > MAX_CERT_MS) return 'the delegation lasts longer than a session may';
+    var auds = Array.isArray(cert.aud) ? cert.aud : [cert.aud];
+    if (auds.length < 1 || auds.length > MAX_AUD || !auds.every(function (a) { return typeof a === 'string'; })) return 'the delegation names no usable host';
+    if (auds.indexOf(audience) < 0) return 'the delegation is for another host';
+    if (!Array.isArray(cert.scope) || cert.scope.indexOf('sign') < 0) return 'the delegation does not allow signing';
+    var dj = cert.devicePubKeyJwk;
+    if (!kd.isPublicEcJwk(dj)) return 'the device key is malformed';
+    // removed before the host took the statement in: refused whatever vouches for it; removed after: the statement was good when it was received
+    var gone = removalTimes(bundleLog, seenAt).get(jwkText(dj));
+    if (gone !== undefined && gone <= received) return 'the device had been removed from the identity';
+    if ((state.revokedDevices || []).some(function (d) { return jwkText(d.jwk) === jwkText(dj); }) && gone === undefined) return 'the device has been removed from the identity';
+    var key = state.authority.keys.filter(function (k) { return k.id === cert.authorityKeyId; })[0];
+    if (!key) return 'the delegation names an authority key the identity does not have';
+    if (cert.via === 'inception' || cert.via === 'log') {
+      var from = cert.via === 'inception' ? bundleLog.inception.state.devices : state.devices;
+      if (!(from || []).some(function (d) { return jwkText(d.jwk) === jwkText(dj); })) return 'the device is not listed in the identity\'s ' + (cert.via === 'inception' ? 'inception' : 'log');
+      var at = listedAt(dj, bundleLog);
+      if (!(at > 0) || !(exp <= at + FIRST_SESSION_MS)) return 'the device\'s first session has run out (it must sign in again with its passkey)';
+      return null;
+    }
+    if (cert.via !== undefined) return 'the delegation is of an unknown kind';
+    var bare = {};
+    Object.keys(cert).forEach(function (k) { if (k !== 'assertion') bare[k] = cert[k]; });
+    var ok = cert.assertion && (await kd.verifySignature(cert.assertion, key, await kd.eventHash(bare), 'session'));
+    return ok ? null : 'the delegation\'s passkey signature does not verify';
+  }
+
+  // msg = { hello, sig }; bundle = { did, inception, inceptionSigs, events?, cert }. opts: { audience, purposes, now, received, maxQueue, pin, cache? }.
+  // `cache` (a Map) keeps the answer of verifyLog per bundle reference: the same bytes always verify the same way, and an identity's log is the dear part.
+  // Resolves { ok: true, did, hello } or { ok: false, error }.
+  async function verifyStatement(msg, bundle, opts) {
+    var fail = function (m) { return { ok: false, error: m }; };
+    try {
+      if (!opts || !opts.audience || !Array.isArray(opts.purposes)) return fail('verifyStatement was not told what to accept');
+      var now = opts.now === undefined ? Date.now() : opts.now, received = opts.received === undefined ? now : opts.received;
+      var maxQueue = opts.maxQueue === undefined ? 5 * 60 * 1000 : opts.maxQueue, h = msg && msg.hello;
+      if (!h || typeof h !== 'object' || typeof msg.sig !== 'string' || h.v !== 1) return fail('That is not a keo statement.');
+      if (opts.purposes.indexOf(h.purpose) < 0) return fail('That statement is for something else.');
+      if (h.aud !== opts.audience) return fail('That statement is for another host.');
+      if (typeof h.nonce !== 'string' || !NONCE_RE.test(h.nonce)) return fail('That statement has a bad nonce.');
+      var ref = (bundle && typeof bundle === 'object') ? await bundleRef(bundle) : null;
+      if (!bundle || typeof bundle !== 'object' || typeof h.bundle !== 'string' || h.bundle !== ref) return fail('The proof does not match the statement.');
+      if (typeof h.did !== 'string' || bundle.did !== h.did) return fail('The proof is for another identity.');
+      var t = Date.parse(h.time);
+      if (!(t > received - maxQueue)) return fail('That statement is too old.');
+      if (t > received + SKEW_MS) return fail('That statement is dated in the future (check the clock).');
+      var log = { inception: bundle.inception, sigs: bundle.inceptionSigs, events: bundle.events || [] };
+      var v = opts.cache && opts.cache.has(ref) ? opts.cache.get(ref) : await kd.verifyLog(log);
+      if (opts.cache && !opts.cache.has(ref)) opts.cache.set(ref, v);
+      if (!v.ok) return fail('The identity does not verify: ' + v.error);
+      if (v.did !== h.did) return fail('The identity does not match its proof.');
+      var state = v.state, seenAt = null;
+      if (opts.pin) {
+        var r = await opts.pin(h.did, log), status = r && r.status;
+        seenAt = (r && r.seenAt) || null;
+        if (status === 'shorter') {
+          // an older copy of a log this device already keeps: nothing it shows is taken as the present state, the kept, newer log decides
+          var kv = r.kept && (await kd.verifyLog(r.kept, h.did));
+          if (!kv || !kv.ok) return fail('The identity\'s kept log could not be used to check this one.');
+          state = kv.state; log = r.kept;
+        } else if (status === 'fork') return fail('That identity\'s history disagrees with what this host has already seen of it.');
+        else if (status === 'full') return fail('This host is not taking in new identities at the moment.');
+        else if (status !== 'new' && status !== 'same' && status !== 'extended') return fail('That identity could not be checked against what this host already knows of it.');
+      }
+      var ce = await certError(bundle.cert, log, state, h.did, t, received, opts.audience, seenAt);
+      if (ce) return fail('The device is not vouched for: ' + ce + '.');
+      var devKey = await subtle.importKey('jwk', plainJwk(bundle.cert.devicePubKeyJwk), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+      var sigOk = false;
+      try { sigOk = await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, devKey, kd.unb64u(msg.sig), signedBytes(h)); } catch (e) { sigOk = false; }
+      if (!sigOk) return fail('The signature does not match.');
+      return { ok: true, did: h.did, hello: h };
+    } catch (e) {
+      return fail('That statement could not be checked.');
+    }
+  }
+
+  // Two lists of receipt hashes (what two readers compare to see whether they were shown the same history): the same rule as the identity log book.
+  function compareChains(kept, shown) {
+    if (!kept) return { status: 'new' };
+    var n = Math.min(kept.length, shown.length);
+    for (var i = 0; i < n; i++) if (kept[i] !== shown[i]) return { status: 'fork', at: i + 1 };
+    return { status: shown.length > kept.length ? 'extended' : shown.length === kept.length ? 'same' : 'shorter' };
+  }
+
+  // ---- the reader
+  // o: { host (as the host writes its own name), origin (the audience a certificate must name: keoHostClient.originOf(host)), hostKey (the PINNED key, z-base-32),
+  //      pin (the log book: (did, log) -> { status, kept?, seenAt? }; give it always), now (ms or a function; default the clock) }
+  function createReader(o) {
+    if (!o || typeof o.host !== 'string' || typeof o.origin !== 'string' || typeof o.hostKey !== 'string') throw new Error('A reader needs the host, its origin and its pinned key.');
+    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0 };
+    var queue = Promise.resolve();
+    var clock = function () { return typeof o.now === 'function' ? o.now() : o.now === undefined ? Date.now() : o.now; };
+
+    function noteLog(bundle) {
+      var log = { inception: bundle.inception, sigs: bundle.inceptionSigs, events: bundle.events || [] }, kept = R.logs[bundle.did];
+      var c = kd.compareLogs(kept, log);
+      if (c.status === 'new' || c.status === 'extended') R.logs[bundle.did] = log;
+    }
+
+    // One entry. -> { ok: true, applied, error? } or { ok: false, error } (structural: nothing was changed).
+    async function takeOne(entry, bundles) {
+      var fail = function (m) { return { ok: false, error: m }; };
+      try {
+        var rc = entry && entry.receipt, S = R.state;
+        if (!isObj(rc) || rc.v !== 1 || rc.type !== 'receipt' || typeof entry.rsig !== 'string' || !isObj(entry.msg) || !isObj(entry.msg.hello)) return fail('That is not a log entry.');
+        if (rc.host !== o.host) return fail('That receipt is from another host.');
+        if (rc.seq !== S.seq + 1) return fail('That receipt does not follow the last one (seq).');
+        if (rc.prev !== R.head) return fail('That receipt does not point at the last one (prev).');
+        if (!(await verifyHost(o.hostKey, RECEIPT_PURPOSE, rc, entry.rsig))) return fail('The host did not sign that receipt.');
+        var received = Date.parse(rc.receivedAt);
+        if (!(received > 0)) return fail('That receipt has no time.');
+        if (received < R.lastReceived) return fail('That receipt is dated before the one before it.');
+        if (received > clock() + SKEW_MS) return fail('That receipt is dated in the future (check the clock).');
+        var id = await helloHash(entry.msg.hello);
+        if (rc.event !== id) return fail('That receipt is for a different event.');
+        if (rc.cx !== (rc.seq === 1 ? id : S.cx)) return fail('That receipt is for another constellation.');
+        var bundle = bundles && bundles[entry.msg.hello.bundle], head = await receiptHash(rc), h = entry.msg.hello;
+        var dispute = function (why) {
+          S.seq = rc.seq; S.disputed.push({ seq: rc.seq, error: why });
+          R.head = head; R.lastReceived = received; R.chain.push(head);
+          return { ok: true, applied: false, error: why };
+        };
+        if (!bundle) return dispute('the author\'s proof was not sent');
+        var v = await verifyStatement(entry.msg, bundle, { audience: o.origin, purposes: [EVENT_PURPOSE], now: received, received: received, maxQueue: EVENT_QUEUE_MS, pin: o.pin, cache: R.cache });
+        if (!v.ok) return dispute(v.error);
+        // what the rule is given: a type or a constellation that is not text is something no rule accepts, so it is named by a sentinel no real value equals
+        var ev = { id: id, type: typeof h.type === 'string' ? h.type : '\u0000', cx: (h.cx === null || typeof h.cx === 'string') ? h.cx : '\u0000', who: v.did, body: h.body };
+        var due = null;
+        if (ev.type === 'epoch' && isObj(h.body) && typeof h.body.reason === 'string') due = h.body.reason === 'add' ? (S.epochPending || []).slice().sort() : Object.keys(S.members).sort();
+        var res = await cs.apply(S, ev, { inPlace: true });
+        if (!res.ok) return fail('That entry could not be checked.');
+        R.head = head; R.lastReceived = received; R.chain.push(head);
+        noteLog(bundle);
+        if (res.applied) {
+          R.applied++;
+          if (due) R.epochs[h.body.epoch] = { n: h.body.epoch, id: id, seq: rc.seq, receivedAt: rc.receivedAt, reason: h.body.reason, history: !!h.body.history, sealedTo: due, body: JSON.parse(JSON.stringify(h.body)) };
+        }
+        return { ok: true, applied: res.applied, error: res.error };
+      } catch (e) {
+        return fail('That entry could not be checked.');
+      }
+    }
+
+    // Takes entries in the host's order, continuing from what was taken. -> { ok: true, taken, applied, seq, head } or { ok: false, error, at } (`at` is the number the
+    // failing entry should have had; what came before it was kept). After a failure the reader refuses everything: an honest host never fails this way.
+    function add(entries, bundles) {
+      var p = queue.then(async function () {
+        if (R.fault) return { ok: false, error: R.fault.error, at: R.fault.at };
+        if (!Array.isArray(entries)) return { ok: false, error: 'That is not a list of entries.', at: R.state.seq + 1 };
+        var taken = 0, applied = 0;
+        for (var i = 0; i < entries.length; i++) {
+          var r = await takeOne(entries[i], bundles);
+          if (!r.ok) { R.fault = { error: r.error, at: R.state.seq + 1 }; return { ok: false, error: r.error, at: R.fault.at, taken: taken }; }
+          taken++; if (r.applied) applied++;
+        }
+        return { ok: true, taken: taken, applied: applied, seq: R.state.seq, head: R.head };
+      });
+      queue = p.catch(function () {});
+      return p;
+    }
+
+    function clone(x) { return JSON.parse(JSON.stringify(x)); }
+    var api = {
+      add: add,
+      get seq() { return R.state.seq; },
+      get head() { return R.head; },
+      get cx() { return R.state.cx; },
+      get fault() { return R.fault ? { error: R.fault.error, at: R.fault.at } : null; },
+      // the receipt hashes in order (keep them to notice a host that later shows another history: compareChains)
+      chain: function () { return R.chain.slice(); },
+      // a copy of what is read of the constellation; `seen` (every event id) is left out
+      info: function () {
+        var s = R.state, out = { host: s.host, cx: s.cx, name: s.name, policy: clone(s.policy), seq: s.seq, head: R.head, members: clone(s.members), disputed: clone(s.disputed) };
+        if (s.policy && s.policy.sealed) { out.epoch = clone(s.epoch); out.epochPending = s.epochPending.slice(); out.epochFresh = s.epochFresh; }
+        return out;
+      },
+      plan: function () { return cs.plan(R.state); },
+      canPost: function () { return cs.canPost(R.state); },
+      // every key change that was TAKEN (a refused one is not here), in order: { n, id, seq, receivedAt, reason, history, sealedTo, body }
+      epochs: function () { return Object.keys(R.epochs).map(Number).sort(function (a, b) { return a - b; }).map(function (n) { return clone(R.epochs[n]); }); },
+      epoch: function (n) { return R.epochs[n] ? clone(R.epochs[n]) : null; },
+      // why each epoch was made, for keo-epochkeys.js `reach` (an object { n: reason } or, as a function, reasonOf)
+      reasons: function () { var out = {}; Object.keys(R.epochs).forEach(function (n) { out[n] = R.epochs[n].reason; }); return out; },
+      reasonOf: function (n) { return R.epochs[n] ? R.epochs[n].reason : undefined; },
+      // the identity log an author of this constellation showed in a statement that checked out (the longest seen), or null; for keo-cxready.js `logOf`
+      logOf: function (did) { return R.logs[did] ? clone(R.logs[did]) : null; }
+    };
+    return api;
+  }
+
+  // ---- fetching. `get(url)` resolves { status, ok, body } (keoHostClient's request) or throws a sentence; the caller has already checked the host name and pinned the key.
+  function fetchFail(m, extra) { var e = { ok: false, error: m }; if (extra) Object.keys(extra).forEach(function (k) { e[k] = extra[k]; }); return e; }
+
+  // Reads a constellation's whole log from its home host, page by page, checking as it goes. o: createReader's options plus { name, get, pageSize?, maxEntries? }.
+  // -> { ok: true, reader } or { ok: false, error, at?, notFound? }.
+  async function read(o) {
+    var reader, limit = o && o.pageSize > 0 && o.pageSize <= 200 ? Math.floor(o.pageSize) : PAGE, cap = (o && o.maxEntries) || MAX_ENTRIES;
+    try { reader = createReader(o); } catch (e) { return fetchFail(e.message); }
+    var nameWhy = cs.nameError(o.name);
+    if (nameWhy) return fetchFail(nameWhy);
+    var after = 0, b = null;
+    for (;;) {
+      var res;
+      try { res = await o.get(o.origin + '/c/' + encodeURIComponent(o.name) + '/log?after=' + after + '&limit=' + limit); }
+      catch (e) { return fetchFail(e && e.message ? e.message : 'The host could not be reached.'); }
+      if (res && res.status === 404) return fetchFail('That host has no constellation of that name.', { notFound: true });
+      b = res && res.body;
+      if (!res || !res.ok || !isObj(b) || b.ok !== true) return fetchFail((isObj(b) && typeof b.error === 'string' && b.error) || 'The host did not give that log.');
+      if (!Array.isArray(b.entries) || !isObj(b.bundles) || b.entries.length > limit || !Number.isInteger(b.seq) || b.seq < 0 || b.name !== o.name) return fetchFail('The host\'s answer is not a page of a log.');
+      var r = await reader.add(b.entries, b.bundles);
+      if (!r.ok) return fetchFail(r.error, { at: r.at });
+      if (reader.seq > b.seq) return fetchFail('The host\'s log page contradicts itself.');
+      if (reader.seq === b.seq) break;
+      if (b.entries.length === 0) return fetchFail('The host\'s log is shorter than it says.');
+      if (reader.seq >= cap) return fetchFail('This constellation\'s log is longer than this device will read (' + cap + ' entries).');
+      after = reader.seq;
+    }
+    if (reader.head !== (b.head === undefined ? null : b.head)) return fetchFail('The host\'s own summary of its log does not match its entries.');
+    if (reader.cx !== null && typeof b.cx === 'string' && b.cx !== reader.cx) return fetchFail('The host\'s log page is for another constellation.');
+    return { ok: true, reader: reader };
+  }
+
+  // A member's copy of one key change, with the path that leads it to the root the log holds. Checks that the answer is for this constellation, this key
+  // change and this person, that it has the shape of a copy with its path, and that it sits where the log's list of people says it should; whether the path
+  // really leads to the root is keo-epoch.js openEpoch's check (it has the root, from reader.epoch(n).body).
+  // -> { ok: true, download: { copy, index, path } } or { ok: false, error }
+  async function fetchCopy(o) {
+    try {
+      var e = o.reader.epoch(o.epoch);
+      if (!e) return fetchFail('That key change is not in the log this device read.');
+      var at = e.sealedTo.indexOf(o.did);
+      if (at < 0) return fetchFail('That key change was not made for this person: they follow it from the one before.', { notSealed: true });
+      var res = await o.get(o.origin + '/c/' + encodeURIComponent(o.name) + '/epoch/' + o.epoch + '/copy/' + encodeURIComponent(o.did));
+      if (res && res.status === 404) return fetchFail('The host holds no copy of that key change for this person.', { notFound: true });
+      var b = res && res.body;
+      if (!res || !res.ok || !isObj(b) || b.ok !== true) return fetchFail((isObj(b) && typeof b.error === 'string' && b.error) || 'The host did not give that copy.');
+      if (b.cx !== o.reader.cx || b.epoch !== o.epoch) return fetchFail('The host\'s answer is for another key change.');
+      var why = ke.downloadError(b.download);
+      if (why) return fetchFail('The host\'s copy ' + why + '.');
+      if (b.download.copy.to !== o.did || b.download.index !== at) return fetchFail('That is not this person\'s copy.');
+      return { ok: true, download: b.download };
+    } catch (err) {
+      return fetchFail(err && err.message ? err.message : 'The copy could not be fetched.');
+    }
+  }
+
+  return {
+    EVENT_PURPOSE: EVENT_PURPOSE, RECEIPT_PURPOSE: RECEIPT_PURPOSE, EVENT_QUEUE_MS: EVENT_QUEUE_MS, PAGE: PAGE, MAX_ENTRIES: MAX_ENTRIES,
+    createReader: createReader, read: read, fetchCopy: fetchCopy, verifyStatement: verifyStatement, verifyHost: verifyHost, compareChains: compareChains,
+    receiptHash: receiptHash, helloHash: helloHash, bundleRef: bundleRef
+  };
+});

@@ -326,8 +326,52 @@
     });
   }
 
+  // ---- READING A CONSTELLATION (keo-cxlog.js does the checking; this is only the part that needs the network, the pin and the person's session)
+  // args: { host, name }. Reads the constellation's whole log from its HOME host (not a mirror), checking every receipt against the key PINNED for that host
+  // and every author's statement as keo-cxlog.js says, and resolves { reader, copy(epoch) }:
+  //   reader   keo-cxlog.js's reader (who is in, the plan, each key change's reason and people, authors' logs: see that file). Plain data; nothing is kept
+  //            on disk and nothing is sent to the host but plain GETs (the log is public: no certificate, no statement, no passkey prompt).
+  //   copy(n)  fetches THIS identity's copy of key change n with the path that leads it to the root the log holds, and resolves { download } (keo-epoch.js
+  //            openEpoch opens it, with reader.epoch(n).body and .sealedTo) or rejects with a sentence (`e.notSealed` when the key change was not made for this
+  //            identity: it follows from the one before; `e.notFound` when the host holds no copy).
+  // The host's key is the pinned one; a host seen for the first time is pinned only AFTER at least one of its receipts verified under the key it published, and a
+  // different key later is refused with nothing asked of the host. Authors' identity logs go through the log book as `pinFriend` does (kept only for people
+  // the person added; a stranger's log is judged as shown, and the book gives no first-seen times, so a removal is dated by its own event). Not for the
+  // world: there is no bridge op for it. It reads a constellation as a whole every time (no kept checkpoint), so the cost grows with the log.
+  async function readConstellation(args) {
+    var s = await signedIn();
+    var name = canonicalName(args && args.name), host = typeof (args && args.host) === 'string' ? args.host.trim().toLowerCase() : args && args.host;
+    var e = hostError(host);
+    if (e) throw fail(e);
+    var origin = originOf(host);
+    var checked = await checkedHostKey(s, host, origin);
+    var res = await root.keoCxLog.read({ host: host, origin: origin, hostKey: checked.key, name: name, get: request, pin: root.keoWiki.pinFriend });
+    if (!res.ok) throw fail(res.error, { at: res.at, notFound: !!res.notFound });
+    var reader = res.reader;
+    if (!checked.pinned && reader.seq >= 1) {
+      await serial(async function () {
+        var cur = await signedIn();
+        if (cur.did !== s.did) throw fail('The session changed.');
+        var rec = await readRecord(s);
+        // another reading may have pinned the host while this one ran: the first key stays, and a different one is refused
+        if (rec.hosts[host] && rec.hosts[host].key !== checked.key) throw fail('This host\'s key is not the one pinned for it: it changed since this device first saw it.', { keyChanged: true });
+        if (!rec.hosts[host]) { rec.hosts[host] = { key: checked.key, since: new Date().toISOString() }; await writeRecord(s, rec); }
+      });
+    }
+    return {
+      reader: reader,
+      copy: async function (epoch) {
+        var c = await signedIn();
+        if (c.did !== s.did) throw fail('The session changed.');
+        var r = await root.keoCxLog.fetchCopy({ origin: origin, name: name, get: request, reader: reader, epoch: epoch, did: s.did });
+        if (!r.ok) throw fail(r.error, { notSealed: !!r.notSealed, notFound: !!r.notFound });
+        return { download: r.download };
+      }
+    };
+  }
+
   root.keoHostClient = {
-    claim: claim, release: release, records: records,
+    claim: claim, release: release, records: records, readConstellation: readConstellation,
     nameError: nameError, canonicalName: canonicalName, hostError: hostError, originOf: originOf,
     // Removes what this device kept for an identity (it needs no key). Not a way to give the name back: the host still has it.
     purge: function (did) {
