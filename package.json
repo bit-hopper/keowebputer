@@ -29,7 +29,8 @@
     "test:mailkey": "node tests/keo-mailkey-test.js",
     "test:epoch": "node tests/keo-epoch-test.js",
     "test:cxstate": "node tests/keo-cxstate-test.js",
-    "test:cxready": "node tests/keo-cxready-test.js"
+    "test:cxready": "node tests/keo-cxready-test.js",
+    "test:epochkeys": "node tests/keo-epochkeys-test.js"
   },
   "devDependencies": {
     "jsqr": "1.4.0",
