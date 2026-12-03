@@ -27,7 +27,8 @@
     "test:profile": "node tests/keo-profile-test.js",
     "test:badges": "node tests/keo-badges-test.js",
     "test:mailkey": "node tests/keo-mailkey-test.js",
-    "test:epoch": "node tests/keo-epoch-test.js"
+    "test:epoch": "node tests/keo-epoch-test.js",
+    "test:cxstate": "node tests/keo-cxstate-test.js"
   },
   "devDependencies": {
     "jsqr": "1.4.0",
