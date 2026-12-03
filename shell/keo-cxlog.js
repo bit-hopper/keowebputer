@@ -166,7 +166,7 @@
       var sigOk = false;
       try { sigOk = await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, devKey, kd.unb64u(msg.sig), signedBytes(h)); } catch (e) { sigOk = false; }
       if (!sigOk) return fail('The signature does not match.');
-      return { ok: true, did: h.did, hello: h };
+      return { ok: true, did: h.did, hello: h, keyed: !!(state && state.encryption) };
     } catch (e) {
       return fail('That statement could not be checked.');
     }
@@ -222,7 +222,7 @@
         var v = await verifyStatement(entry.msg, bundle, { audience: o.origin, purposes: [EVENT_PURPOSE], now: received, received: received, maxQueue: EVENT_QUEUE_MS, pin: o.pin, cache: R.cache });
         if (!v.ok) return dispute(v.error);
         // what the rule is given: a type or a constellation that is not text is something no rule accepts, so it is named by a sentinel no real value equals
-        var ev = { id: id, type: typeof h.type === 'string' ? h.type : '\u0000', cx: (h.cx === null || typeof h.cx === 'string') ? h.cx : '\u0000', who: v.did, body: h.body };
+        var ev = { id: id, type: typeof h.type === 'string' ? h.type : '\u0000', cx: (h.cx === null || typeof h.cx === 'string') ? h.cx : '\u0000', who: v.did, keyed: v.keyed === true, body: h.body };
         var due = null;
         if (ev.type === 'epoch' && isObj(h.body) && typeof h.body.reason === 'string') due = h.body.reason === 'add' ? (S.epochPending || []).slice().sort() : Object.keys(S.members).sort();
         var res = await cs.apply(S, ev, { inPlace: true });

@@ -11,8 +11,9 @@
 //
 // What this does NOT do. It does not check a signature, a certificate, the host's receipt, the order of receipts or the time: an event is given to it as
 // { id, type, cx, who, body }, already proved to be that person's by the caller (the host's own `verifyStatement` and receipt checks, which are NOT
-// here: a shell that reads a host's entries needs its own reader first). It does not know whether a member has published a mail key (a key change
-// cannot be made for a person who has none: that is the caller's plain-words case, not a rule of the log). It does not hold keys and cannot open one.
+// here: a shell that reads a host's entries needs its own reader first). It knows whether somebody has a mail key only for a JOIN, where the host's rule needs it and the
+// caller gives it as `keyed` (true when the author's verified identity publishes one). For anybody else a key change cannot be made when they have none: that is the
+// caller's plain-words case (keo-cxready.js), not a rule of the log. It does not hold keys and cannot open one.
 //
 // The state. { host, cx, name, policy, seq, disputed, seen, members, [epoch, epochPending, epochFresh when the constellation is private] }.
 //   members  { did: { role, seq } }, role 'owner' | 'admin' | 'member'.
@@ -100,6 +101,9 @@
         if (state.policy.join !== 'open') return fail('This constellation is joined by invitation.');
         if (me) return fail('You are already in.');
         if (state.policy.sealed && Object.keys(state.members).length >= MAX_SEALED_MEMBERS) return fail('This private constellation already holds as many people as it may.');
+        // The host reads the joiner's own verified identity and refuses a join with no mail key published (a key change could never be made for them). Here that fact
+        // is GIVEN, as `ev.keyed`: only the caller that checked the statement knows it. Anything but true is taken as no key, so a caller that forgets it fails shut.
+        if (state.policy.sealed && ev.keyed !== true) return fail('To join a private constellation your identity must have a mail key published; the key is how the group key reaches you.');
         effect = function (s) { s.members[who] = { role: 'member', seq: seq }; if (s.policy.sealed) s.epochPending.push(who); };
       } else if (ev.type === 'member-remove') {
         if (!exactKeys(b, ['did']) || !kd.parseDid(b.did)) return fail('That does not say who to remove.');

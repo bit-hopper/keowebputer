@@ -379,6 +379,27 @@ const START = Date.now() - HOUR;                              // the host's cloc
     ok('a key change the reducer refused is not among the key changes, and has no reason', eq(r.epochs().map((e) => e.n), [1, 2]) && r.epoch(4) === null && r.reasonOf(4) === undefined && eq(r.reasons(), { 1: 'create', 2: 'add' }), r.epochs().map((e) => e.n));
   });
 
+  await section('joining a private open constellation needs a mail key in the verified log of the person who joins, as at the host', async () => {
+    const KEY = 'To join a private constellation your identity must have a mail key published; the key is how the group key reaches you.';
+    const h = newHost();
+    await take(h, O, 'genesis', { name: 'open-vault', host: HOST, policy: { join: 'open', sealed: true } });
+    await take(h, N, 'member-join', {});     // no mail key at all
+    await take(h, A, 'member-join', {});     // a key published by an event of the log
+    await take(h, C, 'member-join', {});     // a key in the inception
+    await take(h, M, 'member-join', {});     // no mail key at all
+    const { r, res } = await readAll(h);
+    const dis = r.info().disputed, m = r.info().members;
+    ok('(control) the log is read to the end', res.ok && r.seq === h.entries.length, res);
+    ok('somebody with no mail key who joins is refused in the words the host uses, twice, and is not in', dis.length === 2 && dis.every((d) => d.error === KEY) && !m[N.did] && !m[M.did], dis);
+    ok('a key published by an event, and a key in the inception, both let a join through, and both people are then owed the first key', !!m[A.did] && !!m[C.did] && eq((r.plan().sealedTo || []).slice().sort(), [A.did, C.did, O.did].sort()), r.plan());
+    // the same log read as a log of a constellation that is not private: no key is asked for
+    const p = newHost();
+    await take(p, O, 'genesis', { name: 'open-plain', host: HOST, policy: { join: 'open' } });
+    await take(p, N, 'member-join', {});
+    const q = await readAll(p);
+    ok('a constellation that is not private takes the same person', q.res.ok && !!q.r.info().members[N.did] && q.r.info().disputed.length === 0, q.r.info().disputed);
+  });
+
   await section('cost: an identity\'s log is checked once however many entries it signed', async () => {
     const h = await build(); let calls = 0; const orig = kd.verifyLog;
     kd.verifyLog = function () { calls++; return orig.apply(this, arguments); };

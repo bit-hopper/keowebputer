@@ -28,7 +28,8 @@ const newLog = () => ({ s: cx.emptyState(HOST), cx: null, n: 0 });
 async function push(L, type, who, body, o) {
   o = o || {};
   const id = o.id || evId(++L.n);
-  const ev = { id, type, cx: o.cx !== undefined ? o.cx : (type === 'genesis' ? null : L.cx), who, body };
+  // `keyed` is what the caller that checked the statement knows (the author's identity publishes a mail key); a join is judged on it, so a push says yes unless told otherwise
+  const ev = { id, type, cx: o.cx !== undefined ? o.cx : (type === 'genesis' ? null : L.cx), who, keyed: o.keyed !== undefined ? o.keyed : true, body };
   const r = await cx.apply(L.s, ev);
   if (r.ok) L.s = r.state;
   if (r.ok && r.applied && type === 'genesis') L.cx = id;
@@ -131,6 +132,20 @@ const genesis = (o) => ({ name: 'garden', host: HOST, policy: Object.assign({ jo
     await push(S, 'genesis', OWN, genesis({ join: 'open' }));
     await push(S, 'epoch', OWN, await rawEpoch(S, 'create', [OWN]));
     ok('in a private one a person who joins is pending, and the key then goes to them alone', (await push(S, 'member-join', E, {})).applied && eq(S.s.epochPending, [E]) && cx.plan(S.s).reason === 'add' && eq(cx.plan(S.s).sealedTo, [E]));
+    {
+      const KEY = 'To join a private constellation your identity must have a mail key published; the key is how the group key reaches you.';
+      const before = S.s.epochPending.slice();
+      const X = fakeDid(77), Y = fakeDid(78);
+      const r1 = await push(S, 'member-join', X, {}, { keyed: false }), r2 = await push(S, 'member-join', Y, {}, {});
+      // r2 above is keyed (the push default); the next two are the cases the rule is about: no word given at all, and a word that is not true
+      const nw = await cx.apply(S.s, { id: evId(90001), type: 'member-join', cx: S.cx, who: fakeDid(79), body: {} });
+      const odd = await cx.apply(S.s, { id: evId(90002), type: 'member-join', cx: S.cx, who: fakeDid(80), keyed: 'yes', body: {} });
+      ok('in a private one a join by somebody with no mail key is refused in the words the host uses and leaves nobody pending or in', r1.error === KEY && !S.s.members[X] && !before.includes(X) && !S.s.epochPending.includes(X) && r1.applied === false);
+      ok('a join with no word on the key, or a word that is not true, is refused too (fails shut), and a keyed one is taken', nw.error === KEY && odd.error === KEY && r2.applied === true && S.s.members[Y] && S.s.epochPending.includes(Y));
+      const Q = newLog();
+      await push(Q, 'genesis', OWN, genesis({ sealed: false, history: undefined, join: 'open' }));
+      ok('a constellation that is not private takes a join with no mail key', (await push(Q, 'member-join', E, {}, { keyed: false })).applied === true);
+    }
     ok('a member cannot make a key change', (await push(S, 'epoch', E, await rawEpoch(S, 'add', [E]))).error === 'Only an owner or an admin may change the key.');
   });
 
@@ -200,9 +215,11 @@ const genesis = (o) => ({ name: 'garden', host: HOST, policy: Object.assign({ jo
       await push(J, 'genesis', OWN, genesis({ join: 'open' }));
       let joined = 1, why = null;
       for (let i = 10; joined < cx.MAX_SEALED_MEMBERS + 1; i++) {
-        const x = await cx.apply(J.s, { id: evId(30000 + i), type: 'member-join', cx: J.cx, who: fakeDid(i), body: {} }, { inPlace: true });
+        const x = await cx.apply(J.s, { id: evId(30000 + i), type: 'member-join', cx: J.cx, who: fakeDid(i), keyed: true, body: {} }, { inPlace: true });
         if (x.applied) joined++; else { why = x.error; break; }
       }
+      const fullNoKey = await cx.apply(J.s, { id: evId(90003), type: 'member-join', cx: J.cx, who: fakeDid(5001), keyed: false, body: {} });
+      ok('the cap is checked before the key, as at the host: a full private constellation says it is full to somebody with no key', fullNoKey.error === 'This private constellation already holds as many people as it may.');
       ok('a join is refused at the cap in the same words, and the person is not left pending', joined === cx.MAX_SEALED_MEMBERS && why === 'This private constellation already holds as many people as it may.' && J.s.epochPending.length === cx.MAX_SEALED_MEMBERS - 1, joined + ' ' + why);
     }
     ok('plan names all of them for a first key, in ascending order', (() => { const p = cx.plan(r.s); return p.reason === 'create' && p.sealedTo.length === cx.MAX_SEALED_MEMBERS && eq(p.sealedTo, sorted(p.sealedTo)); })());
