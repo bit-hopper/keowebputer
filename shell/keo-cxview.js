@@ -60,7 +60,7 @@
     row.waiting = by.approve || 0;
     row.held = (by.held || 0) + (by.opened || 0) + (by.reached || 0);
     if (!eps.length) return set('nokeys', 'No key has been made for this constellation yet.');
-    if (row.waiting) return set('approve', row.waiting === 1 ? 'One key waits for your passkey. Opening it asks once.' : row.waiting + ' keys wait for your passkey. Opening them asks once.');
+    if (row.waiting) return set('approve', row.waiting === 1 ? '1 key made for you waits here. Approve opens it.' : row.waiting + ' keys made for you wait here. Approve opens them.');
     var bad = eps.filter(function (e) { return TROUBLE[e.state]; })[0];
     if (bad) return set('trouble', bad.text || 'A key of this constellation could not be opened.');
     var wait = eps.filter(function (e) { return e.state === 'wait' || e.state === 'blocked'; })[0];

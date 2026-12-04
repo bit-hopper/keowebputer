@@ -100,6 +100,13 @@ const readWin = (frame) => frame.evaluate((src) => {
 }, WIN);
 const menuItems = (frame) => frame.evaluate(() => { const e = $world.get('IdentityMenuBarEntry'); return e.morphMenuItems().map((i) => i[0]); });
 // the entries of the Identity submenu (the second element of the "Identity" item)
+// The line under the group title says what Approve will do. The number is worked out HERE from the rows that are drawn (the keys each waiting row says it holds), not read from the header.
+function headerCheck(w) {
+  const waitRows = w.rows.filter((r) => r.state === 'Waiting for your approval');
+  const keys = waitRows.reduce((s, r) => s + Number((/^(\d+) keys? made for you/.exec(r.sentence || '') || [0, 0])[1]), 0);
+  const want = 'Approve opens ' + keys + (keys === 1 ? ' key' : ' keys') + ' made for you, in ' + waitRows.length + (waitRows.length === 1 ? ' constellation' : ' constellations') + '. Your passkey is asked once.';
+  check('the line under "Needs your approval" says what Approve opens (' + keys + ' key' + (keys === 1 ? '' : 's') + ' in ' + waitRows.length + '): the keys the waiting rows hold, in how many constellations, for one passkey prompt', keys > 0 && w.texts.indexOf(want) >= 0, [want, w.texts.filter((t) => /^Approve opens/.test(t))]);
+}
 const identityItems = (frame) => frame.evaluate(() => { const e = $world.get('IdentityMenuBarEntry'); const id = e.morphMenuItems().find((i) => i[0] === 'Identity'); return id && Array.isArray(id[1]) ? id[1].map((i) => i[0]) : null; });
 const identityClick = (frame, label) => frame.evaluate((l) => { const e = $world.get('IdentityMenuBarEntry'); const id = e.morphMenuItems().find((i) => i[0] === 'Identity'); id[1].find((i) => i[0] === l || i[0].indexOf(l) === 0)[1](); }, label);
 // an entry of the TOP level of the menu (the Constellations entry lives there, not in the Identity submenu), by its label or the start of it
@@ -245,8 +252,9 @@ const typeInto = async (page, frame, text) => {
     q = await answer(true);
     w = await until(async () => { const r = await readWin(frame); return r && !r.busy && r.items && r.items.length === 1 && r.rows.length === 1 && r.rows[0].state ? r : null; }, 40000);
     check('answering Yes lists it, in the canonical form, and the field is clear for the next one', !!w && w.items[0] === A('vault') && w.address === '' && /is on your list/.test(w.note || ''), w);
-    check('its state was read from the host: "Waiting for your approval" with a sentence under it', !!w && w.rows[0].state === 'Waiting for your approval' && /passkey/.test(w.rows[0].sentence), w && w.rows);
+    check('its state was read from the host: "Waiting for your approval" with a sentence under it', !!w && w.rows[0].state === 'Waiting for your approval' && /^1 key made for you waits here\. Approve opens it\.$/.test(w.rows[0].sentence), w && w.rows);
     check('there is no strip in the window; the first group "Needs your approval" says one constellation and has the one green "Approve" on its header', !!w && !w.strip && w.sections.length === 1 && w.sections[0].title === 'Needs your approval' && /^· 1 constellation$/.test(w.sections[0].count) && w.openBtns.length === 1 && /47, ?158, ?91|#2f9e5b/i.test(w.openFill || ''), w && [w.sections, w.openBtns.length, w.openFill]);
+    headerCheck(w);
     check('keys wait and the window is open, so no toast is shown (the window says it)', (await readToast(frame)).toast === null);
     for (const n of ['shut', 'plain', 'nothere', 'stranger']) {
       await typeInto(page, frame, A(n));
@@ -266,6 +274,7 @@ const typeInto = async (page, frame, text) => {
     const pink = /rgb\(204, ?0, ?87\)/;
     check('a state is never in the accent pink, and the colours tell waiting, not private and not-for-you apart', w.rows.every((r) => r.color && !pink.test(r.color)) && new Set(w.rows.map((r) => r.color)).size >= 3, w.rows.map((r) => r.color));
     check('every row has a sentence in words under its state', w.rows.every((r) => r.sentence && r.sentence.length > 20), w.rows.map((r) => r.sentence));
+    headerCheck(w);
     check('the window itself counts two constellations waiting (the number the dot and the toast use)', w.waiting === 2, w.waiting);
     const bad = [];
     w.rows.forEach((r) => { if (r.sentenceBox && r.row && r.sentenceBox.b > r.row.b + 0.5) bad.push(['sentence below its row', r.address]); if (r.row && r.row.r > w.paneBox.r + 0.5) bad.push(['row wider than the pane', r.address]); });
