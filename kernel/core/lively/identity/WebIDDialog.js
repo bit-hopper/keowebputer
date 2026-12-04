@@ -2,12 +2,12 @@
  * lively.identity.WebIDDialog
  *
  * The "webIDs" window: the names a keo-server host keeps for this identity, written name@host. Opened from the "Manage" link
- * of the profile window (ProfileCard, local mode only). A webID is claimed here and given back here; nothing else on the
+ * of the profile window (ProfileCard, local mode only). A webID is claimed, left or moved to another host here; nothing else on the
  * device touches a host.
  *
  * What this window does NOT do: talk to a host, hold a key, or decide anything. It asks the shell (lively.identity.localIdentity
- * hostRecords / hostClaim / hostRelease over the bridge) and draws what the shell answers. The shell puts the person a question
- * of its own before any claim or give-back, drawn outside the world, and then asks for the passkey, so a click here is a request,
+ * hostRecords / hostClaim / hostRelease / hostMove over the bridge) and draws what the shell answers. The shell puts the person a question
+ * of its own before any claim, leave or move, drawn outside the world, and then asks for the passkey, so a click here is a request,
  * never the act. Every sentence the shell or a host sends back (a refusal, a name already taken) is shown as it comes.
  *
  * Look: the same frame as the profile window (pink fill showing as a margin around a white pane, a title bar of white text), the
@@ -61,7 +61,7 @@ module("lively.identity.WebIDDialog")
         this.targetMorph  = this.get("WebIDPane");
         this._isWebIDWindow = true;
         this._items       = null;      // what the shell holds: null until read, then a list
-        this._busy        = false;     // a claim or a give-back is waiting on the person
+        this._busy        = false;     // a claim or a leave is waiting on the person
         this._note        = null;      // { kind: 'error' | 'info' | 'ok' | 'busy', text }
         this._draft       = { name: "", host: "" };
         this._card        = null;
@@ -238,19 +238,28 @@ module("lively.identity.WebIDDialog")
             box.addMorph(row);
             var info = self._describe(rec);
             row.addMorph(self._ico("alternate_email", 12, 14, 18, 204, 0, 87));
-            row.addMorph(self._txt(rec.address, 42, 5, rowW - 170, 22, 12, 30, 30, 30, true));
+            row.addMorph(self._txt(rec.address, 42, 5, rowW - 230, 22, 12, 30, 30, 30, true));
             row.addMorph(self._ico(info.icon, 42, 28, 14, info.rgb[0], info.rgb[1], info.rgb[2]));
             var wordW = self._textW(info.word, 10, false) + 14;
             row.addMorph(self._txt(info.word, 58, 28, wordW, 18, 10, info.rgb[0], info.rgb[1], info.rgb[2], false));
             if (info.more) row.addMorph(self._txt("· " + info.more, 58 + wordW, 28, 160, 18, 10, 120, 120, 120, false));
-            var give = self._pill(row, "Give back", rowW - 104, 14, 92, "pink", "webidGive");
-            give._address = rec.address;
-            give.addScript(function doAction() {
+            var leave = self._pill(row, "Leave", rowW - 84, 14, 72, "pink", "webidLeave");
+            leave._address = rec.address;
+            leave.addScript(function doAction() {
               var win = lively.identity.WebIDDialog.windowOf(this);
-              if (win) win._doRelease(this._address);
+              if (win) win._doLeave(this._address);
             });
-            lively.bindings.connect(give, "fire", give, "doAction");
-            if (self._busy) give.setActive(false);
+            lively.bindings.connect(leave, "fire", leave, "doAction");
+            if (self._busy) leave.setActive(false);
+            // Move reads the Name and Host boxes below (the host is needed; an empty name keeps the name), so one pair of boxes serves both.
+            var mv = self._pill(row, "Move", rowW - 162, 14, 72, "pink", "webidMove");
+            mv._address = rec.address;
+            mv.addScript(function doAction() {
+              var win = lively.identity.WebIDDialog.windowOf(this);
+              if (win) win._doMove(this._address);
+            });
+            lively.bindings.connect(mv, "fire", mv, "doAction");
+            if (self._busy) mv.setActive(false);
           });
         }
 
@@ -283,17 +292,28 @@ module("lively.identity.WebIDDialog")
 
         pane.addMorph(self._txt("You are asked once more before anything is sent. Your passkey is asked once, to vouch for this device to the host.", 12, y0 + 78, pw - 24, 32, 10, 120, 120, 120, false));
 
-        // one line for what just happened
+        // how to move one: only worth saying when there is a webID to move
+        var moveHint = rows > 0;
+        if (moveHint) {
+          var mh = self._txt("To move a webID to another host, type that host above (and a new name if you want one) and press Move on its row. You are asked once, then your passkey up to twice.", 12, y0 + 114, pw - 24, 32, 10, 120, 120, 120, false);
+          mh.name = "webidMoveHint";
+          pane.addMorph(mh);
+        }
+
+        // one line for what just happened (a refusal after a move began can be long: it says the person now holds both names)
         var note = self._note;
+        // (a line holds about 72 characters of it; with the Move sentence in the window the Close button sits below the note, not over it)
+        var noteY = y0 + (moveHint ? 150 : 118);
+        var noteH = moveHint ? Math.max(34, Math.ceil(String((note && note.text) || "").length / 72) * 19 + 4) : 34;
         if (note && !(items === null && note.kind === "error")) {
           var rgb = note.kind === "error" ? [204, 0, 87] : note.kind === "ok" ? [46, 125, 50] : [90, 90, 98];
-          var nt = self._txt(note.text, 12, y0 + 118, pw - 24, 34, 11, rgb[0], rgb[1], rgb[2], note.kind === "error");
+          var nt = self._txt(note.text, 12, noteY, pw - 24, noteH, 11, rgb[0], rgb[1], rgb[2], note.kind === "error");
           nt.name = "webidNote";
           pane.addMorph(nt);
         }
 
         // size the window to what is in it, then the Close button on the pane's bottom edge
-        var paneH = Math.max(y0 + 168, 330);
+        var paneH = Math.max(moveHint ? noteY + noteH + 44 : y0 + 168, 330);
         var we = self.getExtent();
         self.setExtent(lively.pt(we.x, paneH + 25));
         var close = self._pill(pane, "Close", pw - 12 - 74, paneH - 38, 74, "pink", "webidClose");
@@ -350,7 +370,9 @@ module("lively.identity.WebIDDialog")
         });
       },
 
-      _doRelease: function _doRelease(address) {
+      // Leaving a name (the shell and the host still call it a release): the name is gone for good, nobody else is ever given it, and only this
+      // identity may claim it again, which is what the note says.
+      _doLeave: function _doLeave(address) {
         var self = this;
         if (self._busy || !address) return;
         self._busy = true;
@@ -363,7 +385,37 @@ module("lively.identity.WebIDDialog")
             self.load();
             return;
           }
-          self._after("You gave back " + address + ".");
+          self._after("You left " + address + ". Nobody else can ever have this name; only you can take it again.");
+        });
+      },
+
+      // Moving a webID to another host: the host to move to is the Host box (needed), the new name is the Name box (empty keeps the name). The shell
+      // asks one question that names both addresses, then the passkey up to twice. If the second host fails after the first agreed, the shell's
+      // sentence says the person now holds both names, and it is shown as it comes.
+      _doMove: function _doMove(address) {
+        var self = this, pane = this.targetMorph;
+        if (self._busy || !address) return;
+        var nm = pane.get("webidName"), ho = pane.get("webidHost");
+        self._draft = { name: nm ? nm.textString : "", host: ho ? ho.textString : "" };
+        var name = self._draft.name.trim().toLowerCase(), host = self._draft.host.trim().toLowerCase();
+        if (!host) {
+          self._note = { kind: "error", text: "Type the host to move " + address + " to, in the Host box." };
+          self._render();
+          return;
+        }
+        self._busy = true;
+        self._note = { kind: "busy", text: "Waiting for you: keo asks a question first, then your passkey." };
+        self._render();
+        lively.identity.localIdentity.hostMove(address, name, host, function (err, res) {
+          if (err) {
+            self._busy = false;
+            self._note = self._noteFor(err);
+            self.load();
+            return;
+          }
+          self._clearName = true;
+          var to = (res && res.to) || ((name || address.split("@")[0]) + "@" + host);
+          self._after(address + " moved to " + to + ". The old address now points there; nobody else can ever have it, and only you can take it again.");
         });
       },
     });

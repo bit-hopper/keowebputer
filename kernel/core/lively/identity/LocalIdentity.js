@@ -340,15 +340,21 @@ module("lively.identity.LocalIdentity")
       badgesGet: function badgesGet(thenDo) { this._run("badges.get", {}, 30000, thenDo); },
       badgesSet: function badgesSet(list, thenDo) { this._run("badges.set", { badges: list }, 30000, thenDo); },
       // ─── webIDs: names a keo-server host keeps for this identity, written name@host (shell/keo-hostclient.js) ───────
-      // The shell talks to the host and keeps the host's signed record sealed on this device. The world can only ASK: claiming and giving back
+      // The shell talks to the host and keeps the host's signed record sealed on this device. The world can only ASK: claiming and leaving
       // each put a question to the person (drawn by the shell, not by this window) and then ask for their passkey, so the timeout is the
       // ceremony's, not a quick call's. No key or certificate ever comes back, only the public summary of a record.
-      //   hostRecords()            -> [{ address, host, name, did, status, seq, time, exp, keptAt }]  what this device holds, sorted by address; no network
+      //   hostRecords()            -> [{ address, host, name, did, status, seq, time, keptAt }]  what this device holds, sorted by address; no network
       //   hostClaim(name, host)    -> the same summary for the new webID, once the host has agreed
-      //   hostRelease(address)     -> { address, status: "released", seq }
+      //   hostRelease(address)     -> { address, status: "released", seq }   LEAVES the name (the older word "release" stays in the op and the status
+      //                              until the `moved` ending is built): the name is dead for good and only this identity may claim it again
+      //   hostMove(address, name, host) -> { address, to, status: "moved", seq, moved }   MOVES a webID to another host: claims `name` (empty = the
+      //                              same name) on `host`, then the old host marks the old name moved, pointing at the new address; `moved` is the
+      //                              summary of the new webID. One question for both hosts and up to two passkey prompts; if the second host fails
+      //                              after the first agreed, the error says the person now holds both
       hostRecords: function hostRecords(thenDo) { this._run("host.records", {}, 30000, thenDo); },
       hostClaim: function hostClaim(name, host, thenDo) { this._run("host.claim", { name: name, host: host }, CEREMONY_TIMEOUT_MS, thenDo); },
       hostRelease: function hostRelease(address, thenDo) { this._run("host.release", { address: address }, CEREMONY_TIMEOUT_MS, thenDo); },
+      hostMove: function hostMove(address, name, host, thenDo) { this._run("host.move", { address: address, name: name, host: host }, CEREMONY_TIMEOUT_MS, thenDo); },
       profileEnvelope: function profileEnvelope(thenDo) {
         var user = lively.identity.did.currentUser();
         this.profileGet(function (err, r) {
