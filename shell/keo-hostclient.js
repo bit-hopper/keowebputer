@@ -24,9 +24,10 @@
 // a design for many hosts. A record has NO expiry (version 1 had one and stopped verifying a week after the claim; version 2, 2026-12-03, has
 // none): what the host says NOW is asked of the host, live, and a kept record is only what the host said at its `time`.
 //
-// RELEASING a name is the same statement with another purpose (keo-host-release), sent to /handles/release; the host's answer must say
-// `released` and be newer than the kept record, and then the kept record is removed. There is nothing to refresh: a claim of a name this identity
-// already holds only raises the sequence number.
+// LEAVING a name is the same statement with another purpose (keo-host-release), sent to /handles/release; the host's answer must say
+// `released` and be newer than the kept record, and then the kept record is removed. A name that was left is dead for good (nobody else is
+// ever given it); this identity may claim it again. There is nothing to refresh: a claim of a name this identity already holds only raises
+// the sequence number.
 //
 // NOT HERE: a screen, one prompt for a list of hosts (a certificate here names one host), the mailbox.
 (function (root) {
@@ -211,14 +212,14 @@
     });
   }
 
-  // Is what the host answered a good record of THIS statement (a claim, or a release when o.status is 'released'), signed by the key that is
+  // Is what the host answered a good record of THIS statement (a claim, or a leave when o.status is 'released'), signed by the key that is
   // pinned? Throws a sentence when not.
   async function judge(rec, o) {
     var a = rec && rec.attestation, want = o.status || 'active';
     if (!a || typeof a !== 'object' || a.v !== ATT_VERSION || a.type !== 'handle' || typeof rec.sig !== 'string') throw fail('The host\'s answer is not a handle record.');
     if (a.host !== o.host || a.name !== o.name) throw fail('The host\'s record is for another address.');
     if (a.did !== o.did) throw fail('The host\'s record is for another identity.');
-    if (a.status !== want) throw fail(want === 'active' ? 'The host\'s record is not an active one.' : 'The host\'s record does not say the name was given back.');
+    if (a.status !== want) throw fail(want === 'active' ? 'The host\'s record is not an active one.' : 'The host\'s record does not say the name was left.');
     if (!Number.isInteger(a.seq) || a.seq < 1) throw fail('The host\'s record has a bad sequence number.');
     if (o.minSeq !== undefined && !(a.seq > o.minSeq)) throw fail('The host\'s record is not newer than the one kept.');
     if (!(await verifyHost(o.hostKey, ATT_PURPOSE, a, rec.sig))) throw fail('The host\'s record is not signed by the key pinned for that host.');
@@ -290,11 +291,14 @@
     });
   }
 
-  // Giving a name back: args { address } (name@host as `records` lists it, a name this device holds a record of). The host marks the name
-  // released (it can then be taken by anyone, this identity included), and what this device kept for it is removed once the host's answer
-  // has checked out. Costs what a claim costs (one passkey prompt for a certificate for that host, none when this session already holds one).
-  // Resolves { address, status: 'released', seq }. A host that answered with something that does not check out has still released the name
-  // on its side: the sentence says so and the kept record stays (it ends by itself within a week).
+  // LEAVING a name (the person's word for it; the function, the wire purpose and the status keep the older word "release"/"released", to be
+  // renamed together with the `moved` ending): args { address } (name@host as `records` lists it, a name this device holds a record of). The
+  // host marks the name released, which is a tombstone: the name is dead for good, the host never grants it to a different identity, and
+  // this identity may claim it again (a claim after a leave raises the sequence number and makes it active). What this device kept for it
+  // is removed once the host's answer has checked out. Costs what a claim costs (one passkey prompt for a certificate for that host, none
+  // when this session already holds one).
+  // Resolves { address, status: 'released', seq }. A host that answered with something that does not check out has still marked the name
+  // on its side: the sentence says so and the kept record stays on this device.
   async function release(args) {
     var s = await signedIn();
     var address = typeof (args && args.address) === 'string' ? args.address.trim().toLowerCase() : '';
@@ -308,7 +312,7 @@
     var r = await post(origin + '/handles/release', st);
     var att;
     try { att = await judge(r.body.record, { host: host, name: name, did: s.did, hello: st.hello, hostKey: hostKey, status: 'released', minSeq: held.attestation.seq }); }
-    catch (e) { throw fail(e.message + ' The host may have given the name back all the same; what this device kept for it is left as it was.'); }
+    catch (e) { throw fail(e.message + ' The host may have marked the name as left all the same; what this device kept for it is left as it was.'); }
     return serial(async function () {
       var cur = await signedIn();
       if (cur.did !== s.did) throw fail('The session changed.');
@@ -373,7 +377,7 @@
   root.keoHostClient = {
     claim: claim, release: release, records: records, readConstellation: readConstellation,
     nameError: nameError, canonicalName: canonicalName, hostError: hostError, originOf: originOf,
-    // Removes what this device kept for an identity (it needs no key). Not a way to give the name back: the host still has it.
+    // Removes what this device kept for an identity (it needs no key). Not a way to leave a name: the host still holds it for them.
     purge: function (did) {
       if (typeof did !== 'string' || !did) return Promise.reject(new Error('The host client needs an identity.'));
       return chain.catch(function () {}).then(function () { return run('readwrite', function (st) { st['delete'](did); }); });

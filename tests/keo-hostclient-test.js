@@ -395,18 +395,18 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     check('nobody listening: a sentence that says so, flagged as a network failure', !r.ok && r.network === true && /Could not reach/.test(r.e), r);
     check('(the pin of the fake host is the key it published, and listed under the one host only)', (await inPage(page, () => window.keoHostClient.records())).r.filter((x) => x.host === F.host).length === 1);
 
-    // a host that answers a RELEASE wrongly: the kept record is left alone and the sentence says the host may have released the name all the same
+    // a host that answers a LEAVE (the wire word is still release) wrongly: the kept record is left alone and the sentence says the host may have marked the name as left all the same
     const fakeAddr = 'fake0name@' + F.host, releaseIn = (a) => inPage(page, (x) => window.keoHostClient.release(x), { address: a });
     const keptFake = async () => (await inPage(page, () => window.keoHostClient.records())).r.filter((x) => x.address === fakeAddr).length;
     check('(setup) the fake host\'s well-behaved record of fake0name is kept', await keptFake() === 1);
-    for (const [mode, re] of [['notReleased', /does not say the name was given back/], ['old', /not newer than the one kept/], ['wrongKey', /not signed by the key pinned/]]) {
+    for (const [mode, re] of [['notReleased', /does not say the name was left/], ['old', /not newer than the one kept/], ['wrongKey', /not signed by the key pinned/]]) {
       F.relMode = mode;
       r = await releaseIn(fakeAddr);
-      check('a host answering a release with "' + mode + '" is refused in words, says it may have released the name, and the kept record stays', !r.ok && re.test(r.e) && /may have given the name back/.test(r.e) && await keptFake() === 1, r);
+      check('a host answering a release with "' + mode + '" is refused in words, says it may have marked the name as left, and the kept record stays', !r.ok && re.test(r.e) && /may have marked the name as left/.test(r.e) && await keptFake() === 1, r);
     }
     F.relMode = 'good';
     r = await releaseIn('fake0name@' + F.host.toUpperCase());
-    check('CONTROL: a well-behaved answer is believed: the name is given back (an address typed in capitals is read as the host will read it) and the kept record is removed', r.ok && r.r.address === fakeAddr && r.r.status === 'released' && r.r.seq === 2 && await keptFake() === 0, r);
+    check('CONTROL: a well-behaved answer is believed: the name is left (an address typed in capitals is read as the host will read it) and the kept record is removed', r.ok && r.r.address === fakeAddr && r.r.status === 'released' && r.r.seq === 2 && await keptFake() === 0, r);
     r = await releaseIn(fakeAddr);
     const relBefore = F.releases;
     check('a name no record is kept of is refused in words before anything is sent', !r.ok && /holds no record/.test(r.e) && F.releases === relBefore, r);
@@ -456,9 +456,9 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     const dlgR = await page.evaluate(() => ({ title: document.querySelector('#keo-confirm .title').textContent, text: document.querySelector('#keo-confirm .text').textContent, who: document.querySelector('#keo-confirm .who-name').textContent,
       yes: document.querySelector('#keo-confirm button[data-ans=yes]').textContent, no: document.querySelector('#keo-confirm button[data-ans=no]').textContent,
       yesBg: getComputedStyle(document.querySelector('#keo-confirm button[data-ans=yes]')).backgroundColor }));
-    check('the question names the address as the host will read it, the identity, and what giving a name back means', dlgR.title === 'Give back the webID carl@' + H3.host + '?' && dlgR.who === 'Hostb' && dlgR.yes === 'Give back' && dlgR.no === 'Cancel'
-      && /asked for this/.test(dlgR.text) && /the host never gives it to anyone else/.test(dlgR.text), dlgR);
-    check('...it says what to do when the person did not ask, and Give back stays red (the name is not given to anyone else)', /If you did not just press Give back, press Cancel/.test(dlgR.text) && dlgR.yesBg === 'rgb(192, 57, 43)', dlgR);
+    check('the question names the address as the host will read it, the identity, and what leaving a name means (gone for good, nobody else is ever given it, only the same identity may take it again)', dlgR.title === 'Leave the webID carl@' + H3.host + '?' && dlgR.who === 'Hostb' && dlgR.yes === 'Leave' && dlgR.no === 'Cancel'
+      && /asked for this/.test(dlgR.text) && /gone for good/.test(dlgR.text) && /nobody else is ever given it/.test(dlgR.text) && /only you may take it again/.test(dlgR.text) && !/give.{0,6}back/i.test(dlgR.title + dlgR.text), dlgR);
+    check('...it says what to do when the person did not ask, and Leave stays red (the name is not given to anyone else)', /If you did not just press Leave, press Cancel/.test(dlgR.text) && dlgR.yesBg === 'rgb(192, 57, 43)', dlgR);
     await click(false);
     r = await pendingRel;
     check('Cancel: the op fails in words, nothing was sent, and the name is still held by the host and kept here', !r.ok && /not confirmed/.test(r.e) && relPosts.length === 0 && H3.store.handle('carl').status === 'active' && (await signCount()) === s0
@@ -468,7 +468,7 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     const pendingRel2 = keoCall(frame, 'host.release', { address: 'carl@' + H3.host });
     await click(true);
     r = await pendingRel2;
-    check('Give back: the host marks the name released with the next sequence number', r.ok && r.r.status === 'released' && r.r.address === 'carl@' + H3.host && r.r.seq === seqHeld + 1 && H3.store.handle('carl').status === 'released' && relPosts.length === 1, [r, seqHeld]);
+    check('Leave: the host marks the name released with the next sequence number', r.ok && r.r.status === 'released' && r.r.address === 'carl@' + H3.host && r.r.seq === seqHeld + 1 && H3.store.handle('carl').status === 'released' && relPosts.length === 1, [r, seqHeld]);
     check('...the certificate kept for the session was reused: no new passkey prompt', (await signCount()) === s0);
     const pubR = await (await fetch(H3.url + '/.well-known/keo/id/carl')).json();
     const hvR = await handles.verifyRecord(pubR.record, { host: H3.host, name: 'carl', hostKeyZ32: H3.hostKey.publicZ32, now: Date.now() });
@@ -476,7 +476,7 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     r = await keoCall(frame, 'host.records', {});
     check('what this device kept for carl is gone from the list', r.ok && !r.r.some((x) => x.address === 'carl@' + H3.host), r);
     r = await claimIn(page, { name: 'carl', host: H3.host });
-    check('the name can be taken again, by the identity that gave it back (the host\'s sequence number goes on)', r.ok && r.r.seq === seqHeld + 2 && H3.store.handle('carl').status === 'active', r);
+    check('the name can be taken again, by the identity that left it (the host\'s sequence number goes on)', r.ok && r.r.seq === seqHeld + 2 && H3.store.handle('carl').status === 'active', r);
     for (const op of ['host.certificate', 'host.sign', 'host.post']) {
       const u = await keoCall(frame, op, {});
       check('there is no bridge op "' + op + '"', !u.ok && /unknown op/.test(u.e), u);

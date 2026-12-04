@@ -224,8 +224,9 @@
         return hc.claim({ name: name, host: host });
       });
     },
-    // Giving a name back (keo-hostclient.js release): the same rule as a claim, the person is asked first and the world cannot do it alone. The
-    // question names the address as this page parsed it, so a world cannot word it to mean something else. Signed in only.
+    // LEAVING a name (keo-hostclient.js release; the op and the function keep their older name, "release", until the `moved` ending is built and they
+    // are renamed together): the same rule as a claim, the person is asked first and the world cannot do it alone. The question names the address
+    // as this page parsed it, so a world cannot word it to mean something else. Signed in only.
     'host.release': function (a) {
       var hc = window.keoHostClient, address = typeof a.address === 'string' ? a.address.trim().toLowerCase() : '';
       var at = address.indexOf('@'), bad = at < 1 || hc.nameError(address.slice(0, at)) || hc.hostError(address.slice(at + 1));
@@ -236,11 +237,11 @@
         // no question about a name this device holds no record of (release says the same in words)
         if (both[1] && !both[1].some(function (x) { return x.address === address; })) throw new Error('This device holds no record of ' + address + '.');
         return window.keoConfirm.ask({
-          title: 'Give back the webID ' + address + '?', did: s.did, label: s.label, yes: 'Give back', no: 'Cancel',
-          text: 'The world you are in asked for this. If you did not just press Give back, press Cancel. The host ' + address.slice(at + 1) + ' is told, with a signed request, that you give the webID ' + address + ' back, and your passkey is asked once to vouch for this device to that host. The name stops working for good and the host never gives it to anyone else; only you may take it again.'
+          title: 'Leave the webID ' + address + '?', did: s.did, label: s.label, yes: 'Leave', no: 'Cancel',
+          text: 'The world you are in asked for this. If you did not just press Leave, press Cancel. The host ' + address.slice(at + 1) + ' is told, with a signed request, that you leave the webID ' + address + ', and your passkey is asked once to vouch for this device to that host. The name is then gone for good: it stops working, nobody else is ever given it, and only you may take it again.'
         });
       }).then(function (yes) {
-        if (!yes) throw new Error('Not given back: it was not confirmed.');
+        if (!yes) throw new Error('Not left: it was not confirmed.');
         return hc.release({ address: address });
       });
     },

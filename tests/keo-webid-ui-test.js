@@ -9,7 +9,8 @@
 //     sends nothing and says so in plain words, not as an error; a claim answered Yes lists the webID, and the profile window behind lists it too;
 //   - the shell's question names the address and the host; the host's own record is what the list shows (held, since a date);
 //   - a second webID on the same host is refused by the host and the refusal is shown as the host said it, in the error colour, the list unchanged;
-//   - Give back: No keeps it, Yes removes it from the list and from the profile window behind; the shell holds nothing for it any more;
+//   - Leave: No keeps it, Yes removes it from the list and from the profile window behind; the shell holds nothing for it any more; the host says
+//     the name is gone (a signed record that reads "released"), and the same identity takes it again by real clicks;
 //   - a record has no expiry: one made a year old by the test (in the window's own copy; the shell's record is not touched) is still "Held",
 //     says since when, and nothing in the window speaks of ending, running out or renewing;
 //   - nothing in the window asked the network for anything outside the package or the hosts this test started.
@@ -68,7 +69,7 @@ const readWin = (frame, win) => frame.evaluate((src) => {
   const fillOf = (m) => { if (!m) return null; const c = m.getFill && m.getFill(); return c && c.toString ? c.toString() : null; };
   const gb = w.targetMorph && w.targetMorph.get('webidClaim');
   return { title: w.getTitle ? w.getTitle() : null, texts, fields: { name: f('webidName'), host: f('webidHost') }, items: (w._items || null) && w._items.map((r) => r.address), busy: !!w._busy, winFill: fillOf(w), claimFill: fillOf(gb),
-    note: (w.targetMorph.get('webidNote') || {}).textString || null, giveButtons: (function () { let n = 0; (function walk(m) { if (m.name === 'webidGive') n++; (m.submorphs || []).forEach(walk); })(w.targetMorph); return n; })() };
+    note: (w.targetMorph.get('webidNote') || {}).textString || null, leaveButtons: (function () { let n = 0; (function walk(m) { if (m.name === 'webidLeave') n++; (m.submorphs || []).forEach(walk); })(w.targetMorph); return n; })() };
 }, win);
 const menuClick = (frame, label) => frame.evaluate((l) => { const e = $world.get('IdentityMenuBarEntry'); e.morphMenuItems().find((i) => i[0] === 'Identity')[1].find((i) => i[0] === l)[1](); }, label);
 const typeInto = async (page, frame, name, text) => { await click(page, await partRect(frame, WEBID, name), 'field ' + name); await page.keyboard.press('Control+A'); await page.keyboard.press('Delete'); if (text) await page.keyboard.type(text, { delay: 10 }); };
@@ -186,23 +187,38 @@ const typeInto = async (page, frame, name, text) => { await click(page, await pa
     w = await until(async () => { const r = await readWin(frame, WEBID); return r && r.texts.indexOf('Held') >= 0 ? r : null; }, 8000);
     check('read again from the shell, it is held as before', !!w, w && w.texts);
 
-    phase = '6 give back';
-    const beforeGive = posts;
-    await click(page, await partRect(frame, WEBID, 'webidGive'), 'Give back');
+    phase = '6 leave';
+    const beforeLeave = posts;
+    await click(page, await partRect(frame, WEBID, 'webidLeave'), 'Leave');
     q = await answer(false);
-    check('the shell asks before giving back, naming the address', q.title === 'Give back the webID maya@' + H.host + '?', q);
+    check('the shell asks before leaving, naming the address, and says the name is gone for good, that nobody else is ever given it and that only the person may take it again', q.title === 'Leave the webID maya@' + H.host + '?' && /gone for good/.test(q.text) && /nobody else is ever given it/.test(q.text) && /only you may take it again/.test(q.text) && !/give.{0,6}back/i.test(q.title + q.text), q);
     w = await until(async () => { const r = await readWin(frame, WEBID); return r && !r.busy && r.note && /not confirmed/.test(r.note) ? r : null; }, 10000);
-    check('No keeps it: nothing sent, the list as it was', !!w && posts === beforeGive && w.items.length === 1, w);
+    check('No keeps it: nothing sent, the list as it was', !!w && posts === beforeLeave && w.items.length === 1, w);
     await sleep(10500);
-    await click(page, await partRect(frame, WEBID, 'webidGive'), 'Give back');
+    await click(page, await partRect(frame, WEBID, 'webidLeave'), 'Leave');
     await answer(true);
     w = await until(async () => { const r = await readWin(frame, WEBID); return r && !r.busy && r.items && r.items.length === 0 ? r : null; }, 40000);
-    check('Yes gives it back: the list is empty again and the host was told once', !!w && posts === beforeGive + 1 && w.texts.indexOf('You hold no webID yet') >= 0 && /gave back maya@/.test(w.note || ''), w);
+    check('Yes leaves it: the list is empty again and the host was told once, and the note says it is gone for everyone else and may be taken again by the person', !!w && posts === beforeLeave + 1 && w.texts.indexOf('You hold no webID yet') >= 0 && /You left maya@/.test(w.note || '') && /Nobody else can ever have this name; only you can take it again/.test(w.note || ''), w);
     const recs3 = await keoCall(frame, 'host.records', {});
     check('the shell holds nothing for it any more', recs3.ok && recs3.r.length === 0, recs3);
     pr = await until(async () => { const r = await readWin(frame, PROF); return r && r.texts.indexOf('maya@' + H.host) < 0 && r.texts.indexOf('None yet') >= 0 ? r : null; }, 20000);
     check('the profile window behind says "None yet" again', !!pr, pr && pr.texts);
-    await page.screenshot({ path: path.join(WORK, 'webid-4-given-back.png') });
+    await page.screenshot({ path: path.join(WORK, 'webid-4-left.png') });
+
+    phase = '6b gone at the host, and the same identity comes back';
+    const hostRow = H.store.handle('maya');
+    const goneRes = await fetch(H.url + '/.well-known/keo/id/maya');
+    const goneRec = (await goneRes.json()).record;
+    check('the host holds the name as released, for this identity, not as free', !!hostRow && hostRow.status === 'released' && !!goneRec && goneRec.attestation.status === 'released' && goneRec.attestation.did === hostRow.did, hostRow && [hostRow.status, hostRow.seq]);
+    const seqLeft = hostRow && hostRow.seq;
+    await typeInto(page, frame, 'webidName', 'maya');
+    await typeInto(page, frame, 'webidHost', H.host);
+    const beforeBack = posts;
+    await click(page, await partRect(frame, WEBID, 'webidClaim'), 'Claim');
+    await answer(true);
+    w = await until(async () => { const r = await readWin(frame, WEBID); return r && !r.busy && r.items && r.items.length === 1 ? r : null; }, 40000);
+    const hostRow2 = H.store.handle('maya');
+    check('the same identity takes its own left name again by real clicks: listed as held, the host active again with a higher sequence number', !!w && w.items[0] === 'maya@' + H.host && posts === beforeBack + 1 && /maya@.* is yours/.test(w.note || '') && !!hostRow2 && hostRow2.status === 'active' && hostRow2.seq > seqLeft, [w && w.note, hostRow2 && [hostRow2.status, hostRow2.seq], seqLeft]);
 
     phase = '7 closing, and the network';
     await click(page, await partRect(frame, WEBID, 'webidClose'), 'Close');

@@ -9,7 +9,7 @@
 //   1 + 2  create the identity (make the passkey, then sign the inception with it)
 //   3      Claim in the window: after the shell's question is answered Yes, the passkey vouches for this device to THAT host
 //   4      sign in again after a reload; the window behind then lists the kept webID, which needs the same world key the first sign-in made
-//   5      Give back: after the question is answered Yes the passkey vouches again (a certificate lasts only for a session, and the reload ended
+//   5      Leave: after the question is answered Yes the passkey vouches again (a certificate lasts only for a session, and the reload ended
 //          it). If NO prompt appears for this one, that is a result worth knowing: say so.
 // The number of prompts is NOT counted by the script: the person's own account of what appeared is the evidence for that.
 // While a prompt is pending the script prints the page's focus and visibility whenever they change, and gives up after 150 s, closing its window.
@@ -169,20 +169,20 @@ const settled = (frame, ok) => (async () => { for (;;) { const r = await readWin
     pr = await until(async () => { const r = await readWin(frame, PROF); return r && r.texts.indexOf('Edit') >= 0 && r.texts.indexOf('Manage') >= 0 ? r : null; }, 30000);
     check('the profile window lists the kept webID after the sign in (the world key a real PRF output makes opens the sealed record)', !!pr && pr.texts.indexOf('realwebid@' + host.host) >= 0 && pr.texts.indexOf('Held') >= 0, pr && pr.texts);
 
-    // ---- prompt 5: give back
+    // ---- prompt 5: leave
     await click(page, await textRect(frame, PROF, 'Manage'), 'Manage');
     w = await until(async () => { const r = await readWin(frame, WEBID); return r && r.items && r.items.length === 1 ? r : null; }, 20000);
     check('the webIDs window lists it', !!w, w);
-    await click(page, await partRect(frame, WEBID, 'webidGive'), 'Give back');
+    await click(page, await partRect(frame, WEBID, 'webidLeave'), 'Leave');
     const q2 = await answer(true);
-    check('the shell asked its own question for the give-back, naming the address', q2 === 'Give back the webID realwebid@' + host.host + '?', q2);
+    check('the shell asked its own question for the leave, naming the address', q2 === 'Leave the webID realwebid@' + host.host + '?', q2);
     await page.bringToFront();
-    say('>>> PROMPT 5 of 5 (expected, because the reload ended the session\'s certificate): giving the name back. Approve it. If NO prompt appears, say so.');
+    say('>>> PROMPT 5 of 5 (expected, because the reload ended the session\'s certificate): leaving the name. Approve it. If NO prompt appears, say so.');
     t0 = Date.now();
-    w = await watch(page, 'give-back', settled(frame, (r) => r.note !== null && r.items && r.items.length === 0), LIMIT_MS);
-    if (w.timedOut) throw new Error('the give-back did not finish in ' + LIMIT_MS / 1000 + ' s: the prompt was not answered or never appeared');
-    say('the give-back finished after ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s, which includes the person approving the prompt (if there was one)');
-    check('the window says it was given back and the list is empty', /gave back realwebid@/.test(w.note) && w.texts.indexOf('You hold no webID yet') >= 0, w);
+    w = await watch(page, 'leave', settled(frame, (r) => r.note !== null && r.items && r.items.length === 0), LIMIT_MS);
+    if (w.timedOut) throw new Error('the leave did not finish in ' + LIMIT_MS / 1000 + ' s: the prompt was not answered or never appeared');
+    say('the leave finished after ' + ((Date.now() - t0) / 1000).toFixed(1) + ' s, which includes the person approving the prompt (if there was one)');
+    check('the window says the name was left and the list is empty', /You left realwebid@/.test(w.note) && w.texts.indexOf('You hold no webID yet') >= 0, w);
     const after = host.store.handle('realwebid');
     check('the host no longer holds the name for this DID (released or removed)', !after || after.status === 'released', after);
     pr = await until(async () => { const r = await readWin(frame, PROF); return r && r.texts.indexOf('realwebid@' + host.host) < 0 && r.texts.indexOf('None yet') >= 0 ? r : null; }, 20000);

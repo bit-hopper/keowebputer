@@ -1,4 +1,4 @@
-// Claiming and giving back a webID on a keo-server host that is reached over HTTPS under a made-up domain name, in real (not --dev) mode.
+// Claiming and leaving a webID on a keo-server host that is reached over HTTPS under a made-up domain name, in real (not --dev) mode.
 // Usage: [KEO_HEADLESS=1] [KEO_REAL=1] node tests/keo-hostclient-https-test.js <repo root> <package folder> <work dir> <keo-server folder>
 // WHAT THIS IS: a real keo-server started WITHOUT --dev under the name keo-test.example (so its rate limits, its address guard and its rule that
 // a claim must name an https origin are on), behind a small TLS proxy this script runs on 127.0.0.1:443 (the host speaks plain http and expects
@@ -15,7 +15,7 @@
 //   D  the CONTROL: a second browser that does not trust the test's key. The same claim fails at the connection, in words, and the host never
 //      sees a request. (Without this part a pass could mean the proxy was not in the way at all.)
 // KEO_REAL=1: a REAL authenticator instead of a virtual one (headed; a person approves the OS prompts, announced before they start: up to 4:
-// create = 2, the claim = 1, the give-back = 1 or none if the session's certificate is reused). Without it a virtual authenticator answers.
+// create = 2, the claim = 1, the leave = 1 or none if the session's certificate is reused). Without it a virtual authenticator answers.
 // Port 443 on 127.0.0.1 must be free; if it is not, the script says so and stops.
 const fs = require('fs');
 const path = require('path');
@@ -134,10 +134,10 @@ function proxyTo(port, tls, log) {
     const cert = pub.ok && pub.record.claim.bundle.cert;
     check('the certificate the host received names the https origin of the host, and not the extension\'s own origin', !!cert && cert.aud === 'https://' + NAME, cert && cert.aud);
 
-    phase = 'C give back over https';
-    if (real) say('>>> The give-back may or may not spend a prompt (the session\'s certificate may be reused). Approve one if it appears.');
+    phase = 'C leave over https';
+    if (real) say('>>> The leave may or may not spend a prompt (the session\'s certificate may be reused). Approve one if it appears.');
     out.length = 0;
-    const g = await limited(inPage(page, (a) => window.keoHostClient.release(a), { address: 'httpsname@' + NAME }), 150000, 'the give-back');
+    const g = await limited(inPage(page, (a) => window.keoHostClient.release(a), { address: 'httpsname@' + NAME }), 150000, 'the leave');
     check('giving the name back over https succeeds', g.ok && g.r.status === 'released', g);
     check('...over https only, and the host no longer holds it for this DID', out.length > 0 && out.every((x) => new RegExp('^(GET|POST|OPTIONS) https://' + NAME.replace(/\./g, '\\.') + '/').test(x)) && (!H.store.handle('httpsname') || H.store.handle('httpsname').status === 'released'), { out, stored: H.store.handle('httpsname') });
     await ctx.close().catch(() => {});
