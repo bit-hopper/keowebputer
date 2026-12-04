@@ -1,9 +1,9 @@
-// The Constellations window (kernel lively.identity.LocalConstellations, opened from "Constellations ..." in the Identity submenu) as a person uses it: real mouse
+// The Constellations window (kernel lively.identity.LocalConstellations, opened from the menu bar's own "Constellations ..." entry) as a person uses it: real mouse
 // clicks and real keys, against a REAL keo-server host started on a loopback port by this test (the host's own code, from the sibling repository) and a virtual
 // authenticator. The private constellations are made in Node by other people from real identity logs and put on the host over HTTP, with the page's identity
 // in some of them (the wire test, keo-cxview-wire-test.js, covers the bridge ops one by one; this one is about what a person sees and does).
 // What is looked at:
-//   - the entry "Constellations ..." is INSIDE the Identity submenu, after "My profile ...", and not in the top level; the window opens from it; its frame
+//   - the entry "Constellations ..." is in the TOP level of the menu, right after "Friends ...", and not in the Identity submenu; the window opens from it; its frame
 //     (the profile's pink, title "Constellations"), an empty list that says so, one address field, a green Add button, the sentence that adding does not
 //     make anyone a member;
 //   - Add with nothing typed says so and asks nothing; a webID typed where an address belongs is refused in words, with no question;
@@ -16,11 +16,11 @@
 //   - the row's state and its Remove button sit on the address line, the sentence under it;
 //   - "Approve": its question says what happens; No opens nothing and asks the authenticator for nothing; Yes asks it once, opens exactly the keys made
 //     for the person, says how many, says in words what did not open, and the group goes;
-//   - the TOAST ("Keys are waiting for you in ...", a box above the presence panel with a green "Approve"): not shown while the window is open; shown by
+//   - the TOAST ("2 constellation keys need your approval", a box above the presence panel with a green "Approve"): not shown while the window is open; shown by
 //     itself when keys wait and the window is closed (after a reload); showing it asks nothing; a click on its Approve opens the window and the shell's
 //     question, and only an answer of Yes asks the authenticator; not shown again after the window is closed while the same keys wait;
 //   - Remove asks nothing, takes one off the list and says the keys already held stay; closing and opening again reads the same list from the shell;
-//   - the dot on the identity entry in the menu bar follows the number of constellations that wait, and the Identity submenu's entry says "(n waiting)" (needs the
+//   - the dot on the identity entry in the menu bar follows the number of constellations that wait, and the menu entry says "(n waiting)" (needs the
 //     MenuBarEntry change in the package's boot bundle: when it is not there those checks are reported as NOT RUN, not as passed);
 //   - nothing in the window asked the network for anything outside the package and the host this test started, and the host was sent no POST.
 // NOT covered: a real authenticator (a virtual one shows no prompt timing), a host on a real network or over TLS, the desktop app, a headed run, a
@@ -102,6 +102,8 @@ const menuItems = (frame) => frame.evaluate(() => { const e = $world.get('Identi
 // the entries of the Identity submenu (the second element of the "Identity" item)
 const identityItems = (frame) => frame.evaluate(() => { const e = $world.get('IdentityMenuBarEntry'); const id = e.morphMenuItems().find((i) => i[0] === 'Identity'); return id && Array.isArray(id[1]) ? id[1].map((i) => i[0]) : null; });
 const identityClick = (frame, label) => frame.evaluate((l) => { const e = $world.get('IdentityMenuBarEntry'); const id = e.morphMenuItems().find((i) => i[0] === 'Identity'); id[1].find((i) => i[0] === l || i[0].indexOf(l) === 0)[1](); }, label);
+// an entry of the TOP level of the menu (the Constellations entry lives there, not in the Identity submenu), by its label or the start of it
+const menuClick = (frame, label) => frame.evaluate((l) => { const e = $world.get('IdentityMenuBarEntry'); e.morphMenuItems().find((i) => i[0] === l || i[0].indexOf(l) === 0)[1](); }, label);
 // the toast: its words, where it is, and where the presence panel is (both as the page draws them)
 const readToast = (frame) => frame.evaluate(() => {
   const t = $world.submorphs.filter((m) => m.name === 'KeysToast')[0] || null;
@@ -208,12 +210,12 @@ const typeInto = async (page, frame, text) => {
     phase = '2 the menu and the window';
     const items = await menuItems(frame);
     const idItems = await identityItems(frame);
-    const hasMenu = !!idItems && idItems.some((l) => /^Constellations \.\.\./.test(l));
-    check('"Constellations ..." is inside the Identity submenu, right after "My profile ..."', hasMenu && idItems.indexOf(idItems.find((l) => /^Constellations/.test(l))) === idItems.indexOf('My profile ...') + 1, idItems);
-    check('...and is not an entry of the top level of the menu', !items.some((l) => /^Constellations/.test(l)), items);
+    const hasMenu = items.some((l) => /^Constellations \.\.\./.test(l));
+    check('"Constellations ..." is an entry of the top level of the menu, right after "Friends ..."', hasMenu && items.indexOf(items.find((l) => /^Constellations/.test(l))) === items.indexOf('Friends ...') + 1, items);
+    check('...and is not in the Identity submenu any more', !!idItems && !idItems.some((l) => /^Constellations/.test(l)), idItems);
     const bar0 = await barState(frame);
     const hasBar = bar0.has;
-    if (hasMenu) await identityClick(frame, 'Constellations ...');
+    if (hasMenu) await menuClick(frame, 'Constellations ...');
     else { note('the package\'s boot bundle has no menu entry: opening the window directly'); await frame.evaluate(() => new Promise((res) => lively.require('lively.identity.LocalConstellations').toRun(() => { lively.identity.LocalConstellations.open(); res(); }))); }
     let w = await until(async () => { const r = await readWin(frame); return r && r.items ? r : null; }, 30000);
     check('the window opens', !!w, w);
@@ -286,8 +288,8 @@ const typeInto = async (page, frame, text) => {
     if (hasBar) {
       const b = await barState(frame);
       check('the dot on the identity entry shows, and its tooltip says keys wait in two constellations', b.waiting === 2 && b.dot === true && /keys are waiting for you in 2 constellations/.test(b.tip || ''), b);
-      const lab = ((await identityItems(frame)) || []).find((l) => /^Constellations/.test(l));
-      check('the Identity submenu entry says "(2 waiting)"', lab === 'Constellations ...  (2 waiting)', lab);
+      const lab = (await menuItems(frame)).find((l) => /^Constellations/.test(l));
+      check('the menu entry says "(2 waiting)"', lab === 'Constellations ...  (2 waiting)', lab);
     } else skipped('the dot and the menu label while keys wait', 'the package\'s boot bundle has no MenuBarEntry change');
     check('so far nothing outside the package and this host was asked for, and the page sent the host no POST', outside.length === 0 && pagePosts === 0, [outside.slice(0, 3), pagePosts]);
 
@@ -309,7 +311,7 @@ const typeInto = async (page, frame, text) => {
     check('the rows now read "Keys open" for both and the other three read as they did', st2('vault') === 'Keys open' && st2('shut') === 'Keys open' && st2('plain') === 'Not private' && st2('nothere') === 'Not found on the host' && st2('stranger') === 'Not made for you', w.rows.map((r) => [r.address, r.state]));
     check('the first group and its "Approve" are gone, and the two opened ones are now in a group "Open", after the group that needs attention', w.waiting === 0 && w.openBtns.length === 0 && w.sections.map((x) => x.title).join() === 'Needs attention,Open,Can\'t be read here' && w.sections[1].rows.length === 2, w.sections);
     check('"shut" says one change was not made for the person', /1 change was not made for you/.test((w.rows.find((x) => x.address === A('shut')) || {}).sentence || ''));
-    if (hasBar) { const b = await barState(frame); check('the dot is gone and the Identity submenu says plain "Constellations ..."', b.waiting === 0 && b.dot === false && ((await identityItems(frame)) || []).indexOf('Constellations ...') >= 0, b); }
+    if (hasBar) { const b = await barState(frame); check('the dot is gone and the menu entry says plain "Constellations ..."', b.waiting === 0 && b.dot === false && (await menuItems(frame)).indexOf('Constellations ...') >= 0, b); }
     else skipped('the dot goes after opening', 'the package\'s boot bundle has no MenuBarEntry change');
     await page.screenshot({ path: path.join(WORK, 'cxs-3-opened.png') });
 
@@ -321,7 +323,7 @@ const typeInto = async (page, frame, text) => {
     check('the keys held are still held', Object.keys(await keysOf(cxOf.vault)).length === 1 && Object.keys(await keysOf(cxOf.shut)).length === 1);
     await click(page, await partRect(frame, 'cxClose'), 'Close');
     check('Close closes the window', await until(async () => (await readWin(frame)) === null, 5000) === true);
-    if (hasMenu) await identityClick(frame, 'Constellations'); else await frame.evaluate(() => lively.identity.LocalConstellations.open());
+    if (hasMenu) await menuClick(frame, 'Constellations'); else await frame.evaluate(() => lively.identity.LocalConstellations.open());
     w = await until(async () => { const r = await readWin(frame); return r && r.items && r.items.length === 4 && r.rows.every((x) => x.state) ? r : null; }, 30000);
     check('opened again it reads the same four from the shell, none waiting, each with its state', !!w && w.items.join() === ['vault', 'shut', 'plain', 'stranger'].map(A).join() && w.waiting === 0 && w.rows.map((r) => r.state).join() === 'Keys open,Keys open,Not private,Not made for you', w && w.rows.map((r) => [r.address, r.state]));
     await page.screenshot({ path: path.join(WORK, 'cxs-4-again.png') });
@@ -342,13 +344,13 @@ const typeInto = async (page, frame, text) => {
       if (hasBar) {
         const dot = await until(async () => { const b = await barState(frame); return b.dot && b.waiting === 1 ? b : null; }, 60000);
         check('after a reload the dot comes back by itself (the shell reads in the background, the bar asks again), and says one constellation waits', !!dot && /one constellation/.test(dot.tip || ''), dot || await barState(frame));
-        check('the Identity submenu says "(1 waiting)"', ((await identityItems(frame)) || []).indexOf('Constellations ...  (1 waiting)') >= 0, await identityItems(frame));
+        check('the menu entry says "(1 waiting)"', (await menuItems(frame)).indexOf('Constellations ...  (1 waiting)') >= 0, await menuItems(frame));
       } else skipped('the dot after a reload', 'the package\'s boot bundle has no MenuBarEntry change');
       if (hasBar) {
         // The toast: keys wait, the window is closed, nothing has been said yet this session.
         const p0 = await signCount(); copies = [];
         const t = await until(async () => { const r = await readToast(frame); return r.toast ? r : null; }, 15000);
-        check('the toast shows by itself: it says keys wait in one constellation and that opening them asks for the passkey once', !!t && /^Keys are waiting for you in one constellation\.$/.test(t.title) && /passkey once/.test(t.text), t);
+        check('the toast shows by itself: it says one constellation key needs approval and that opening them asks for the passkey once', !!t && /^1 constellation key needs your approval$/.test(t.title) && /passkey once/.test(t.text), t);
         check('it sits above the presence panel with its right edge level with the panel\'s, inside the screen', !!t && !!t.panel && Math.abs(t.toast.r - t.panel.r) < 2 && t.toast.b <= t.panel.y && t.panel.y - t.toast.b < 30 && t.toast.x >= 0 && t.toast.y >= 0 && t.toast.r <= t.vw && t.toast.b <= t.vh, t && [t.toast, t.panel, t.vw, t.vh]);
         // Overflow, measured on the characters: the two lines stay inside the notice and clear of the button, and the button's word inside the button
         check('no text overflows the notice: both lines are inside it (a margin of 8 px at the left and bottom, and clear of the button on the right), the title is at most two lines, the second line at most two', !!t && t.inkTitle && t.inkText && t.inkTitle.x >= t.toast.x + 8 && t.inkText.x >= t.toast.x + 8 && t.inkTitle.r <= t.btn.x - 4 && t.inkText.r <= t.btn.x - 4 && t.inkText.b <= t.toast.b - 8 && t.inkTitle.b <= t.inkText.y + 2 && t.inkTitle.h <= 36 && t.inkText.h <= 36, t && [t.toast, t.btn, t.inkTitle, t.inkText]);
@@ -374,7 +376,7 @@ const typeInto = async (page, frame, text) => {
         await sleep(10500);
         await frame.evaluate(() => { lively.identity.MenuBarEntry.setWaitingKeys(0); lively.identity.MenuBarEntry.setWaitingKeys(1); });
         const t2 = await until(async () => { const r = await readToast(frame); return r.toast ? r : null; }, 5000);
-        check('(stand-in) when the number goes to none and back, the toast is shown again', !!t2 && /one constellation/.test(t2.title), t2);
+        check('(stand-in) when the number goes to none and back, the toast is shown again', !!t2 && /^1 constellation key needs your approval$/.test(t2.title), t2);
         copies = []; const p1 = await signCount();
         await click(page, await toastBtnRect(frame), 'the toast\'s Approve');
         await answer(true);
@@ -386,7 +388,7 @@ const typeInto = async (page, frame, text) => {
         check('both the second and the third key are held now, the ones Node made', k3[2] === hex(m2.key) && k3[3] === hex(m3.key), k3);
       } else {
         skipped('the toast (shown, its place, its button, a click, no passkey on a No, not again after Close, a Yes)', 'the package\'s boot bundle has no MenuBarEntry change');
-        if (hasMenu) await identityClick(frame, 'Constellations'); else await frame.evaluate(() => new Promise((res) => lively.require('lively.identity.LocalConstellations').toRun(() => { lively.identity.LocalConstellations.open(); res(); })));
+        if (hasMenu) await menuClick(frame, 'Constellations'); else await frame.evaluate(() => new Promise((res) => lively.require('lively.identity.LocalConstellations').toRun(() => { lively.identity.LocalConstellations.open(); res(); })));
         w = await until(async () => { const r = await readWin(frame); return r && r.items && r.items.length === 4 && r.rows.every((x) => x.state) ? r : null; }, 40000);
         copies = []; const p1 = await signCount();
         await click(page, await partRect(frame, 'cxOpenKeys'), 'Approve');

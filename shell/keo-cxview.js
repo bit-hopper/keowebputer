@@ -87,7 +87,7 @@
   function noticeFrom(rows) {
     var n = (rows || []).filter(function (r) { return r.state === 'approve'; }).length;
     if (!n) return null;
-    return { waiting: n, text: n === 1 ? 'Keys are waiting for you in one constellation.' : 'Keys are waiting for you in ' + n + ' constellations.' };
+    return { waiting: n, text: n === 1 ? '1 constellation key needs your approval' : n + ' constellation keys need your approval' };
   }
 
   // What an approval did, from the report keo-cxopen.js made when it opened keys: counts and the sentences of what did not open (at most four, no

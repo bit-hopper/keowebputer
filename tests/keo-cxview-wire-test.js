@@ -221,7 +221,7 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     check('"vault": its copy waits for the passkey (one key), "shut": the first copy waits and the removal is not for this person', row(view.r, 'vault').state === 'approve' && row(view.r, 'vault').waiting === 1 && row(view.r, 'shut').state === 'approve' && row(view.r, 'shut').waiting === 1, view.r.rows.slice(0, 2));
     check('"plain" is not private, "nothere" is not found on the host (told apart from one that could not be reached), "stranger" is not made for this person', row(view.r, 'plain').state === 'plain' && row(view.r, 'nothere').state === 'missing' && row(view.r, 'stranger').state === 'notin', view.r.rows.slice(2));
     check('the labels and sentences are words for a person', view.r.rows.every((x) => x.label && x.text.length > 20 && x.address === H.host + '/c/' + x.name) && row(view.r, 'vault').label === 'Waiting for your approval', view.r.rows.map((x) => x.label));
-    check('the notice counts the two that wait', eq(view.r.notice, { waiting: 2, text: 'Keys are waiting for you in 2 constellations.' }), view.r.notice);
+    check('the notice counts the two that wait', eq(view.r.notice, { waiting: 2, text: '2 constellation keys need your approval' }), view.r.notice);
     check('reading the status asked the authenticator for nothing', prompts0 === 0, prompts0);
     const reqs = hostReqs();
     check('the host was sent plain GETs of the constellations\' logs only: no copy was asked for, nothing was posted, nothing went anywhere else', reqs.length > 0 && reqs.every((x) => /^GET /.test(x)) && !reqs.some((x) => /\/copy\//.test(x)) && outside.length === reqs.length, outside);
@@ -289,7 +289,7 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     await sleep(15500);
     outside.length = 0; before = await signCount();
     const view3 = await keoCall(frame, 'cx.list');
-    check('a fresh reading sees them: "vault" waits again (the removal\'s copy) and the notice says one constellation', view3.ok && row(view3.r, 'vault').state === 'approve' && row(view3.r, 'vault').waiting === 1 && eq(view3.r.notice, { waiting: 1, text: 'Keys are waiting for you in one constellation.' }), view3.r && [row(view3.r, 'vault'), view3.r.notice]);
+    check('a fresh reading sees them: "vault" waits again (the removal\'s copy) and the notice says one constellation', view3.ok && row(view3.r, 'vault').state === 'approve' && row(view3.r, 'vault').waiting === 1 && eq(view3.r.notice, { waiting: 1, text: '1 constellation key needs your approval' }), view3.r && [row(view3.r, 'vault'), view3.r.notice]);
     check('the add was followed from the key already held with no passkey (key 2 is held and is the one Node made), the removal\'s key is not held, and the authenticator was asked nothing', eq(await keysOf(cxOf.vault), { 1: hex(m1.key), 2: hex(m2.key) }) && (await signCount()) === before, [await keysOf(cxOf.vault), (await signCount()) - before]);
     check('the reading asked for no copy', !hostReqs().some((x) => /\/copy\//.test(x)) && hostReqs().length > 0, hostReqs());
     p1 = keoCall(frame, 'cx.approve'); await ask(true); r = await p1;

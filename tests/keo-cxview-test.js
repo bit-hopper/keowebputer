@@ -89,8 +89,8 @@ ok('the same host and name on a different host is not matched', v.rowsFrom([{ ho
 
 // ---- the notice
 ok('nothing waiting: no notice', v.noticeFrom(out.rows.filter((x) => x.state !== 'approve')) === null && v.noticeFrom([]) === null && v.noticeFrom(undefined) === null);
-ok('one constellation waiting: a notice that says one', eq(v.noticeFrom(out.rows), { waiting: 1, text: 'Keys are waiting for you in one constellation.' }));
-ok('several: the number is said', v.noticeFrom([{ state: 'approve' }, { state: 'approve' }, { state: 'open' }]).text === 'Keys are waiting for you in 2 constellations.');
+ok('one constellation waiting: a notice that says one', eq(v.noticeFrom(out.rows), { waiting: 1, text: '1 constellation key needs your approval' }));
+ok('several: the number is said', v.noticeFrom([{ state: 'approve' }, { state: 'approve' }, { state: 'open' }]).text === '2 constellation keys need your approval');
 ok('a row in trouble or waiting on a host is not a notice: only what the person can act on', v.noticeFrom([{ state: 'trouble' }, { state: 'wait' }, { state: 'unreachable' }]) === null);
 
 // ---- what an approval did
