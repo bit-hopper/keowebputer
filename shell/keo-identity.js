@@ -885,6 +885,46 @@
   }
   function whenGroupKeys() { return groupRun ? groupRun.promise.then(function () { return groupKeys(); }) : Promise.resolve(null); }
 
+  // Opens the group keys that wait for the person's passkey (the Constellations screen's "Open keys"): the same opening sign-in makes, run again with
+  // a secret unlocked now. It is the ONLY way keys are opened after sign-in, because the session keeps no secret (see above). It asks the passkey ONCE
+  // and nothing else: the question the person sees first is the shell's own (shell.js, op cx.approve), so this click is the gesture the passkey prompt
+  // needs, and it is never started from a timer. Resolves with what the run found (groupKeys(): plain data, no key). It does not wait for a host that
+  // does not answer for longer than GROUP_KEYS_MS. Throws a sentence for the person when the prompt was refused or the secret did not unlock.
+  var approving = false;
+  async function approveGroupKeys() {
+    if (!session) throw new Error('Sign in first.');
+    if (approving) throw new Error('Your passkey is already being asked for.');
+    approving = true;
+    try {
+      var sid = session.id, did = session.info.did;
+      var rec = await dbGet(did);
+      if (!rec) throw new Error('This identity is no longer on this device.');
+      var folded = await kd.verifyLog(logOf(rec));
+      if (!folded.ok) throw new Error('This identity\'s log does not verify: ' + folded.error);
+      var key = folded.state.authority.keys.filter(function (k) { return k.id === rec.credentialId; })[0];
+      if (!key) throw new Error('This device\'s passkey is not in the identity\'s log.');
+      var diag = [];
+      var a = await ceremony(diag, 'unlocking the account secret', function () { return navigator.credentials.get({ publicKey: {
+        challenge: rnd(32), allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required',
+        extensions: { prf: { eval: { first: SALT } } } } }); });
+      var prf = prfOf(a);
+      if (!prf) throw new Error('No PRF output, so the account secret cannot be unlocked.');
+      var secret = await crypto.subtle.unwrapKey('raw', kd.unb64u(rec.wrappedAccountSecret), await prfKek(prf), 'AES-KW',
+        { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      prf.fill(0);
+      if (kd.b64u(await crypto.subtle.sign('HMAC', secret, enc.encode('keo/check'))) !== rec.check) throw new Error('The account secret did not unlock.');
+      // the person may have signed out, or into another identity, while the prompt was up: nothing is opened for a session that is not the one that asked
+      if (!session || session.id !== sid) throw new Error('The session ended while your passkey was being asked for, so no keys were opened.');
+      var mk = await mailKeyCheck(secret, folded.state);
+      var st = startGroupKeys(secret, folded.state, mk);
+      if (!st.started) {
+        var run = groupKeys();
+        throw new Error((run && run.error) || (st.why === 'not-loaded' ? 'The code that opens group keys is not loaded in this page.' : 'The group keys could not be opened.'));
+      }
+      return await whenGroupKeys();
+    } finally { approving = false; }
+  }
+
   // Appends one event to the kept log, but only if the log still holds `expectLen` events. The passkey is asked between reading the log and
   // writing it, which can take a minute, and another tab, or the taking of a longer log (enrollAccept), may write in that time: an event
   // made on the old end would then not follow, and the log would be stuck holding a link that verifyLog refuses.
@@ -967,5 +1007,5 @@
   window.keoIdentity = { create: create, list: list, rename: rename, remove: remove, signIn: signIn, current: current,
     signOut: signOut, onEnd: onEnd, resume: resume, sessionWorldKey: sessionWorldKey, place: place, setPlace: setPlace, deviceProof: deviceProof, signWithDevice: signWithDevice, hostCertificate: hostCertificate,
     enrollRequest: enrollRequest, enrollWordsMatch: enrollWordsMatch, enrollCancel: enrollCancel, enrollGrant: enrollGrant, enrollPreview: enrollPreview, enrollComplete: enrollComplete, enrollAccept: enrollAccept,
-    mailKeyState: mailKeyState, publishMailKey: publishMailKey, groupKeys: groupKeys, whenGroupKeys: whenGroupKeys };
+    mailKeyState: mailKeyState, publishMailKey: publishMailKey, groupKeys: groupKeys, whenGroupKeys: whenGroupKeys, approveGroupKeys: approveGroupKeys };
 })();

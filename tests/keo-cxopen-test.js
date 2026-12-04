@@ -202,6 +202,34 @@ const START = Date.now() - HOUR;
     ok('a key that could not be kept because the session ended is not reported as a fault of the store', rep.stopped === true && rep.groups[0].epochs[0].state === 'wait' && /session ended/.test(rep.groups[0].epochs[0].text), rep);
   });
 
+  // A dry run is what the Constellations screen shows with no account secret: the same walk, but a copy that would have to be opened is "approve".
+  await section('a dry run (no account secret): which keys wait for the person, and nothing is fetched or opened', async () => {
+    const boom = async () => { throw new Error('open must not be called in a dry run'); };
+    let dev = await device(A), rep = await go(dev, { dry: true, open: boom });
+    ok('A from nothing: both copies wait for approval and the follows after each wait on it', eq(states(rep), ['approve', 'blocked', 'approve', 'blocked']) && rep.stopped === false, rep);
+    ok('the host was asked for no copy, nothing was opened and nothing is held', dev.log.copyAsked.length === 0 && dev.log.opened.length === 0 && (await heldBy(dev)).length === 0);
+    ok('the sentence says the passkey is asked once and names no key and no secret', /passkey once/.test(rep.groups[0].epochs[0].text) && !/secret|repair/i.test(rep.groups[0].epochs[0].text));
+    const runAfter = await go(dev);
+    ok('(control) a run that is not dry, made after it, still opens both copies: the dry run left nothing in the way', eq(states(runAfter), ['opened', 'reached', 'opened', 'reached']) && eq(await heldBy(dev), [1, 2, 3, 4]));
+    const dry2 = await go(dev, { dry: true, open: boom });
+    ok('once everything is held a dry run says held for each and nothing waits', eq(states(dry2), ['held', 'held', 'held', 'held']));
+
+    dev = await device(A); await dev.store.put(S.h.cx, 1, S.keys[1]);
+    rep = await go(dev, { dry: true, open: boom });
+    ok('with the first key held: the step to 2 is worked out (no secret needed), 3 waits for approval and 4 waits on 3', eq(states(rep), ['held', 'reached', 'approve', 'blocked']) && eq(await heldBy(dev), [1, 2]) && (await keyIs(dev, 2)), rep);
+
+    dev = await device(B); rep = await go(dev, { dry: true, open: boom });
+    // 4 is an add that B was shut out of, but while 1 is unopened the walk reports every later add as waiting on it (a dry run cannot know what 4 will turn into):
+    // so 4 is "blocked" here and becomes "not-in" in the real run, as the 'B, taken out at 3' section shows. 3 is a removal, which never depends on the gap.
+    ok('B (taken out at 3): the first waits, the follow waits on it, the removal is "not-in" (not "approve"), and the last add waits on the first too', eq(states(rep), ['approve', 'blocked', 'not-in', 'blocked']), rep);
+
+    dev = await device(X); rep = await go(dev, { dry: true, open: boom });
+    ok('a person who is not in it: nothing waits, every change is not-in', eq(states(rep), ['not-in', 'not-in', 'not-in', 'not-in']));
+
+    dev = await device(A); rep = await go(dev, { dry: true, open: boom, groups: [{ host: HOST, name: 'garden' }, { host: HOST, name: 'nowhere' }], read: dev.read });
+    ok('a group the host does not hold is "unreachable" and notFound in a dry run too, and the other is still read', rep.groups[1].state === 'unreachable' && rep.groups[1].notFound === true && rep.groups[0].epochs[0].state === 'approve', rep);
+  });
+
   await section('what this file may not hold', async () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'shell', 'keo-cxopen.js'), 'utf8').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
     ok('no code line of it names the account secret, a store call that keeps a key, or the library that opens one', !/accountSecret|secret|openEpoch|\.put\(/i.test(src));

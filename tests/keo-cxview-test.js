@@ -1,0 +1,114 @@
+// Node test for the pure part of keo-cxview.js (what the Constellations screen shows: the address a person pastes, a row's state and sentence, the notice
+// that keys wait). No browser. The page's wiring (the cache, who is signed in, the real reports of keo-cxopen.js over a real host) is covered by the browser
+// test that runs it in the shell page.
+// Usage: node keo-cxview-test.js
+const path = require('path');
+const sh = (f) => require(path.join(__dirname, '..', 'shell', f));
+const v = sh('keo-cxview.js'), cs = sh('keo-cxstate.js');
+let passed = 0, failed = 0;
+const ok = (name, cond, extra) => {
+  if (!cond) { failed++; console.error('FAIL ' + name + (extra !== undefined ? ' ' + (typeof extra === 'string' ? extra : JSON.stringify(extra)).slice(0, 500) : '')); process.exitCode = 1; return; }
+  passed++;
+};
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// the page's rules are the host client's (keo-hostclient.js, which needs a browser); these stand in with the same shape
+const rules = {
+  nameError: (n) => cs.nameError(n),
+  hostError: (h) => (typeof h === 'string' && /^[a-z0-9.-]+(:\d{1,5})?$/.test(h) && h.indexOf('.') > 0 ? null : 'That is not a host name.')
+};
+const P = (t) => v.parseAddress(t, rules);
+
+// ---- the address
+ok('host/c/name is read', eq(P('example.com/c/garden'), { ok: true, host: 'example.com', name: 'garden', address: 'example.com/c/garden' }));
+ok('a scheme in front, capitals and slashes after are fine, and the address is written the canonical way', eq(P('  HTTPS://Example.COM/c/Garden//  '), { ok: true, host: 'example.com', name: 'garden', address: 'example.com/c/garden' }));
+ok('http in front is fine too (the shell chooses the scheme itself)', P('http://example.com/c/garden').ok === true);
+ok('a host with a port is kept', P('example.com:8443/c/garden').host === 'example.com:8443');
+ok('nothing typed is asked for in words and the form is shown', /Type or paste/.test(P('').error) && /host\/c\/name/.test(P('   ').error));
+ok('not text is refused, not thrown', P(undefined).ok === false && P(null).ok === false && P(5).ok === false && P({}).ok === false);
+ok('a webID is told apart from a constellation', /webID/.test(P('maya@example.com').error) && /host\/c\/name/.test(P('maya@example.com').error));
+ok('a verified-domain form and a subdomain form are NOT read yet, and say so', P('example.com/@bigcorp.com').ok === false && P('maya.example.com').ok === false && /not an address this version reads/.test(P('maya.example.com').error));
+ok('a path that goes further is refused', P('example.com/c/garden/log').ok === false && P('example.com/c/garden/x/y').ok === false);
+ok('a name the rules refuse is refused in their words', P('example.com/c/ab').ok === false && /3 to 32/.test(P('example.com/c/ab').error) && P('example.com/c/Gar_den').ok === false);
+ok('a host the rules refuse is refused in their words', P('nodot/c/garden').error === 'That is not a host name.');
+ok('an at-sign or a space inside is refused', P('exa mple.com/c/garden').ok === false && P('example.com/c/gar den').ok === false && P('user@example.com/c/garden').ok === false);
+ok('a very long text is refused before it is looked at', P('a'.repeat(400) + '.com/c/garden').ok === false && /too long/.test(P('a'.repeat(400)).error));
+ok('with no rules handed in the shape alone is checked (nothing throws)', v.parseAddress('example.com/c/garden').ok === true && v.parseAddress('example.com/c/garden', null).ok === true);
+
+// ---- the rows
+const G = { host: 'example.com', name: 'garden', added: '2026-12-03T10:00:00.000Z' };
+const grp = (state, epochs, more) => Object.assign({ host: G.host, name: G.name, state, epochs: epochs || [] }, more || {});
+const row = (group) => v.rowFor(G, group);
+const E = (state, text) => ({ epoch: 1, state, text });
+
+let r = row(undefined);
+ok('a constellation nothing has read yet is "unchecked" and says so', r.state === 'unchecked' && r.label === 'Not checked yet' && r.address === 'example.com/c/garden' && r.added === G.added);
+r = row(grp('unreachable', [], { error: 'The host did not answer.' }));
+ok('a host that could not be read says why, in the sentence it gave', r.state === 'unreachable' && r.text === 'The host did not answer.' && r.label === 'Host not reachable');
+r = row(grp('unreachable', [], { error: 'x', notFound: true }));
+ok('a host that has no such constellation is "missing" and names the host and name', r.state === 'missing' && /example\.com/.test(r.text) && /garden/.test(r.text));
+r = row(grp('unreachable', [], {}));
+ok('an unreachable group with no sentence still says something', r.state === 'unreachable' && r.text.length > 10);
+r = row(grp('plain'));
+ok('a constellation that is not sealed is "not private" and there is no key to open', r.state === 'plain' && /not private/.test(r.text) && r.waiting === 0);
+r = row(grp('ok', []));
+ok('a private constellation with no key change yet is "no key yet"', r.state === 'nokeys');
+r = row(grp('ok', [E('opened'), E('reached'), E('held')]));
+ok('everything held, opened or followed is "keys open", counted', r.state === 'open' && r.held === 3 && r.waiting === 0 && !/not made/.test(r.text));
+r = row(grp('ok', [E('held'), E('not-in'), E('not-in')]));
+ok('keys held with changes not made for the person are still open, and the sentence counts the others', r.state === 'open' && /2 changes were not made for you/.test(r.text));
+r = row(grp('ok', [E('held'), E('not-in')]));
+ok('...one change is singular', /1 change was not made for you/.test(r.text));
+r = row(grp('ok', [E('not-in'), E('not-in')]));
+ok('nothing made for the person is "not made for you" and says it cannot be read here', r.state === 'notin' && /cannot be read/.test(r.text) && r.held === 0);
+r = row(grp('ok', [E('approve'), E('blocked'), E('approve')]));
+ok('copies that wait for the passkey are "waiting for your approval", counted, and the sentence says it asks once', r.state === 'approve' && r.waiting === 2 && /2 keys/.test(r.text) && /once/.test(r.text));
+r = row(grp('ok', [E('approve'), E('blocked')]));
+ok('one waiting copy is said in the singular', r.waiting === 1 && /^One key waits/.test(r.text));
+r = row(grp('ok', [E('fault', 'A copy would not open.'), E('approve')]));
+ok('a copy waiting for the passkey comes before trouble: the person can act on it', r.state === 'approve');
+r = row(grp('ok', [E('held'), E('disagree', 'The host and the log disagree.')]));
+ok('a copy that would not open is "needs attention" and shows the sentence it came with', r.state === 'trouble' && r.text === 'The host and the log disagree.' && r.label === 'Needs attention');
+['fault', 'disagree', 'identity', 'internal', 'store'].forEach((k) => ok('trouble kind ' + k + ' is "trouble"', row(grp('ok', [E(k, 't')])).state === 'trouble'));
+r = row(grp('ok', [E('held'), E('wait', 'The host does not hold this device\'s copy yet.')]));
+ok('a copy the host has not got yet is "waiting for the host"', r.state === 'wait' && /host/.test(r.text) && r.label === 'Waiting for the host');
+r = row(grp('ok', [E('blocked', 'waits')]));
+ok('a change that waits on an earlier one is "waiting for the host", not "open"', r.state === 'wait');
+r = row({ host: 'example.com', name: 'garden', state: 'ok' });
+ok('a group with no epoch list does not throw', r.state === 'nokeys');
+
+// ---- the list
+const L = [{ host: 'a.example.com', name: 'one', added: 'x' }, { host: 'b.example.com', name: 'two', added: 'y' }, { host: 'c.example.com', name: 'three', added: 'z' }];
+const rep = { stopped: false, groups: [{ host: 'b.example.com', name: 'two', state: 'plain', epochs: [] }, { host: 'a.example.com', name: 'one', state: 'ok', epochs: [E('approve')] }] };
+let out = v.rowsFrom(L, rep);
+ok('rows follow the LIST and are matched by host and name, not by position', out.rows.map((x) => x.address).join() === 'a.example.com/c/one,b.example.com/c/two,c.example.com/c/three' && out.rows[0].state === 'approve' && out.rows[1].state === 'plain');
+ok('a constellation the report does not hold (a run that stopped, or one added since) is "unchecked"', out.rows[2].state === 'unchecked');
+ok('a stopped run says so', v.rowsFrom(L, { stopped: true, groups: [] }).stopped === true && out.stopped === false);
+ok('no report and no list do not throw', eq(v.rowsFrom([], null), { rows: [], stopped: false }) && v.rowsFrom(L, null).rows.length === 3 && v.rowsFrom(undefined, undefined).rows.length === 0);
+ok('the same host and name on a different host is not matched', v.rowsFrom([{ host: 'z.example.com', name: 'one' }], rep).rows[0].state === 'unchecked');
+
+// ---- the notice
+ok('nothing waiting: no notice', v.noticeFrom(out.rows.filter((x) => x.state !== 'approve')) === null && v.noticeFrom([]) === null && v.noticeFrom(undefined) === null);
+ok('one constellation waiting: a notice that says one', eq(v.noticeFrom(out.rows), { waiting: 1, text: 'Keys are waiting for you in one constellation.' }));
+ok('several: the number is said', v.noticeFrom([{ state: 'approve' }, { state: 'approve' }, { state: 'open' }]).text === 'Keys are waiting for you in 2 constellations.');
+ok('a row in trouble or waiting on a host is not a notice: only what the person can act on', v.noticeFrom([{ state: 'trouble' }, { state: 'wait' }, { state: 'unreachable' }]) === null);
+
+// ---- what an approval did
+const S0 = v.summaryOf(null);
+ok('no run: nothing opened, nothing wrong', eq(S0, { opened: 0, followed: 0, problems: [], stopped: false }) && eq(v.summaryOf({ state: 'done', report: null, error: null }), S0));
+const runR = { state: 'done', error: null, report: { stopped: false, groups: [
+  { host: 'a.example.com', name: 'one', state: 'ok', epochs: [{ epoch: 1, state: 'opened' }, { epoch: 2, state: 'reached' }, { epoch: 3, state: 'held' }, { epoch: 4, state: 'not-in' }] },
+  { host: 'b.example.com', name: 'two', state: 'ok', epochs: [{ epoch: 1, state: 'opened' }, { epoch: 2, state: 'disagree', text: 'The host and the log disagree.' }, { epoch: 3, state: 'blocked', text: 'This waits for an earlier change.' }] },
+  { host: 'c.example.com', name: 'three', state: 'unreachable', error: 'The host did not answer.', epochs: [] }] } };
+const S1 = v.summaryOf(runR);
+ok('opened and followed are counted across constellations, held and not-in are neither', S1.opened === 2 && S1.followed === 1 && S1.stopped === false);
+ok('what did not open is said with its address, the host that could not be reached too', eq(S1.problems, ['b.example.com/c/two: The host and the log disagree.', 'b.example.com/c/two: This waits for an earlier change.', 'c.example.com/c/three: The host did not answer.']), S1.problems);
+ok('a run that stopped says so, and a run error is a problem too', v.summaryOf({ report: { stopped: true, groups: [] } }).stopped === true && v.summaryOf({ error: 'The identity does not match.', report: null }).problems[0] === 'The identity does not match.');
+const many = { report: { groups: [{ host: 'h.example.com', name: 'many', state: 'ok', epochs: [1, 2, 3, 4, 5, 6].map((n) => ({ epoch: n, state: 'fault', text: 'bad ' + n })) }] } };
+ok('at most four problems are listed, and the same sentence is not listed twice', v.summaryOf(many).problems.length === 4 && v.summaryOf({ report: { groups: [{ host: 'h.example.com', name: 'same', state: 'ok', epochs: [{ state: 'fault', text: 'x' }, { state: 'fault', text: 'x' }] }] } }).problems.length === 1);
+ok('the summary carries no more than counts and sentences', eq(Object.keys(S1).sort(), ['followed', 'opened', 'problems', 'stopped']) && !/did:keo|sealedTo|download|body/.test(JSON.stringify(v.summaryOf({ report: { groups: [{ host: 'h.example.com', name: 'x', state: 'ok', epochs: [{ state: 'opened', body: { k: 1 }, download: 'D', sealedTo: ['did:keo:y'] }] }] } }))));
+
+// ---- what the world is handed
+ok('nothing in a row but names, states and sentences: the keys of a row are a fixed small set', out.rows.every((x) => eq(Object.keys(x).sort(), ['added', 'address', 'held', 'host', 'label', 'name', 'state', 'text', 'waiting'])));
+ok('a row built from an epoch carrying more than the pipeline gives (a body, a copy) leaks none of it', !/body|download|sealedTo|did:keo/.test(JSON.stringify(v.rowFor(G, grp('ok', [{ epoch: 1, state: 'approve', text: 't', body: { secret: 1 }, download: 'D', sealedTo: ['did:keo:x'] }])))));
+console.log(failed ? failed + ' FAILED, ' + passed + ' passed' : 'all ' + passed + ' checks passed');

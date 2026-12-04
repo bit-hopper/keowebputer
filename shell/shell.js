@@ -272,6 +272,48 @@
     },
     // The names this identity holds on hosts, as the hosts last said (public data: no key, no log). Signed in only.
     'host.records': function () { return window.keoHostClient.records(); },
+    // The Constellations screen (keo-cxview.js). The world is handed addresses, states and sentences ONLY: never a key, a key change, a copy or the
+    // secret. Signed in only. `cx.list` and `cx.notice` read nothing that asks for a passkey; the status is worked out without the account secret.
+    'cx.list': function () { return window.keoCxView.survey(0); },
+    // What is known now, with no read of any host (the last status, and a background read when it is old): safe for a menu to ask as often as it likes.
+    'cx.notice': function () { return window.keoCxView.notice(); },
+    // Putting a constellation on the list. The question names the address as THIS page parsed it, because the host is sent requests for it from then on.
+    // Adding one does not make the person a member of it.
+    'cx.add': function (a) {
+      var v = window.keoCxView, p = v.parse(a && a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        return window.keoConfirm.ask({
+          title: 'Add the constellation ' + p.address + '?', did: s.did, label: s.label, yes: 'Add', no: 'Cancel', safe: true,
+          text: 'The world you are in asked for this. If you did not just press Add, press Cancel. When you sign in, and when you open the Constellations window, keo reads the public log of the constellation ' + p.name +
+            ' from the host ' + p.host + ', and asks it for the copy of the group\'s key made for you if there is one. That host sees this device\'s network address, and which identity asks for a copy. keo remembers the host\'s key the first time it sees it. Adding a constellation does not make you a member of it.'
+        });
+      }).then(function (yes) {
+        if (!yes) throw new Error('Not added: it was not confirmed.');
+        return v.add(p.address);
+      });
+    },
+    // Taking one off the list: nothing is sent anywhere and the keys already held stay on this device, so there is no question.
+    'cx.remove': function (a) { return window.keoCxView.remove(a && a.address); },
+    // Opening the keys that wait for the person's passkey. The question comes first (it is also the click the passkey prompt needs); the passkey is
+    // asked ONCE; the answer is what was opened and the screen as that run found it. The world never sees a key.
+    'cx.approve': function () {
+      var v = window.keoCxView;
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        return window.keoConfirm.ask({
+          title: 'Open the keys waiting for you?', did: s.did, label: s.label, yes: 'Open keys', no: 'Cancel', safe: true,
+          text: 'The world you are in asked for this. If you did not just press Approve, press Cancel. keo asks for your passkey once, then opens the keys that were made for you in the constellations on your list. ' +
+            'Each host is asked for the copy made for you, so it sees which identity asks.'
+        });
+      }).then(function (yes) {
+        if (!yes) throw new Error('Not opened: it was not confirmed.');
+        return window.keoIdentity.approveGroupKeys();
+      }).then(function (run) {
+        return v.fromRun(run).then(function (view) { return { summary: v.summary(run), view: view }; });
+      });
+    },
     'prefs.get': function () { return window.keoWorlds.prefsGet(); },
     'prefs.set': function (a) { return window.keoWorlds.prefsSet({ key: a.key, value: a.value }); },
     // A link that leaves keo (keo-links.js): what the address says (nothing is fetched), then opening it in a new tab with no referrer. The world

@@ -1,0 +1,210 @@
+// What the Constellations screen shows, worked out in the shell page: the address a person pastes, one row per listed constellation with ONE plain state and
+// a sentence, and the notice that keys are waiting. Loaded as a plain script in the shell page (window.keoCxView) and require()d by the tests that run without
+// a browser.
+//
+// What this file hands the world: names, hosts, states and sentences. Never a key, a key change's body, a copy, a certificate, a DID of somebody else, or the
+// account secret (it never has the secret: the status is a DRY run of keo-cxopen.js, which fetches and opens nothing). The one thing that needs the secret,
+// opening what is waiting, is `approveGroupKeys` in keo-identity.js, behind the shell's question and one passkey prompt.
+//
+// What the status is NOT: a statement that the person is a member. It says where this device stands on the keys of the constellation's log as the log reads
+// (checked entry by entry by keo-cxlog.js), which is what decides what the person can open. A constellation one pasted but is not in reads "not made for you".
+//
+// Pure logic first (tested in Node: tests/keo-cxview-test.js); the page's own wiring (who is signed in, the cache) is at the end and runs only in the browser.
+(function (root) {
+  'use strict';
+  var node = typeof module === 'object' && module.exports;
+
+  var FORMS = 'A constellation\'s address is written host/c/name, for example example.com/c/garden.';
+
+  // The one parser of "an address" the screen takes. Other forms (a verified domain, name.host) are not read yet: they are refused with a sentence, and when
+  // one is added it is added HERE, so the screen does not change. `rules` = { nameError(name), hostError(host) } (the host client's own, so a name or a host the
+  // shell would refuse to reach is refused here in the same words). A scheme in front and slashes after are fine. -> { ok, host, name, address } | { ok: false, error }
+  function parseAddress(text, rules) {
+    if (typeof text !== 'string') return { ok: false, error: 'Type or paste the address of a constellation. ' + FORMS };
+    var s = text.trim();
+    if (!s) return { ok: false, error: 'Type or paste the address of a constellation. ' + FORMS };
+    if (s.length > 300) return { ok: false, error: 'That address is too long. ' + FORMS };
+    s = s.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    var m = /^([^\/\s@]+)\/c\/([^\/\s@]+)$/.exec(s);
+    if (!m) {
+      if (/^[^\/\s@]+@[^\/\s@]+$/.test(s)) return { ok: false, error: 'That is a webID (name@host), not a constellation. ' + FORMS };
+      return { ok: false, error: 'That is not an address this version reads. ' + FORMS };
+    }
+    var host = m[1].toLowerCase(), name = m[2].toLowerCase();
+    var why = rules && ((rules.hostError && rules.hostError(host)) || (rules.nameError && rules.nameError(name)));
+    if (why) return { ok: false, error: why };
+    return { ok: true, host: host, name: name, address: host + '/c/' + name };
+  }
+
+  // The words for each state (the screen's pill). The sentence under it is the row's `text`.
+  var LABELS = {
+    approve: 'Waiting for your approval', open: 'Keys open', notin: 'Not made for you', unreachable: 'Host not reachable', missing: 'Not found on the host',
+    plain: 'Not private', trouble: 'Needs attention', wait: 'Waiting for the host', nokeys: 'No key yet', unchecked: 'Not checked yet'
+  };
+  var TROUBLE = { fault: 1, disagree: 1, identity: 1, internal: 1, store: 1 };
+
+  // One constellation's state from its group of the report of keo-cxopen.js (or none when it was not read). Order of weight: a copy that waits for the
+  // person's passkey (they can act on it) comes before trouble, which comes before a wait on the host.
+  function rowFor(g, group) {
+    var address = g.host + '/c/' + g.name;
+    var row = { address: address, host: g.host, name: g.name, added: g.added || null, state: 'unchecked', label: LABELS.unchecked, text: 'This constellation has not been read yet.', waiting: 0, held: 0 };
+    function set(state, text) { row.state = state; row.label = LABELS[state]; row.text = text; return row; }
+    if (!group) return row;
+    if (group.state === 'unreachable') {
+      if (group.notFound) return set('missing', 'The host ' + g.host + ' has no constellation named ' + g.name + '. Check the address with the person who gave it to you.');
+      return set('unreachable', typeof group.error === 'string' && group.error ? group.error : 'That host could not be reached.');
+    }
+    if (group.state === 'plain') return set('plain', 'This constellation is not private: nothing in it is sealed, so there is no key to open.');
+    var eps = group.epochs || [], by = {};
+    eps.forEach(function (e) { by[e.state] = (by[e.state] || 0) + 1; });
+    row.waiting = by.approve || 0;
+    row.held = (by.held || 0) + (by.opened || 0) + (by.reached || 0);
+    if (!eps.length) return set('nokeys', 'No key has been made for this constellation yet.');
+    if (row.waiting) return set('approve', row.waiting === 1 ? 'One key waits for your passkey. Opening it asks once.' : row.waiting + ' keys wait for your passkey. Opening them asks once.');
+    var bad = eps.filter(function (e) { return TROUBLE[e.state]; })[0];
+    if (bad) return set('trouble', bad.text || 'A key of this constellation could not be opened.');
+    var wait = eps.filter(function (e) { return e.state === 'wait' || e.state === 'blocked'; })[0];
+    if (wait) return set('wait', wait.text || 'A key of this constellation is not ready yet.');
+    if (!row.held) return set('notin', 'No key of this constellation was made for you, so what is posted in it cannot be read here.');
+    var notin = by['not-in'] || 0;
+    return set('open', notin ? 'The keys made for you are open on this device. ' + notin + (notin === 1 ? ' change was' : ' changes were') + ' not made for you.' : 'The keys made for you are open on this device.');
+  }
+
+  // listed: [{ host, name, added }] from keo-cxlist.js. report: the result of keo-cxopen.js run (dry), or null. -> { rows, stopped }
+  function rowsFrom(listed, report) {
+    var groups = (report && report.groups) || [];
+    return {
+      rows: (listed || []).map(function (g, i) {
+        // the report lists the groups in the order they were given; match by name so a shorter report (a run that stopped) leaves the rest unchecked
+        var gr = groups.filter(function (x) { return x.host === g.host && x.name === g.name; })[0];
+        return rowFor(g, gr);
+      }),
+      stopped: !!(report && report.stopped)
+    };
+  }
+
+  // The notice a person sees when keys wait: how many constellations and a sentence. null when nothing waits.
+  function noticeFrom(rows) {
+    var n = (rows || []).filter(function (r) { return r.state === 'approve'; }).length;
+    if (!n) return null;
+    return { waiting: n, text: n === 1 ? 'Keys are waiting for you in one constellation.' : 'Keys are waiting for you in ' + n + ' constellations.' };
+  }
+
+  // What an approval did, from the report keo-cxopen.js made when it opened keys: counts and the sentences of what did not open (at most four, no
+  // repeats). `opened` are copies opened with the passkey, `followed` keys worked out from one already held, `problems` what failed or still waits.
+  function summaryOf(run) {
+    var out = { opened: 0, followed: 0, problems: [], stopped: false };
+    var rep = run && run.report;
+    if (run && run.error) out.problems.push(String(run.error));
+    if (!rep) return out;
+    out.stopped = !!rep.stopped;
+    (rep.groups || []).forEach(function (g) {
+      var where = g.host + '/c/' + g.name;
+      if (g.state === 'unreachable') { out.problems.push(where + ': ' + (g.error || 'that host could not be reached.')); return; }
+      (g.epochs || []).forEach(function (e) {
+        if (e.state === 'opened') out.opened++;
+        else if (e.state === 'reached') out.followed++;
+        else if (TROUBLE[e.state] || e.state === 'wait' || e.state === 'blocked') {
+          var t = where + ': ' + (e.text || 'a key could not be opened.');
+          if (out.problems.indexOf(t) < 0) out.problems.push(t);
+        }
+      });
+    });
+    out.problems = out.problems.slice(0, 4);
+    return out;
+  }
+
+  var logic = { parseAddress: parseAddress, rowFor: rowFor, rowsFrom: rowsFrom, noticeFrom: noticeFrom, summaryOf: summaryOf, LABELS: LABELS };
+  if (node) { module.exports = logic; return; }
+  root.keoCxViewLogic = logic;
+
+  // ---- the page's own wiring: who is signed in, what was read, and for how long ----------------------------------------------------------
+  // The status reads every listed constellation's whole log from its host, so it is kept for a while and asked for at most once at a time: a world that
+  // asks in a loop is answered from here and the hosts are not read again. Opening the screen asks for a fresh one (maxAgeMs 0 is not allowed below SCREEN_MS).
+  var CACHE_MS = 5 * 60 * 1000, SCREEN_MS = 15 * 1000, RUN_MS = 45 * 1000;
+  var cache = null, inflight = null;       // { sid, at, view }   /  { sid, promise }
+
+  function who() { return root.keoIdentity && root.keoIdentity.sessionWorldKey(); }
+  function rules() { var hc = root.keoHostClient; return hc ? { nameError: hc.nameError, hostError: hc.hostError } : null; }
+  function ready() { return !!(root.keoCxList && root.keoCxOpen && root.keoEpochKeys && root.keoHostClient); }
+
+  // Reads the log of each listed constellation and says where this device stands. Needs a session, never the secret, never a prompt.
+  function read() {
+    var s = who();
+    if (!s) return Promise.reject(new Error('Sign in first.'));
+    if (!ready()) return Promise.reject(new Error('The code that reads constellations is not loaded.'));
+    var deadline = Date.now() + RUN_MS;
+    var live = function () { var c = who(); return !!c && c.key === s.key && Date.now() < deadline; };
+    return root.keoCxList.list().then(function (listed) {
+      return root.keoCxOpen.run({
+        dry: true, did: s.did, groups: listed, live: live,
+        read: function (g) { return root.keoHostClient.readConstellation({ host: g.host, name: g.name }); },
+        held: function (space) { return root.keoEpochKeys.epochs(space); },
+        reach: function (space, n, reasons) { return root.keoEpochKeys.reach(space, n, reasons); },
+        open: function () { return Promise.reject(new Error('A dry run opens nothing.')); }
+      }).then(function (report) {
+        var v = logic.rowsFrom(listed, report);
+        return { rows: v.rows, stopped: v.stopped, notice: logic.noticeFrom(v.rows), checkedAt: new Date().toISOString() };
+      });
+    });
+  }
+
+  // The status, from the cache when it is younger than maxAgeMs (never asked for less than SCREEN_MS, so a loop cannot read the hosts every time).
+  function survey(maxAgeMs) {
+    var s = who();
+    if (!s) return Promise.reject(new Error('Sign in first.'));
+    var age = Math.max(SCREEN_MS, maxAgeMs == null ? SCREEN_MS : maxAgeMs);
+    if (cache && cache.sid === s.did && Date.now() - cache.at < age) return Promise.resolve(cache.view);
+    if (inflight && inflight.sid === s.did) return inflight.promise;
+    var mine = { sid: s.did, promise: null };
+    mine.promise = read().then(function (view) {
+      if (inflight === mine) inflight = null;
+      var c = who();
+      if (c && c.did === mine.sid) cache = { sid: mine.sid, at: Date.now(), view: view };
+      return view;
+    }, function (e) { if (inflight === mine) inflight = null; throw e; });
+    inflight = mine;
+    return mine.promise;
+  }
+  function forget() { cache = null; }
+  // The status belongs to the session that read it: whoever signs in next must not be shown it.
+  if (root.keoIdentity && root.keoIdentity.onEnd) root.keoIdentity.onEnd(function () { cache = null; inflight = null; });
+
+  root.keoCxView = {
+    parse: function (text) { return logic.parseAddress(text, rules()); },
+    survey: survey,
+    forget: forget,
+    // What is known now WITHOUT asking any host: the last status, or null. Starts a read in the background when there is none or it is old, so the next
+    // answer is a real one. This is what a menu entry may ask as often as it likes.
+    notice: function () {
+      var s = who();
+      if (!s) return Promise.resolve(null);
+      if (!cache || cache.sid !== s.did || Date.now() - cache.at > CACHE_MS) survey(CACHE_MS).catch(function () {});
+      return Promise.resolve(cache && cache.sid === s.did ? { notice: cache.view.notice, checkedAt: cache.view.checkedAt } : { notice: null, checkedAt: null });
+    },
+    summary: logic.summaryOf,
+    // The status as an approval's own run found it (keo-identity.js approveGroupKeys): that run already read every listed constellation, so the screen is
+    // drawn from it and the hosts are not read a second time. null report (the run failed before it read anything): a fresh read instead.
+    fromRun: function (run) {
+      var s = who();
+      if (!s) return Promise.reject(new Error('Sign in first.'));
+      if (!run || !run.report) { forget(); return survey(0); }
+      return root.keoCxList.list().then(function (listed) {
+        var v = logic.rowsFrom(listed, run.report), view = { rows: v.rows, stopped: v.stopped, notice: logic.noticeFrom(v.rows), checkedAt: new Date().toISOString() };
+        var c = who();
+        if (c && c.did === s.did) cache = { sid: s.did, at: Date.now(), view: view };
+        return view;
+      });
+    },
+    add: function (text) {
+      var p = logic.parseAddress(text, rules());
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return root.keoCxList.add({ host: p.host, name: p.name }).then(function (added) { forget(); return { added: added, address: p.address }; });
+    },
+    remove: function (text) {
+      var p = logic.parseAddress(text, rules());
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return root.keoCxList.remove({ host: p.host, name: p.name }).then(function (removed) { forget(); return { removed: removed, address: p.address }; });
+    }
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

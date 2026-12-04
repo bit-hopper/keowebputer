@@ -35,11 +35,13 @@
   //   reach(space, n, reasons) -> a key for the caller to overwrite, or throws 'no-start' / 'not-reachable' / 'full' (keoEpochKeys.reach).
   //   open(item)     -> { how }. item: { space, epoch, body, sealedTo, download }. Opens the copy, keeps the key and overwrites it, all on the other side.
   //   live()         whether to go on (the session is the same and there is time).
+  //   dry            true: nothing is fetched or opened (`open` is never called, `got.copy` never asked); a copy made for this person that is not held
+  //                  comes out as state 'approve'. Still works out the keys that follow from one held (`reach`), which needs no secret.
   //   describe(err, o) the sentence for a copy that would not open; defaults to keo-cxready.js describeOpenFault.
   // }
   // -> { groups: [{ host, name, state, space?, error?, epochs: [{ epoch, state, how?, kind?, text? }] }], stopped: boolean }
   // Group states: 'ok' (read), 'plain' (not sealed: no keys), 'unreachable' (could not be read, `error` says why; `notFound` when the host has no such group).
-  // Epoch states: 'held' (this device had it), 'opened' (copy opened), 'reached' (worked out from the key before), 'not-in' (not made for this person),
+  // Epoch states: 'approve' (dry run only: a copy waits for the person's passkey), 'held' (this device had it), 'opened' (copy opened), 'reached' (worked out from the key before), 'not-in' (not made for this person),
   // 'blocked' (waits on an earlier key change that did not open), and for a copy that did not open the kinds of describeOpenFault: 'fault', 'wait',
   // 'disagree', 'identity', 'internal'; 'store' when this device could not keep the key.
   async function run(o) {
@@ -66,6 +68,13 @@
         if (have[ep.n]) { row.state = 'held'; continue; }
         if (ep.body.space !== info.cx) { row.state = 'fault'; row.kind = 'fault'; row.text = 'This key change is not for this group.'; gap = gap === null ? ep.n : gap; continue; }
         if (ep.sealedTo.indexOf(o.did) >= 0) {
+          // A dry run (the Constellations screen's status, which has no account secret) fetches and opens nothing: a copy made for this person that this
+          // device does not hold is said to need approval, and the later changes that need it wait on it as they do when an opening fails.
+          if (o.dry) {
+            row.state = 'approve'; row.kind = 'approve';
+            row.text = 'This device has not opened its copy of the group\'s key yet. Opening it asks for your passkey once.';
+            gap = gap === null ? ep.n : gap; continue;
+          }
           var dl;
           try { dl = await got.copy(ep.n); }
           catch (e) {
