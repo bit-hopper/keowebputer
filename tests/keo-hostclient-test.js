@@ -12,7 +12,7 @@
 //   C  a certificate for another host (and the shell's own certificate) is refused by the host; the same statement with the right certificate passes
 //   D  a second identity claiming a taken name is refused and changes nothing; the no-prompt certificate of an identity just made
 //   E  the pinned host key: a host that comes back with another key under the same address is refused before anything is sent
-//   F  what a host answers wrongly (a record signed by another key, for another identity, released, for another claim, expired, for another name;
+//   F  what a host answers wrongly (a record signed by another key, for another identity, released, for another claim, dated in the future, in the old format that carried an expiry, for another name;
 //      a host with no host record, a host record for another host, no host at all) is refused and kept nowhere, with a good fake as the control
 //   G  the bridge op: the question the shell asks (Cancel sends nothing, Claim sends), the kind of certificate is not the world's to choose, the
 //      answer has no keys in it, and removing the identity removes what was kept
@@ -59,9 +59,10 @@ async function fakeHost() {
       const chunks = []; req.on('data', (c) => chunks.push(c));
       req.on('end', async () => {
         const o = JSON.parse(Buffer.concat(chunks).toString('utf8')), h = o.msg.hello, now = Date.now(), m = F.mode;
-        const att = { v: 1, type: 'handle', host: F.host, name: m === 'wrongName' ? 'someotherna' : h.name, did: m === 'otherDid' ? 'did:keo:z:' + 'A'.repeat(43) : h.did,
+        const att = { v: m === 'oldFormat' ? 1 : 2, type: 'handle', host: F.host, name: m === 'wrongName' ? 'someotherna' : h.name, did: m === 'otherDid' ? 'did:keo:z:' + 'A'.repeat(43) : h.did,
           claim: m === 'otherClaim' ? 'A'.repeat(43) : await stmt.helloHash(h), seq: 1, status: m === 'released' ? 'released' : 'active',
-          time: new Date(m === 'expired' ? now - 8 * 86400000 : now).toISOString(), exp: new Date(m === 'expired' ? now - 86400000 : now + 7 * 86400000).toISOString() };
+          time: new Date(m === 'future' ? now + 86400000 : now).toISOString() };
+        if (m === 'oldFormat') att.exp = new Date(now + 7 * 86400000).toISOString();
         const sig = await hostkey.signHost((m === 'wrongKey' ? other : key).privateKey, 'handle', att);
         send(200, { ok: true, record: { attestation: att, sig }, address: att.name + '@' + F.host });
       });
@@ -73,8 +74,8 @@ async function fakeHost() {
       const chunks = []; req.on('data', (c) => chunks.push(c));
       req.on('end', async () => {
         const o = JSON.parse(Buffer.concat(chunks).toString('utf8')), h = o.msg.hello, now = Date.now(), m = F.relMode;
-        const att = { v: 1, type: 'handle', host: F.host, name: h.name, did: h.did, claim: await stmt.helloHash(h), seq: m === 'old' ? 1 : 2,
-          status: m === 'notReleased' ? 'active' : 'released', time: new Date(now).toISOString(), exp: new Date(now + 7 * 86400000).toISOString() };
+        const att = { v: 2, type: 'handle', host: F.host, name: h.name, did: h.did, claim: await stmt.helloHash(h), seq: m === 'old' ? 1 : 2,
+          status: m === 'notReleased' ? 'active' : 'released', time: new Date(now).toISOString() };
         const sig = await hostkey.signHost((m === 'wrongKey' ? other : key).privateKey, 'handle', att);
         send(200, { ok: true, record: { attestation: att, sig }, address: att.name + '@' + F.host });
       });
@@ -225,7 +226,7 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     check('...and none of the name, the host, the DID, the host key or a field name can be read from it', words.every((w) => !holds(rawRec.ct, w) && !holds(rawRec.iv, w)), words.filter((w) => holds(rawRec.ct, w)));
     check('...the scan finds them in the same data when it is NOT sealed (the control)', words.slice(0, 3).every((w) => holds(Buffer.from(JSON.stringify({ a: 'alice@' + H.host, d: DID1 })), w)));
     r = await inPage(page, () => window.keoHostClient.records());
-    check('the kept names are listed, public data only', r.ok && r.r.length === 1 && r.r[0].address === 'alice@' + H.host && JSON.stringify(Object.keys(r.r[0]).sort()) === '["address","did","exp","host","keptAt","name","seq","status","time"]', r);
+    check('the kept names are listed, public data only', r.ok && r.r.length === 1 && r.r[0].address === 'alice@' + H.host && JSON.stringify(Object.keys(r.r[0]).sort()) === '["address","did","host","keptAt","name","seq","status","time"]', r);
 
     // a second name of the same identity: the host refuses; the certificate is kept for the session so no new prompt
     s0 = await signCount();
@@ -372,7 +373,7 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     // ============================================================ F
     phase = 'F';
     const modes = [['good', true, null], ['wrongKey', false, /not signed by the key pinned/], ['otherDid', false, /another identity/], ['released', false, /not an active/],
-      ['otherClaim', false, /claim other than the one sent/], ['expired', false, /expired|bad dates/], ['wrongName', false, /another address/]];
+      ['otherClaim', false, /claim other than the one sent/], ['future', false, /future/], ['oldFormat', false, /not a handle record/], ['wrongName', false, /another address/]];
     let n = 0, kept = (await inPage(page, () => window.keoHostClient.records())).r.length;
     for (const [mode, good, re] of modes) {
       F.mode = mode; const name = 'fake' + (n++) + 'name';
@@ -439,9 +440,9 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     check('Claim: the name is claimed on that host', r.ok && r.r.address === 'carl@' + H3.host && r.r.did === DID2 && H3.store.handle('carl') && H3.store.handle('carl').did === DID2, r);
     check('the world asked for the no-prompt certificate and did NOT get it: a passkey prompt was spent and the certificate carries its signature', (await signCount()) - s0 === 1
       && !!(await (await fetch(H3.url + '/.well-known/keo/id/carl')).json()).record.claim.bundle.cert.assertion);
-    check('the answer the world gets is the public summary only (no key, no certificate, no log)', r.ok && JSON.stringify(Object.keys(r.r).sort()) === '["address","did","exp","host","keptAt","name","seq","status","time"]', r.ok && Object.keys(r.r));
+    check('the answer the world gets is the public summary only (no key, no certificate, no log)', r.ok && JSON.stringify(Object.keys(r.r).sort()) === '["address","did","host","keptAt","name","seq","status","time"]', r.ok && Object.keys(r.r));
     r = await keoCall(frame, 'host.records', {});
-    check('host.records lists what is kept, with the same public fields', r.ok && r.r.some((x) => x.address === 'carl@' + H3.host) && r.r.every((x) => JSON.stringify(Object.keys(x).sort()) === '["address","did","exp","host","keptAt","name","seq","status","time"]'), r);
+    check('host.records lists what is kept, with the same public fields', r.ok && r.r.some((x) => x.address === 'carl@' + H3.host) && r.r.every((x) => JSON.stringify(Object.keys(x).sort()) === '["address","did","host","keptAt","name","seq","status","time"]'), r);
     // giving a name back through the bridge: the same gate as a claim
     const postsBeforeRel = postsH3.n;
     r = await keoCall(frame, 'host.release', { address: 'admin@' + H3.host });

@@ -21,11 +21,12 @@
 // WHAT IS KEPT. One record per identity, sealed under the identity's world key (AES-GCM, the identity as additional data, so it cannot be
 // moved to another identity), IndexedDB `keo-hostclient`: the pinned host keys and, per address, the host's answer with the claim it rests on
 // (a reader needs both to check the binding with no call to the host). The simplest thing that follows the other stores (keo-profile.js); not
-// a design for many hosts or for refreshing a record that expires (a record lives a week; asking the host again is not built).
+// a design for many hosts. A record has NO expiry (version 1 had one and stopped verifying a week after the claim; version 2, 2026-12-03, has
+// none): what the host says NOW is asked of the host, live, and a kept record is only what the host said at its `time`.
 //
 // RELEASING a name is the same statement with another purpose (keo-host-release), sent to /handles/release; the host's answer must say
-// `released` and be newer than the kept record, and then the kept record is removed. REFRESHING a record that is about to expire is a claim of the
-// same name again (the host takes it from the identity that holds it and raises the sequence number): `claim` does it, nothing here asks for it.
+// `released` and be newer than the kept record, and then the kept record is removed. There is nothing to refresh: a claim of a name this identity
+// already holds only raises the sequence number.
 //
 // NOT HERE: a screen, one prompt for a list of hosts (a certificate here names one host), the mailbox.
 (function (root) {
@@ -35,7 +36,7 @@
 
   var CLAIM_PURPOSE = 'keo-host-claim', RELEASE_PURPOSE = 'keo-host-release', ATT_PURPOSE = 'handle', HOST_LABEL = 'keo/host/v1';
   var FETCH_MS = 15000, MAX_TEXT = 1024 * 1024, REUSE_MS = 5 * 60 * 1000;
-  var ATT_TTL_MS = 7 * 24 * 60 * 60 * 1000, SKEW_MS = 2 * 60 * 1000;
+  var ATT_VERSION = 2, SKEW_MS = 2 * 60 * 1000;
 
   // ---- names and hosts: the rules of keo-server lib/names.js, which a host applies to what it receives. A name or host this file lets
   //      through and the host refuses costs a prompt for nothing. The browser test compares the two on a table of inputs.
@@ -185,7 +186,7 @@
   // What the world may be told about a kept record: no keys, no log.
   function publicView(address, e) {
     var a = e.attestation;
-    return { address: address, host: a.host, name: a.name, did: a.did, status: a.status, seq: a.seq, time: a.time, exp: a.exp, keptAt: e.keptAt };
+    return { address: address, host: a.host, name: a.name, did: a.did, status: a.status, seq: a.seq, time: a.time, keptAt: e.keptAt };
   }
 
   // ---- the certificate for a host, kept in memory for the session
@@ -214,17 +215,16 @@
   // pinned? Throws a sentence when not.
   async function judge(rec, o) {
     var a = rec && rec.attestation, want = o.status || 'active';
-    if (!a || typeof a !== 'object' || a.v !== 1 || a.type !== 'handle' || typeof rec.sig !== 'string') throw fail('The host\'s answer is not a handle record.');
+    if (!a || typeof a !== 'object' || a.v !== ATT_VERSION || a.type !== 'handle' || typeof rec.sig !== 'string') throw fail('The host\'s answer is not a handle record.');
     if (a.host !== o.host || a.name !== o.name) throw fail('The host\'s record is for another address.');
     if (a.did !== o.did) throw fail('The host\'s record is for another identity.');
     if (a.status !== want) throw fail(want === 'active' ? 'The host\'s record is not an active one.' : 'The host\'s record does not say the name was given back.');
     if (!Number.isInteger(a.seq) || a.seq < 1) throw fail('The host\'s record has a bad sequence number.');
     if (o.minSeq !== undefined && !(a.seq > o.minSeq)) throw fail('The host\'s record is not newer than the one kept.');
     if (!(await verifyHost(o.hostKey, ATT_PURPOSE, a, rec.sig))) throw fail('The host\'s record is not signed by the key pinned for that host.');
-    var t = Date.parse(a.time), exp = Date.parse(a.exp), now = Date.now();
-    if (!(t > 0) || !(exp > t) || exp - t > ATT_TTL_MS) throw fail('The host\'s record has bad dates.');
+    var t = Date.parse(a.time), now = Date.now();
+    if (!(t > 0)) throw fail('The host\'s record has bad dates.');
     if (t > now + SKEW_MS) throw fail('The host\'s record is dated in the future (check the clock).');
-    if (!(exp > now)) throw fail('The host\'s record has already expired (check the clock).');
     if (a.claim !== kd.b64u(await kd.eventHash(o.hello))) throw fail('The host\'s record rests on a claim other than the one sent.');
     return a;
   }

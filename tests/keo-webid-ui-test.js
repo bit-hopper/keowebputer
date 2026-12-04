@@ -7,11 +7,11 @@
 //     button, the sentence about the passkey;
 //   - Claim with nothing typed says so and sends nothing; a claim answered No by the person (in the shell's own question, outside the world)
 //     sends nothing and says so in plain words, not as an error; a claim answered Yes lists the webID, and the profile window behind lists it too;
-//   - the shell's question names the address and the host; the host's own record is what the list shows (held, good until a date);
+//   - the shell's question names the address and the host; the host's own record is what the list shows (held, since a date);
 //   - a second webID on the same host is refused by the host and the refusal is shown as the host said it, in the error colour, the list unchanged;
 //   - Give back: No keeps it, Yes removes it from the list and from the profile window behind; the shell holds nothing for it any more;
-//   - a record whose date has passed is said so ("Record ran out"), and one ending within a day is said to be ending (a record made old by
-//     the test, in the window's own words; the shell's record is not touched);
+//   - a record has no expiry: one made a year old by the test (in the window's own copy; the shell's record is not touched) is still "Held",
+//     says since when, and nothing in the window speaks of ending, running out or renewing;
 //   - nothing in the window asked the network for anything outside the package or the hosts this test started.
 // NOT covered: a real authenticator (a virtual one shows no prompt timing), a host on a real network or over TLS (http on 127.0.0.1 only), the
 // desktop app, a headed run, a second identity, a very long list (the list scrolls after three rows: only its look is set, not run).
@@ -140,7 +140,7 @@ const typeInto = async (page, frame, name, text) => { await click(page, await pa
     check('answering Yes lists the webID, with the host\'s record behind it', !!w && w.items[0] === 'maya@' + H.host && w.texts.indexOf('maya@' + H.host) >= 0 && w.texts.indexOf('Held') >= 0 && posts === before + 1, w);
     check('the note says it is theirs and the fields are ready for the next one', !!w && /maya@.* is yours/.test(w.note || '') && w.fields.name === '', w);
     const recs = await keoCall(frame, 'host.records', {});
-    check('the shell holds exactly that record, active, with a date a week away', recs.ok && recs.r.length === 1 && recs.r[0].address === 'maya@' + H.host && recs.r[0].status === 'active' && Date.parse(recs.r[0].exp) - Date.now() > 6 * 86400000, recs);
+    check('the shell holds exactly that record, active, dated now and with no expiry', recs.ok && recs.r.length === 1 && recs.r[0].address === 'maya@' + H.host && recs.r[0].status === 'active' && Math.abs(Date.now() - Date.parse(recs.r[0].time)) < 5 * 60000 && !('exp' in recs.r[0]), recs);
     pr = await until(async () => { const r = await readWin(frame, PROF); return r && r.texts.indexOf('maya@' + H.host) >= 0 ? r : null; }, 20000);
     check('the profile window behind lists it too, as held', !!pr && pr.texts.indexOf('Held') >= 0 && pr.texts.indexOf('None yet') < 0, pr && pr.texts);
     await page.screenshot({ path: path.join(WORK, 'webid-2-held.png') });
@@ -158,8 +158,8 @@ const typeInto = async (page, frame, name, text) => { await click(page, await pa
     await page.screenshot({ path: path.join(WORK, 'webid-3-refused.png') });
 
     phase = '4b the same name again';
-    // the shell's own words say a record is refreshed by claiming the same name again; this is what the window does with it
-    const seqBefore = recs2.r[0].seq, expBefore = Date.parse(recs2.r[0].exp);
+    // claiming a name this identity already holds goes to the host again and raises the sequence number; this is what the window does with it
+    const seqBefore = recs2.r[0].seq, timeBefore = Date.parse(recs2.r[0].time);
     const noteBefore = w.note;
     await typeInto(page, frame, 'webidName', 'maya');
     await typeInto(page, frame, 'webidHost', H.host);
@@ -170,17 +170,18 @@ const typeInto = async (page, frame, name, text) => { await click(page, await pa
     const recs2b = await keoCall(frame, 'host.records', {});
     note('claiming the same name again: note "' + (w && w.note) + '", seq ' + seqBefore + ' -> ' + (recs2b.ok && recs2b.r[0] && recs2b.r[0].seq) + ', host posts +' + (posts - beforeAgain));
     check('claiming the name this identity already holds goes to the host again and keeps one entry in the list', !!w && posts === beforeAgain + 1 && w.items.length === 1 && recs2b.ok && recs2b.r.length === 1, [w && w.note, recs2b]);
-    check('...and the record is the host\'s newer answer (a higher sequence number, a date no earlier)', recs2b.ok && recs2b.r[0].seq > seqBefore && Date.parse(recs2b.r[0].exp) >= expBefore, recs2b.ok && recs2b.r[0]);
+    check('...and the record is the host\'s newer answer (a higher sequence number, a date no earlier)', recs2b.ok && recs2b.r[0].seq > seqBefore && Date.parse(recs2b.r[0].time) >= timeBefore && !('exp' in recs2b.r[0]), recs2b.ok && recs2b.r[0]);
 
     phase = '5 a record that is old';
-    // age the record in the window's own copy only (the shell's record is not touched): ends within a day, then ran out
-    const aged = (ms) => frame.evaluate(([src, d]) => { const w = (new Function('return ' + src))(); w._items = w._items.map((r) => Object.assign({}, r, { exp: new Date(Date.now() + d).toISOString() })); w._render(); }, [WEBID, ms]);
-    await aged(3 * 3600 * 1000); await sleep(400);
+    // age the record in the window's own copy only (the shell's record is not touched): a year old, then a day old
+    const aged = (ms) => frame.evaluate(([src, d]) => { const w = (new Function('return ' + src))(); w._items = w._items.map((r) => Object.assign({}, r, { time: new Date(Date.now() - d).toISOString() })); w._render(); }, [WEBID, ms]);
+    const WORDS = /ends soon|ran out|renew|refresh|expire|good until/i;
+    await aged(400 * 86400000); await sleep(400);
     w = await readWin(frame, WEBID);
-    check('a record ending within a day is said to end soon', w.texts.indexOf('Record ends soon') >= 0 && w.texts.indexOf('Held') < 0, w.texts);
-    await aged(-86400000); await sleep(400);
+    check('a record a year old is still held, says since when, and speaks of no end, no running out and no renewing', w.texts.indexOf('Held') >= 0 && w.texts.some((t) => /^· since [A-Z][a-z]{2} [0-9]{1,2}$/.test(t)) && !w.texts.some((t) => WORDS.test(t)), w.texts);
+    await aged(3600 * 1000); await sleep(400);
     w = await readWin(frame, WEBID);
-    check('a record whose date has passed is said to have run out, and nothing offers to renew it', w.texts.indexOf('Record ran out') >= 0 && !w.texts.some((t) => /renew|refresh/i.test(t)), w.texts);
+    check('a record an hour old reads the same way', w.texts.indexOf('Held') >= 0 && !w.texts.some((t) => WORDS.test(t)), w.texts);
     await frame.evaluate((src) => { (new Function('return ' + src))().load(); }, WEBID);
     w = await until(async () => { const r = await readWin(frame, WEBID); return r && r.texts.indexOf('Held') >= 0 ? r : null; }, 8000);
     check('read again from the shell, it is held as before', !!w, w && w.texts);
