@@ -1,0 +1,198 @@
+// Making, joining and adding people to a constellation, and giving out its key: the shell's WRITING side (the reading side is keo-cxlog.js / keo-cxview.js).
+// Loaded as a plain script in the shell page (window.keoCxWrite) and require()d by tests/keo-cxwrite-test.js, which runs the rules below against stand-ins.
+//
+// What it decides, and what it does not. It decides WHETHER an event may be sent (a name that is free, a person who may do it, a mail key where the host will
+// ask for one) and says why not in plain words BEFORE a passkey is asked, and it makes the key change that follows a private constellation's genesis, an add
+// or a departure. Signing, sending and checking the host's receipt are keo-hostclient.js `sendEvent`; the plain-words question the person answers first is the
+// bridge op's (shell.js), as for claiming a name. The host re-checks every rule here (keo-server lib/clog.js `judge`), so a rule this file gets wrong costs a
+// refusal from the host, never a wrong log.
+//
+// Four acts, each one request of the person:
+//   create    a constellation: the genesis, and for a private one its first key change (so ONE passkey prompt covers both: the certificate for the host is kept
+//             for the session). If the genesis is taken and the key change then fails, the constellation exists with no key and says so; `keychange` makes it.
+//   join      an OPEN constellation, as oneself.
+//   invite    a friend (somebody this device holds as a friend: the log book has their identity log, which a private constellation needs for their mail key).
+//   keychange the key change the log says is due, for an owner or an admin: 'create' (the first key), 'add' (stepped on from the key held, sealed to the people
+//             added since) or 'remove' (a FRESH key for everybody left). Never made by itself: it needs a prompt for the certificate in most sessions anyway.
+// A person who is not registered with the host (has no name there) CAN be added or can join: the host asks for a verified identity log and a device certificate,
+// not for a name. Who may do what, a private constellation's mail-key rule and the cap of 300 are the host's, copied in keo-cxstate.js.
+//
+// A key is never handed to the world and never kept here: it is made by keo-epoch.js makeEpoch, kept by keo-epochkeys.js `put` only AFTER the host took the key
+// change, and overwritten when this file is done with it.
+(function (root, factory) {
+  var node = typeof module === 'object' && module.exports;
+  var api = factory(node ? require('./keo-did.js') : root.keoDid);
+  if (node) module.exports = api; else root.keoCxWrite = api.make(api.pageDeps(root));
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (kd) {
+  'use strict';
+
+  var JOINS = ['open', 'invite'];
+  function say(m) { return new Error(m); }
+  function sentenceOf(e, fallback) { return e && typeof e.message === 'string' && e.message ? e.message : fallback; }
+  function wipe(b) { if (b && b.fill) b.fill(0); }
+  function mayChangeKey(me) { return !!me && (me.role === 'owner' || me.role === 'admin'); }
+
+  // d: the pieces this file works with (the page's are in pageDeps; the tests give stand-ins).
+  //   self() -> { did, label }         parse(text) -> { ok, host, name, address } | { ok: false, error }        nameError(n), hostError(h) -> sentence | null
+  //   read({ host, name }) -> { reader, copy } or rejects (`notFound` when the host has none)       send(args) -> { id, seq, cx }   (hostclient sendEvent)
+  //   ownLog() -> this identity's log        bookLog(did) -> the log book's verified log of somebody, or null        friend(did) -> { did, name } | null
+  //   prepare() (optional: makes `friend` ready)   canPublishOwn() -> boolean             keys: { put(space, epoch, bytes), get(space, epoch) }     list: { add({ host, name }) }     changed()
+  //   epoch: keo-epoch.js        ready: keo-cxready.js
+  function make(d) {
+    async function lookup(host, name) {
+      try { return { exists: true, got: await d.read({ host: host, name: name }) }; }
+      catch (e) { if (e && e.notFound) return { exists: false }; throw e; }
+    }
+    // Reads a constellation that must be there.
+    async function mustRead(p) {
+      try { return await d.read({ host: p.host, name: p.name }); }
+      catch (e) {
+        if (e && e.notFound) throw say('The host ' + p.host + ' has no constellation named ' + p.name + '. Check the address with the person who gave it to you.');
+        throw e;
+      }
+    }
+    async function ownKey(me) {
+      var r = await d.ready.addCheck(me.did, { logOf: function () { return d.ownLog(); }, self: me.did, canPublishOwn: await d.canPublishOwn() });
+      if (!r.ok) throw say(r.sentence);
+      return r.encryption;
+    }
+    async function kept(p) {
+      try { await d.list.add({ host: p.host, name: p.name }); d.changed(); return null; }
+      catch (e) { return 'It could not be put on your list: ' + sentenceOf(e, 'this device could not keep it.'); }
+    }
+
+    // Makes the key change `plan` describes and sends it; keeps the key AFTER the host took it. o: { host, name, cx, plan, recipients, via? }.
+    // plan = { reason: 'create' | 'add' | 'remove', epoch, prev, history }; recipients as keo-epoch.js makeEpoch wants them.
+    async function giveKey(o) {
+      var p = o.plan, previous = null, made = null;
+      try {
+        if (p.reason === 'add' || (p.history && p.epoch > 1)) {
+          previous = await d.keys.get(o.cx, p.epoch - 1);
+          if (!previous) throw say('This device does not hold the group\'s current key yet. Open the keys that wait for you first (Approve), then try again.');
+        }
+        made = await d.epoch.makeEpoch({ space: o.cx, epoch: p.epoch, prev: p.prev, reason: p.reason, history: !!p.history, previousKey: previous || undefined, recipients: o.recipients });
+        await d.send({ host: o.host, name: o.name, type: 'epoch', cx: o.cx, body: made.body, copies: made.copies, via: o.via });
+        try { await d.keys.put(o.cx, p.epoch, made.key); }
+        catch (e) { throw say('The host took the key change, but this device could not keep the key (' + sentenceOf(e, 'it could not be stored') + '). Open the keys that wait for you (Approve) to get it back.'); }
+      } finally { wipe(previous); if (made) wipe(made.key); }
+    }
+
+    // args: { name, host, join: 'open' | 'invite', sealed?, history?, via? }
+    // -> { address, cx, sealed, keyed, problem }. `keyed` is false for a private one whose key change failed (`problem` says why; the constellation exists).
+    async function create(args) {
+      var me = await d.self(), a = args || {};
+      var name = String(a.name == null ? '' : a.name).trim().toLowerCase(), host = String(a.host == null ? '' : a.host).trim().toLowerCase();
+      var why = d.nameError(name) || d.hostError(host);
+      if (why) throw say(why);
+      if (JOINS.indexOf(a.join) < 0) throw say('Say whether anyone may join or only the people you add.');
+      var sealed = a.sealed === true, history = a.history === true;
+      if (history && !sealed) throw say('Only a private constellation can let new people read what came before.');
+      if ((await lookup(host, name)).exists) throw say('The host ' + host + ' already has a constellation named ' + name + '.');
+      var mine = sealed ? await ownKey(me) : null;
+      var policy = { join: a.join };
+      if (sealed) { policy.sealed = true; if (history) policy.history = true; }
+      var g = await d.send({ host: host, name: name, type: 'genesis', cx: null, body: { name: name, host: host, policy: policy }, via: a.via });
+      var out = { address: host + '/c/' + name, cx: g.cx, sealed: sealed, keyed: false, problem: null };
+      var listed = await kept({ host: host, name: name });
+      if (!sealed) { out.problem = listed; return out; }
+      try {
+        await giveKey({ host: host, name: name, cx: g.cx, plan: { reason: 'create', epoch: 1, prev: null, history: history }, recipients: [{ did: me.did, encryption: mine }], via: a.via });
+        out.keyed = true;
+        d.changed();
+        out.problem = listed;
+      } catch (e) {
+        out.problem = 'The constellation was made, but its key was not: ' + sentenceOf(e, 'the key could not be made.') + ' Nobody can post until a key is made. Give the key from the Constellations window to try again.';
+      }
+      return out;
+    }
+
+    // args: { address, via? } -> { address, cx, sealed, already, problem }
+    async function join(args) {
+      var me = await d.self(), p = d.parse(args && args.address);
+      if (!p.ok) throw say(p.error);
+      var got = await mustRead(p), info = got.reader.info();
+      if (info.members[me.did]) return { address: p.address, cx: info.cx, sealed: !!info.policy.sealed, already: true, problem: await kept(p) };
+      if (info.policy.join !== 'open') throw say('This constellation is joined by invitation. Ask its owner or an admin to add you.');
+      var sealed = !!info.policy.sealed;
+      if (sealed) await ownKey(me);
+      await d.send({ host: p.host, name: p.name, type: 'member-join', cx: info.cx, body: {}, via: args.via });
+      return { address: p.address, cx: info.cx, sealed: sealed, already: false, problem: await kept(p) };
+    }
+
+    // args: { address, did, via? } -> { address, did, name, sealed }. `did` must be a friend: the person picked a friend, and a private constellation needs
+    // the friend's identity log (for their mail key), which the log book holds for friends only.
+    async function invite(args) {
+      var me = await d.self(), p = d.parse(args && args.address), did = args && args.did;
+      if (!p.ok) throw say(p.error);
+      if (typeof did !== 'string' || !kd.parseDid(did)) throw say('That is not somebody who can be added.');
+      if (d.prepare) await d.prepare();
+      var friend = d.friend(did);
+      if (!friend) throw say('Only a friend you have added can be added to a constellation from here.');
+      var got = await mustRead(p), info = got.reader.info();
+      if (!mayChangeKey(info.members[me.did])) throw say('Only an owner or an admin may add somebody.');
+      var who = friend.name || 'That friend';
+      if (info.members[did]) throw say(who + ' is already in.');
+      var sealed = !!info.policy.sealed;
+      if (sealed) {
+        var k = await d.ready.addCheck(did, { logOf: function (x) { return d.bookLog(x); }, self: me.did, nameOf: function () { return friend.name || null; } });
+        if (!k.ok) throw say(k.sentence);
+      }
+      await d.send({ host: p.host, name: p.name, type: 'member-add', cx: info.cx, body: { did: did, role: 'member' }, via: args.via });
+      d.changed();
+      return { address: p.address, did: did, name: friend.name || '', sealed: sealed };
+    }
+
+    // The key change the log says is due. args: { address, via? } -> { address, due: false } | { address, due: true, reason, people }
+    async function keychange(args) {
+      var me = await d.self(), p = d.parse(args && args.address);
+      if (!p.ok) throw say(p.error);
+      var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan();
+      if (!plan.sealed) throw say('This constellation is not private, so it has no key.');
+      if (!plan.due) return { address: p.address, due: false };
+      if (!mayChangeKey(info.members[me.did])) throw say('Only an owner or an admin may give out the key.');
+      if (d.prepare) await d.prepare();
+      var chk = await d.ready.check(plan, {
+        logOf: function (x) { return x === me.did ? d.ownLog() : (reader.logOf(x) || d.bookLog(x)); },
+        self: me.did, nameOf: function (x) { var f = d.friend(x); return f && f.name ? f.name : null; }, canPublishOwn: await d.canPublishOwn()
+      });
+      if (!chk.ok) throw say(chk.sentence);
+      await giveKey({ host: p.host, name: p.name, cx: info.cx, plan: plan, recipients: chk.recipients, via: args.via });
+      d.changed();
+      return { address: p.address, due: true, reason: plan.reason, people: plan.sealedTo.length };
+    }
+
+    // null, or the sentence for why this person cannot make or join a private constellation (their own identity has no mail key). Reads nothing from a host.
+    async function sealProblem() {
+      var me = await d.self();
+      try { await ownKey(me); return null; } catch (e) { return sentenceOf(e, 'This identity cannot be given a private constellation\'s key.'); }
+    }
+
+    return { create: create, join: join, invite: invite, keychange: keychange, sealProblem: sealProblem };
+  }
+
+  // The page's pieces, looked up when they are used (a file that loads later is found then).
+  function pageDeps(root) {
+    var hc = function () { return root.keoHostClient; };
+    return {
+      self: function () { return root.keoIdentity.current().then(function (c) { if (!c) throw new Error('Sign in first.'); return { did: c.did, label: c.label }; }); },
+      parse: function (t) { return root.keoCxView.parse(t); },
+      nameError: function (n) { return hc().nameError(n); },
+      hostError: function (h) { return hc().hostError(h); },
+      read: function (a) { return hc().readConstellation(a); },
+      send: function (a) { return hc().sendEvent(a); },
+      ownLog: function () { return root.keoIdentity.deviceProof().then(function (p) { return { inception: p.inception, sigs: p.sigs, events: p.events || [] }; }); },
+      bookLog: function (did) { return root.keoWiki.store().logOf(did); },
+      // the friend book is read into memory once per session: `prepare` makes sure it is, and `friend` then answers at once
+      prepare: function () { return root.keoContacts.ensure(); },
+      friend: function (did) { var c = root.keoContacts; return c && c.isAdded(did) ? c.get(did) : null; },
+      canPublishOwn: function () { return root.keoIdentity.mailKeyState().then(function (s) { return !!s.canPublish; }); },
+      keys: { put: function (s, e, b) { return root.keoEpochKeys.put(s, e, b); }, get: function (s, e) { return root.keoEpochKeys.get(s, e); } },
+      list: { add: function (g) { return root.keoCxList.add(g); } },
+      changed: function () { if (root.keoCxView) root.keoCxView.forget(); },
+      get epoch() { return root.keoEpoch; },
+      get ready() { return root.keoCxReady; }
+    };
+  }
+
+  return { make: make, pageDeps: pageDeps };
+});

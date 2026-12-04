@@ -96,6 +96,7 @@ const START = Date.now() - HOUR;
     ok('only the two key changes made for A had a copy asked for (the host was not asked for the steps)', eq(dev.log.copyAsked, [1, 3]) && eq(dev.log.opened, [1, 3]));
     ok('every key the open function made was overwritten after it was kept', dev.log.wiped === 2);
     ok('the report names the space the log reads as and the host and name that were read', rep.groups[0].space === S.h.cx && rep.groups[0].host === HOST && rep.groups[0].name === 'garden');
+    ok('the report says what A is in the group (a member, not an owner) and that no key change is due (the log is current)', rep.groups[0].role === 'member' && rep.groups[0].due === undefined, [rep.groups[0].role, rep.groups[0].due]);
     const again = await go(dev);
     ok('a second sign-in finds all four held, asks the host for no copy and opens nothing', eq(states(again), ['held', 'held', 'held', 'held']) && dev.log.copyAsked.length === 2 && dev.log.opened.length === 2);
   });

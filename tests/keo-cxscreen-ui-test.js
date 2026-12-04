@@ -4,8 +4,8 @@
 // in some of them (the wire test, keo-cxview-wire-test.js, covers the bridge ops one by one; this one is about what a person sees and does).
 // What is looked at:
 //   - the entry "Constellations ..." is in the TOP level of the menu, right after "Friends ...", and not in the Identity submenu; the window opens from it; its frame
-//     (the profile's pink, title "Constellations"), an empty list that says so, one address field, a green Add button, the sentence that adding does not
-//     make anyone a member;
+//     (the profile's pink, title "Constellations"), an empty list that says so, one address field with three buttons (Add and Join pink, Make green) and the
+//     choices Make asks for, the sentence that adding does not make anyone a member;
 //   - Add with nothing typed says so and asks nothing; a webID typed where an address belongs is refused in words, with no question;
 //   - Add asks the shell's own question naming the address as the shell read it (outside the window); No lists nothing and says "Nothing was sent" without
 //     calling it an error, and what was typed stays; Yes lists the constellation, clears the field, and the window reads its state;
@@ -23,6 +23,12 @@
 //   - the dot on the identity entry in the menu bar follows the number of constellations that wait, and the menu entry says "(n waiting)" (needs the
 //     MenuBarEntry change in the package's boot bundle: when it is not there those checks are reported as NOT RUN, not as passed);
 //   - nothing in the window asked the network for anything outside the package and the host this test started, and the host was sent no POST.
+//   - WRITING (phase 8), by real clicks: the form's buttons and choices sit inside the window and overlap nothing; Make with nothing typed, or with an address that
+//     is not host/c/name, says so and asks nothing; "Private" makes "New people read the past" available; Make asks the shell's question (naming the address, who may
+//     join, private, the past) and makes a private, invitation-only constellation, whose row reads "Keys open" with an "Add a friend" button and no "Give the key";
+//     "Add a friend" lists the friends the person added, choosing one asks the shell's question naming the friend by the name chosen, and adding makes the row read
+//     "The key is due" in its own group with a green "Give the key"; that gives out the key (the friend's copy opens, in Node, to the key the page holds) and the
+//     row goes back to "Keys open"; Join of a constellation Node made says the person joined; the page's POSTs to the host are counted.
 // NOT covered: a real authenticator (a virtual one shows no prompt timing), a host on a real network or over TLS, the desktop app, a headed run, a
 // list long enough to scroll (only its look is set), Enter in the address field (it does not submit: a known gap, like the webIDs window's).
 // Needs a package whose kernel files hold LocalConstellations and the cx* methods of LocalIdentity, and the shell files of the screen.
@@ -37,7 +43,7 @@ const { chromium } = require(path.join(REPO, 'node_modules', 'playwright-core'))
 const { start } = require(path.join(SERVER, 'lib', 'server.js'));
 const { idOfPackage } = require('./two-origins.js');
 const sh = (f) => require(path.join(REPO, 'shell', f));
-const kd = sh('keo-did.js'), ep = sh('keo-epoch.js');
+const kd = sh('keo-did.js'), ep = sh('keo-epoch.js'), cl = sh('keo-cxlog.js');
 const F = require('./cxlog-fixtures.js');
 const ID = idOfPackage(EXT);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -94,10 +100,26 @@ const readWin = (frame) => frame.evaluate((src) => {
   const note = g('cxNote'), strip = g('cxNotice');
   const waiting = w._notice ? w._notice.waiting : 0;
   return { title: w.getTitle ? w.getTitle() : null, texts, rows, busy: !!w._busy, items: w._items && w._items.map((r) => r.address), winFill: fillOf(w),
-    address: g('cxAddress') ? g('cxAddress').textString : undefined, addFill: fillOf(g('cxAdd')), openFill: fillOf(g('cxOpenKeys')),
+    address: g('cxAddress') ? g('cxAddress').textString : undefined, addFill: fillOf(g('cxAdd')), addBorder: g('cxAdd') && g('cxAdd').getBorderColor ? String(g('cxAdd').getBorderColor()) : null, makeFill: fillOf(g('cxMake')), openFill: fillOf(g('cxOpenKeys')),
     note: note ? note.textString : null, noteColor: css(note, 'color'), noteBox: box(note), strip: !!strip, waiting, sections, openBtns, openInk, openText,
     paneBox: box(t), closeBox: box(g('cxClose')), listBox: box(g('cxList')), winBox: box(w), addBox: box(g('cxAddress')) };
 }, WIN);
+// the form of the window (address field, Add / Join / Make, the choices Make asks for, the note, Close): where each is, its fill and border, its label
+const FORM = ['cxAddress', 'cxAdd', 'cxJoin', 'cxMake', 'cxJoinOpen', 'cxJoinInvite', 'cxPrivate', 'cxHistory', 'cxNote', 'cxClose'];
+const readForm = (frame) => frame.evaluate(([src, names]) => {
+  const w = (new Function('return ' + src))(); if (!w) return null;
+  const t = w.targetMorph, g = (n) => t.get(n);
+  const box = (m) => { const n = m && m.renderContext && m.renderContext().shapeNode; if (!n) return null; const b = n.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height, r: b.right, b: b.bottom }; };
+  const col = (c) => (c && c.toString ? c.toString() : null);
+  const out = { pane: box(t), win: box(w), parts: {}, sections: [] };
+  names.forEach((n) => { const m = g(n); out.parts[n] = m ? { box: box(m), fill: col(m.getFill && m.getFill()), border: col(m.getBorderColor && m.getBorderColor()), label: m.label ? m.label.textString : (m.textString || null) } : null; });
+  const list = g('cxList'); (list ? list.submorphs : []).forEach((k) => { if (k.name === 'cxSectionTitle') out.sections.push(k.textString.trim()); });
+  return out;
+}, [WIN, FORM]);
+const overlapping = (parts, names) => { const bad = []; for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) { const a = parts[names[i]] && parts[names[i]].box, b = parts[names[j]] && parts[names[j]].box; if (a && b && a.x < b.r - 0.5 && b.x < a.r - 0.5 && a.y < b.b - 0.5 && b.y < a.b - 0.5) bad.push(names[i] + ' x ' + names[j]); } return bad; };
+// a button on a row (by name and the row's address) and an item of the menu the "Add a friend" button opens
+const rowBtnRect = (frame, name, address) => rectOf(frame, (s) => { const w = (new Function('return ' + s.win))(); if (!w) return null; let hit = null; (function walk(m) { if (hit) return; if (m.name === s.name && m._address === s.address) hit = m; (m.submorphs || []).forEach(walk); })(w.targetMorph); return hit; }, { win: WIN, name, address });
+const menuItemRect = (frame, label) => rectOf(frame, (l) => { let hit = null; (function walk(m) { if (hit) return; if (typeof m.textString === 'string' && m.textString.trim() === l && m.owner && m.owner.owner !== undefined && !(m.owner.name === 'cxRow')) { const n = m.renderContext && m.renderContext().shapeNode; if (n && n.getBoundingClientRect().width > 0 && /Menu/i.test(String((m.owner.constructor && m.owner.constructor.name) || '') + String(m.owner.className || ''))) hit = m; } (m.submorphs || []).forEach(walk); })($world); return hit; }, label);
 const menuItems = (frame) => frame.evaluate(() => { const e = $world.get('IdentityMenuBarEntry'); return e.morphMenuItems().map((i) => i[0]); });
 // the entries of the Identity submenu (the second element of the "Identity" item)
 // The line under the group title says what Approve will do. The number is worked out HERE from the rows that are drawn (the keys each waiting row says it holds), not read from the header.
@@ -227,7 +249,7 @@ const typeInto = async (page, frame, text) => {
     let w = await until(async () => { const r = await readWin(frame); return r && r.items ? r : null; }, 30000);
     check('the window opens', !!w, w);
     check('it is titled "Constellations" and framed in the profile\'s pink', !!w && w.title === 'Constellations' && /204, ?0, ?87|#cc0057/i.test(w.winFill || ''), w && [w.title, w.winFill]);
-    check('the list is empty and says so; there is one address field, a green Add button, and the sentence that adding makes nobody a member', !!w && w.items.length === 0 && w.texts.indexOf('No constellations on your list yet') >= 0 && w.address === '' && /47, ?158, ?91|#2f9e5b/i.test(w.addFill || '') && w.texts.some((t) => /does not make you a member/.test(t)) && !w.strip && w.sections.length === 0 && w.openBtns.length === 0, w);
+    check('the list is empty and says so; there is one address field, a pink Add, a pink Join and a green Make, and the sentence that adding makes nobody a member', !!w && w.items.length === 0 && w.texts.indexOf('No constellations on your list yet') >= 0 && w.address === '' && /204, ?0, ?87|#cc0057/i.test(w.addBorder || '') && /47, ?158, ?91|#2f9e5b/i.test(w.makeFill || '') && w.texts.some((t) => /does not make you a member/.test(t)) && !w.strip && w.sections.length === 0 && w.openBtns.length === 0, w);
     await page.screenshot({ path: path.join(WORK, 'cxs-1-empty.png') });
 
     phase = '3 adding';
@@ -413,6 +435,111 @@ const typeInto = async (page, frame, text) => {
     const unload = errors.filter((e) => /beforeunload/.test(e));
     const other = errors.filter((e) => unload.indexOf(e) < 0);
     check('the page raised no error', other.length === 0, other.slice(0, 5));
+    phase = '8 making, joining and adding a friend, by real clicks';
+    {
+      if (!(await readWin(frame))) { if (hasMenu) await menuClick(frame, 'Constellations'); else await frame.evaluate(() => lively.identity.LocalConstellations.open()); }
+      w = await until(async () => { const r = await readWin(frame); return r && r.items && r.rows.every((x) => x.state) ? r : null; }, 30000);
+      let form = await readForm(frame);
+      const P = form.parts, pink = /rgb\(204, ?0, ?87\)/, green = /47, ?158, ?91|#2f9e5b/i;
+      const inPane = Object.keys(P).filter((n) => P[n] && P[n].box).every((n) => P[n].box.x >= form.pane.x - 0.5 && P[n].box.r <= form.pane.r + 0.5 && P[n].box.b <= form.pane.b + 0.5);
+      check('the form is there: an address field, Add, Join, Make, and the four choices (Anyone, Only people I add, Private, New people read what came before)', ['cxAddress', 'cxAdd', 'cxJoin', 'cxMake', 'cxJoinOpen', 'cxJoinInvite', 'cxPrivate', 'cxHistory'].every((n) => !!P[n]) && ['Add', 'Join', 'Make', 'Anyone', 'Only people I add', 'Private', 'New people read what came before'].every((l) => Object.values(P).some((p) => p && p.label === l)), Object.keys(P).map((n) => [n, P[n] && P[n].label]));
+      check('Add and Join are pink-edged, Make is the one green button; "Anyone" is chosen (pink with white text), "Only people I add" and "Private" are not, and "New people read what came before" is not available yet', pink.test(P.cxAdd.border) && pink.test(P.cxJoin.border) && green.test(P.cxMake.fill) && pink.test(P.cxJoinOpen.fill) && !pink.test(P.cxJoinInvite.fill) && !pink.test(P.cxPrivate.fill) && /20[0-9], ?20[0-9], ?20[0-9]/.test(P.cxHistory.border), Object.keys(P).map((n) => [n, P[n] && P[n].fill, P[n] && P[n].border]));
+      check('everything in the form is inside the window and nothing overlaps (the field, three buttons, four choices, Close)', inPane && overlapping(P, ['cxAddress', 'cxAdd', 'cxJoin', 'cxMake', 'cxJoinOpen', 'cxJoinInvite', 'cxPrivate', 'cxHistory', 'cxClose']).length === 0 && P.cxHistory.box.r <= form.pane.r - 8 && P.cxJoinInvite.box.r <= form.pane.r - 8, [form.pane, overlapping(P, FORM)]);
+      await page.screenshot({ path: path.join(WORK, 'cxs-6-form.png') });
+
+      // what is refused before anything is asked
+      let b8 = { posts: pagePosts, gets };
+      await typeInto(page, frame, '');
+      await click(page, await partRect(frame, 'cxMake'), 'Make');
+      w = await until(async () => { const r = await readWin(frame); return r && r.note && /Type the address/.test(r.note) ? r : null; }, 8000);
+      check('Make with nothing typed says so in words and asks nothing', !!w && await page.locator('#keo-confirm').isHidden() && pagePosts === b8.posts, w && w.note);
+      await typeInto(page, frame, H.host + '/garden');
+      await click(page, await partRect(frame, 'cxMake'), 'Make');
+      w = await until(async () => { const r = await readWin(frame); return r && r.note && /To make a constellation/.test(r.note) ? r : null; }, 8000);
+      check('Make with an address that is not host/c/name says how it is written, as an error, asks nothing and sends nothing', !!w && /\/c\//.test(w.note) && await page.locator('#keo-confirm').isHidden() && pagePosts === b8.posts && /204, ?0, ?87/.test(w.noteColor || ''), w && [w.note, w.noteColor]);
+
+      // choose: only people I add, private, new people read what came before
+      await click(page, await partRect(frame, 'cxJoinInvite'), 'Only people I add');
+      await click(page, await partRect(frame, 'cxPrivate'), 'Private');
+      form = await readForm(frame);
+      check('choosing "Only people I add" and "Private" turns them pink and makes "New people read what came before" available (no longer greyed)', pink.test(form.parts.cxJoinInvite.fill) && !pink.test(form.parts.cxJoinOpen.fill) && pink.test(form.parts.cxPrivate.fill) && !/20[0-9], ?20[0-9], ?20[0-9]/.test(form.parts.cxHistory.border), form.parts);
+      await click(page, await partRect(frame, 'cxHistory'), 'New people read what came before');
+      form = await readForm(frame);
+      check('...and choosing that turns it pink too', pink.test(form.parts.cxHistory.fill), form.parts.cxHistory);
+      await click(page, await partRect(frame, 'cxPrivate'), 'Private');
+      form = await readForm(frame);
+      check('turning "Private" off drops the past with it and greys that choice again', !pink.test(form.parts.cxPrivate.fill) && !pink.test(form.parts.cxHistory.fill) && /20[0-9], ?20[0-9], ?20[0-9]/.test(form.parts.cxHistory.border), form.parts);
+      await click(page, await partRect(frame, 'cxPrivate'), 'Private');
+      await click(page, await partRect(frame, 'cxHistory'), 'New people read what came before');
+
+      // Make, a private constellation by invitation, by real clicks
+      await typeInto(page, frame, 'HTTP://' + H.host + '/c/Club/');
+      b8 = { posts: pagePosts, sign: await signCount() };
+      await sleep(10500);
+      await click(page, await partRect(frame, 'cxMake'), 'Make');
+      q = await answer(true);
+      check('the shell asks its question, naming the address as it read it, and says: owner, only the people you add, private, and that new people can read what came before', q.title === 'Make the constellation ' + A('club') + '?' && q.yes === 'Make' && /owner/.test(q.text) && /Only the people you add may join/.test(q.text) && /private/.test(q.text) && /can read what was posted before/.test(q.text), q);
+      w = await until(async () => { const r = await readWin(frame); return r && !r.busy && r.note && /is made/.test(r.note) && r.items && r.items.indexOf(A('club')) >= 0 && r.rows.some((x) => x.address === A('club') && x.state) ? r : null; }, 60000);
+      check('the window says it is made and that its first key is made, the field is clear, and the row reads "Keys open"', !!w && new RegExp(A('club') + ' is made, and you are its owner\\. Its first key is made\\.').test(w.note) && w.address === '' && (w.rows.find((x) => x.address === A('club')) || {}).state === 'Keys open', w && [w.note, w.address, w.rows.map((r) => [r.address, r.state])]);
+      let hs = await (await fetch(origin + '/c/club')).json();
+      check('the host holds it: two entries (the genesis and the first key change), by invitation, private, with the past shared; the page posted exactly two events', hs.seq === 2 && hs.policy.join === 'invite' && hs.policy.sealed === true && hs.policy.history === true && pagePosts - b8.posts === 2, [hs, pagePosts - b8.posts]);
+      const keyPrompts = (await signCount()) - b8.sign;
+      note('passkey assertions asked for Make of a private constellation (the first write to this host in the session): ' + keyPrompts);
+      check('the authenticator was asked once for it (the certificate for this host)', keyPrompts === 1, keyPrompts);
+      cxOf.club = hs.cx;
+      check('its row has an "Add a friend" button (the person owns it) and no "Give the key"', !!(await rowBtnRect(frame, 'cxInvite', A('club'))) && !(await rowBtnRect(frame, 'cxGive', A('club'))));
+      check('a row the person only belongs to has neither (vault)', !(await rowBtnRect(frame, 'cxInvite', A('vault'))) && !(await rowBtnRect(frame, 'cxGive', A('vault'))));
+
+      // a friend, and adding them from the row
+      await page.evaluate(async (a) => { await window.keoContacts.ensure(); await window.keoContacts.add(a.did, 'Eve'); await window.keoWiki.pin(a.did, a.log); }, { did: E.did, log: E.log });
+      await click(page, await rowBtnRect(frame, 'cxInvite', A('club')), 'Add a friend');
+      const eveRect = await until(() => menuItemRect(frame, 'Eve'), 8000);
+      check('"Add a friend" opens a menu of the friends the person added, by the name they gave', !!eveRect, eveRect);
+      await page.screenshot({ path: path.join(WORK, 'cxs-7-friends.png') });
+      await click(page, eveRect, 'Eve');
+      b8.posts = pagePosts; b8.sign = await signCount();
+      q = await answer(true);
+      check('the shell asks its question naming the friend by the name chosen, the constellation, that they are in at once and that giving the key is one more step; it shows no DID', q.title === 'Add Eve to ' + A('club') + '?' && /in at once/.test(q.text) && /one more step/.test(q.text) && !/did:keo/.test(q.text), q);
+      w = await until(async () => { const r = await readWin(frame); return r && !r.busy && r.note && /Eve is in/.test(r.note) && (r.rows.find((x) => x.address === A('club')) || {}).state === 'The key is due' ? r : null; }, 60000);
+      check('the window says Eve is in and that the key must be given, and the row now reads "The key is due" with its own group', !!w && /Give the key so they can read it\./.test(w.note) && w.sections.some((s) => s.title === 'The key is due') && /1 person has come in since the last key/.test((w.rows.find((x) => x.address === A('club')) || {}).sentence || ''), w && [w.note, w.sections, w.rows.map((r) => [r.address, r.state])]);
+      check('the page posted one event, and the authenticator was not asked again', pagePosts - b8.posts === 1 && (await signCount()) === b8.sign, [pagePosts - b8.posts, (await signCount()) - b8.sign]);
+      const giveRect = await rowBtnRect(frame, 'cxGive', A('club'));
+      form = await readForm(frame);
+      check('the row has a green "Give the key" button inside its row, clear of "Add a friend" and clear of the sentence above it', !!giveRect && !!(await rowBtnRect(frame, 'cxInvite', A('club'))) && (await frame.evaluate((src) => { const w = (new Function('return ' + src))(); let g = null, a = null, row = null, sen = null; (function walk(m) { if (m.name === 'cxRow') row = m; if (m.name === 'cxSentence' && row && !g) sen = m; if (m.name === 'cxGive' && m._address) g = [m, row]; if (m.name === 'cxInvite' && m._address) a = [m, row]; (m.submorphs || []).forEach(walk); })(w.targetMorph); const bx = (m) => m.renderContext().shapeNode.getBoundingClientRect(); const gb = bx(g[0]), ab = bx(a[0]), rb = bx(g[1]); const rg = document.createRange(); rg.selectNodeContents(sen.renderContext().shapeNode); const textBottom = rg.getBoundingClientRect().bottom; return gb.right <= ab.x && gb.x >= rb.x && ab.right <= rb.right && gb.bottom <= rb.bottom + 0.5 && textBottom <= gb.y + 0.5 && /47, ?158, ?91|#2f9e5b/i.test(String(g[0].getFill())); }, WIN)), giveRect);
+      await page.screenshot({ path: path.join(WORK, 'cxs-8-give.png') });
+
+      // giving the key
+      b8.posts = pagePosts; b8.sign = await signCount();
+      await sleep(10500);
+      await click(page, giveRect, 'Give the key');
+      q = await answer(true);
+      check('the shell asks its question: what is done, for how many, that it is sealed to each person\'s own mail key and that the host never holds it', q.title === 'Give out the key of ' + A('club') + '?' && q.yes === 'Give the key' && /gives the key to 1 person who came in/.test(q.text) && /never holds it/.test(q.text), q);
+      w = await until(async () => { const r = await readWin(frame); return r && !r.busy && r.note && /is given to 1 person/.test(r.note) && (r.rows.find((x) => x.address === A('club')) || {}).state === 'Keys open' ? r : null; }, 60000);
+      check('the window says the key is given to one person, and the row is back to "Keys open" with no "Give the key"', !!w && !(await rowBtnRect(frame, 'cxGive', A('club'))) && !w.sections.some((s) => s.title === 'The key is due'), w && [w.note, w.sections]);
+      check('one more event, and the authenticator was not asked again', pagePosts - b8.posts === 1 && (await signCount()) === b8.sign, [pagePosts - b8.posts, (await signCount()) - b8.sign]);
+      {
+        const rd = await cl.read({ host: H.host, origin, hostKey: H.hostKey.publicZ32, name: 'club', get: async (u) => { const x = await fetch(u); return { status: x.status, ok: x.ok, body: await x.json().catch(() => null) }; } });
+        const e2 = rd.ok && rd.reader.epoch(2), dl = rd.ok && await cl.fetchCopy({ origin, name: 'club', get: async (u) => { const x = await fetch(u); return { status: x.status, ok: x.ok, body: await x.json().catch(() => null) }; }, reader: rd.reader, epoch: 2, did: E.did });
+        const opened = dl && dl.ok && await ep.openEpoch(e2.body, E.ctx, { sealedTo: e2.sealedTo, download: dl.download });
+        check('Eve (Node, the real library) opens her copy of the new key to the key the page holds, and the log reads to the end with no entry disputed', !!opened && hex(opened.key) === (await keysOf(cxOf.club))[2] && rd.reader.info().disputed.length === 0 && rd.reader.plan().due === false, [rd.ok, rd.reader && rd.reader.plan()]);
+      }
+
+      // joining a constellation Node made
+      await post('nodeplain', O, 'genesis', { name: 'nodeplain', host: H.host, policy: { join: 'open' } });
+      await typeInto(page, frame, A('nodeplain'));
+      b8.posts = pagePosts;
+      await sleep(10500);
+      await click(page, await partRect(frame, 'cxJoin'), 'Join');
+      q = await answer(true);
+      check('Join asks the shell\'s question: the address, "as yourself", and that everyone in it can see you are a member', q.title === 'Join the constellation ' + A('nodeplain') + '?' && q.yes === 'Join' && /as yourself/.test(q.text) && /can see that you are a member/.test(q.text), q);
+      w = await until(async () => { const r = await readWin(frame); return r && !r.busy && r.note && /^You joined/.test(r.note) && r.items && r.items.indexOf(A('nodeplain')) >= 0 && r.rows.some((x) => x.address === A('nodeplain') && x.state) ? r : null; }, 60000);
+      check('the window says the person joined; it is on the list as "Not private"; the page posted one event; the field is clear', !!w && (w.rows.find((x) => x.address === A('nodeplain')) || {}).state === 'Not private' && pagePosts - b8.posts === 1 && w.address === '', w && [w.note, pagePosts - b8.posts]);
+      form = await readForm(frame);
+      check('after all of it the form is still inside the window and overlaps nothing, and the window is on the screen', overlapping(form.parts, ['cxAddress', 'cxAdd', 'cxJoin', 'cxMake', 'cxJoinOpen', 'cxJoinInvite', 'cxPrivate', 'cxHistory', 'cxClose']).length === 0 && form.win.y >= 0 && form.win.b <= 1000, [form.win, overlapping(form.parts, FORM)]);
+      await page.screenshot({ path: path.join(WORK, 'cxs-9-after.png') });
+      check('nothing in phase 8 went outside the package and the host', outside.length === 0, outside.slice(0, 5));
+    }
+
     note((notRun ? notRun + ' check(s) NOT RUN because the package lacks the MenuBarEntry change; ' : 'every check ran (the package has the MenuBarEntry change); ') + 'screenshots are in ' + WORK);
   } catch (e) {
     console.log('FAIL test aborted in phase ' + phase + ': ' + (e && e.stack || e));

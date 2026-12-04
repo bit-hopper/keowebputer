@@ -314,6 +314,95 @@
         return v.fromRun(run).then(function (view) { return { summary: v.summary(run), view: view }; });
       });
     },
+    // WRITING to a constellation (keo-cxwrite.js). Each op puts the shell's own question first, built from what THIS page parsed and not from text the world sent,
+    // and the passkey (if the session holds no certificate for the host yet) is asked only after a "yes". The world is handed addresses, counts and sentences only.
+    'cx.create': function (a) {
+      var hc = window.keoHostClient, name = String(a && a.name != null ? a.name : '').trim().toLowerCase(), host = String(a && a.host != null ? a.host : '').trim().toLowerCase();
+      var why = hc.nameError(name) || hc.hostError(host);
+      if (!why && (!a || (a.join !== 'open' && a.join !== 'invite'))) why = 'Say whether anyone may join or only the people you add.';
+      var sealed = !!a && a.sealed === true, history = !!a && a.history === true;
+      if (!why && history && !sealed) why = 'Only a private constellation can let new people read what came before.';
+      if (why) return Promise.reject(new Error(why));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        // a private constellation needs the person's own mail key: said BEFORE the question, so nobody says yes to something that cannot be done
+        return (sealed ? window.keoCxWrite.sealProblem() : Promise.resolve(null)).then(function (problem) {
+          if (problem) throw new Error(problem);
+          return window.keoConfirm.ask({
+            title: 'Make the constellation ' + host + '/c/' + name + '?', did: s.did, label: s.label, yes: 'Make', no: 'Cancel', safe: true,
+            text: 'The world you are in asked for this. If you did not just press Make, press Cancel. keo sends the host ' + host + ' a signed request that starts the constellation ' + name + ', with you as its owner. ' +
+              (a.join === 'open' ? 'Anyone who has its address may join. ' : 'Only the people you add may join. ') +
+              (sealed ? 'It is private: what is posted is sealed with a key that only its members hold, and keo makes the first key for you now; people who join later ' + (history ? 'can' : 'cannot') + ' read what was posted before they came. '
+                : 'It is not private: nothing in it is sealed. ') +
+              'The host is sent your public identity record and sees this device\'s network address. Your passkey is asked at most once, to vouch for this device to that host.'
+          });
+        });
+      }).then(function (yes) {
+        if (!yes) throw new Error('Not made: it was not confirmed.');
+        return window.keoCxWrite.create({ name: name, host: host, join: a.join, sealed: sealed, history: history }).then(function (r) {
+          return { address: r.address, sealed: r.sealed, keyed: r.keyed, problem: r.problem };      // the constellation's id stays here
+        });
+      });
+    },
+    'cx.join': function (a) {
+      var p = window.keoCxView.parse(a && a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        return window.keoConfirm.ask({
+          title: 'Join the constellation ' + p.address + '?', did: s.did, label: s.label, yes: 'Join', no: 'Cancel', safe: true,
+          text: 'The world you are in asked for this. If you did not just press Join, press Cancel. keo sends the host ' + p.host + ' a signed request that makes you a member of the constellation ' + p.name + ', as yourself. ' +
+            'Everyone in it can see that you are a member. If it is private, you can read what is posted only after an owner or an admin gives you its key. ' +
+            'The host is sent your public identity record and sees this device\'s network address. Your passkey is asked at most once, to vouch for this device to that host.'
+        });
+      }).then(function (yes) {
+        if (!yes) throw new Error('Not joined: it was not confirmed.');
+        return window.keoCxWrite.join({ address: p.address }).then(function (r) { return { address: r.address, sealed: r.sealed, already: r.already, problem: r.problem }; });
+      });
+    },
+    'cx.invite': function (a) {
+      var p = window.keoCxView.parse(a && a.address), did = a && a.did;
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoContacts.ensure().then(function () {
+        var f = typeof did === 'string' && window.keoContacts.isAdded(did) ? window.keoContacts.get(did) : null;
+        if (!f) throw new Error('Only a friend you have added can be added to a constellation from here.');
+        return window.keoIdentity.current().then(function (s) {
+          if (!s) throw new Error('Sign in first.');
+          var who = f.name || 'this friend';
+          return window.keoConfirm.ask({
+            title: 'Add ' + who + ' to ' + p.address + '?', did: s.did, label: s.label, yes: 'Add', no: 'Cancel', safe: true,
+            text: 'The world you are in asked for this. If you did not just press Add, press Cancel. keo sends the host ' + p.host + ' a signed request that adds ' + who + ' to the constellation ' + p.name + ' as a member. ' +
+              'They are in at once. If it is private, they can read only after you (or another owner or admin) give out the key, which is one more step here. ' +
+              'Your passkey is asked at most once, to vouch for this device to that host.'
+          });
+        }).then(function (yes) {
+          if (!yes) throw new Error('Not added: it was not confirmed.');
+          return window.keoCxWrite.invite({ address: p.address, did: did }).then(function (r) { return { address: r.address, name: r.name, sealed: r.sealed }; });
+        });
+      });
+    },
+    'cx.keychange': function (a) {
+      var v = window.keoCxView, p = v.parse(a && a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return v.survey(0).then(function (view) {
+        var row = (view.rows || []).filter(function (r) { return r.address === p.address; })[0];
+        if (!row || !row.due) throw new Error('No key change is waiting for you to make in ' + p.address + '.');
+        return window.keoIdentity.current().then(function (s) {
+          if (!s) throw new Error('Sign in first.');
+          var n = row.due.people, people = n === 1 ? '1 person' : n + ' people';
+          var what = row.due.reason === 'create' ? 'makes the first key of the constellation, for you' : row.due.reason === 'remove' ? 'makes a new key for the ' + people + ' still in, so the person who left cannot read what is posted next'
+            : 'gives the key to ' + people + ' who came in since the last one, so they can read';
+          return window.keoConfirm.ask({
+            title: 'Give out the key of ' + p.address + '?', did: s.did, label: s.label, yes: 'Give the key', no: 'Cancel', safe: true,
+            text: 'The world you are in asked for this. If you did not just press Give the key, press Cancel. keo ' + what + '. The key is sealed to each person\'s own mail key before it is sent, so the host never holds it. ' +
+              'Your passkey is asked at most once, to vouch for this device to the host ' + p.host + '.'
+          });
+        });
+      }).then(function (yes) {
+        if (!yes) throw new Error('Not given: it was not confirmed.');
+        return window.keoCxWrite.keychange({ address: p.address });
+      });
+    },
     'prefs.get': function () { return window.keoWorlds.prefsGet(); },
     'prefs.set': function (a) { return window.keoWorlds.prefsSet({ key: a.key, value: a.value }); },
     // A link that leaves keo (keo-links.js): what the address says (nothing is fetched), then opening it in a new tab with no referrer. The world

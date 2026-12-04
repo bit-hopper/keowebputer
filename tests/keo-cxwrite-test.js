@@ -1,0 +1,267 @@
+// Node test for shell/keo-cxwrite.js: making, joining and adding people to a constellation, and giving out its key. No browser, no authenticator, no network.
+// The people have REAL identity logs (tests/cxlog-fixtures.js), the key changes are made and opened by the real library (keo-epoch.js) and kept by the real
+// store (keo-epochkeys.js, memory backend), what a person has to be told before anything is sent is judged by the real readiness code (keo-cxready.js), and the
+// host is a SCRIPT (it takes whatever it is sent and numbers it): after each act the log is read back by the real reader (keo-cxlog.js, which applies the
+// host's rules), so a wrong event shows up as an event the reader does not apply. keo-server's own rules are exercised by tests/keo-cxwrite-wire-test.js, which
+// runs the same acts in the shell page against a real host.
+// What is checked: the exact events each act sends (their kinds, bodies and order); that every refusal that can be said up front is said, in words, with NOTHING
+// sent; a private constellation made with its first key in the same act, and the key kept only after the host took it; a key change that fails leaving no key
+// kept and the constellation saying a key is due; a joiner and a friend with and without a mail key; the three reasons for a key change (create, add, remove)
+// and who can make one; and that the key kept is the one the people given a copy open.
+// Usage: node tests/keo-cxwrite-test.js
+const path = require('path');
+const sh = (f) => require(path.join(__dirname, '..', 'shell', f));
+const kd = sh('keo-did.js'), ep = sh('keo-epoch.js'), cs = sh('keo-cxstate.js'), cl = sh('keo-cxlog.js'), EK = sh('keo-epochkeys.js'), ready = sh('keo-cxready.js');
+const W = sh('keo-cxwrite.js'), V = sh('keo-cxview.js');
+const F = require('./cxlog-fixtures.js');
+const subtle = globalThis.crypto.subtle;
+let passed = 0, failed = 0;
+const ok = (name, cond, extra) => {
+  if (!cond) { failed++; console.error('FAIL ' + name + (extra !== undefined ? ' ' + (typeof extra === 'string' ? extra : JSON.stringify(extra)).slice(0, 700) : '')); process.exitCode = 1; return; }
+  passed++;
+};
+const section = async (name, f) => { try { await f(); } catch (e) { failed++; console.error('FAIL section "' + name + '" stopped on an error: ' + (e && e.stack)); process.exitCode = 1; } };
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const HOST = 'tinylil.world', ORIGIN = 'https://tinylil.world', MIN = 60000, HOUR = 60 * MIN, START = Date.now() - HOUR;
+const same = (a, b) => !!a && !!b && a.length === b.length && Buffer.from(a).equals(Buffer.from(b));
+const rejected = async (p) => { try { await p; return null; } catch (e) { return e && e.message ? e.message : String(e); } };
+
+(async () => {
+  const hostKey = await F.newHostKey();
+  const people = {};
+  for (const [n, k] of [['O', 'inception'], ['A', 'event'], ['C', 'inception'], ['N', 'none'], ['X', 'inception']]) people[n] = await F.makePerson(k);
+  const { O, A, C, N, X } = people;
+  const certs = {};
+  for (const p of Object.values(people)) certs[p.did] = await F.cert(p, { aud: ORIGIN, now: START - 5 * MIN });
+  const aesKey = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  const rules = { nameError: cs.nameError, hostError: (h) => (h === HOST ? null : 'That host is not one of the test\'s.') };
+
+  // one scripted host for one constellation name; `actor` is somebody using the code under test, with a key store of their own and what they sent
+  function world(name, o) {
+    o = o || {};
+    const H = new F.Host({ host: HOST, origin: ORIGIN, name: name || 'garden', key: hostKey, start: START });
+    const friends = new Map();
+    const actor = (P, aopts) => {
+      aopts = aopts || {};
+      const store = EK.create({ backend: EK.memoryBackend(), key: aesKey, did: P.did });
+      const a = { P, store, sent: [], listed: [], changed: 0, failOn: null, reads: 0, putBytes: [], gotBytes: [], ownLogs: 0, ownOverride: null, prepared: 0, friendsReady: false };
+      const d = {
+        self: async () => ({ did: P.did, label: 'test' }),
+        parse: (t) => V.parseAddress(t, rules),   // keo-cxview.js exports its logic in Node
+        nameError: cs.nameError, hostError: rules.hostError,
+        read: async (g) => {
+          a.reads++;
+          if (!H.cx || g.name !== H.name) throw Object.assign(new Error('That host has no constellation of that name.'), { notFound: true });
+          const r = cl.createReader({ host: HOST, origin: ORIGIN, hostKey: hostKey.publicZ32 });
+          const res = await r.add(JSON.parse(JSON.stringify(H.entries)), JSON.parse(JSON.stringify(H.bundles)));
+          if (!res.ok) throw new Error(res.error);
+          return { reader: r, copy: async () => { throw new Error('not used'); } };
+        },
+        send: async (s) => {
+          a.sent.push(s);
+          if (a.failOn && a.failOn === s.type) throw Object.assign(new Error('The host answered 422: test refusal.'), { status: 422 });
+          const st = await H.statement(P, certs[P.did], s.type, s.body, { cx: s.cx });
+          const r = await H.receive(st, { copies: s.copies });
+          return { id: r.id, seq: H.entries.length, cx: H.cx };
+        },
+        ownLog: async () => { a.ownLogs++; return a.ownOverride || P.log; },
+        // the friend book is read into memory by `prepare`: until it is, nobody is a friend (as in the page)
+        prepare: async () => { a.prepared++; a.friendsReady = true; },
+        bookLog: async (did) => (people[Object.keys(people).find((k) => people[k].did === did)] || {}).log || null,
+        friend: (did) => (a.friendsReady && friends.has(did) ? { did, name: friends.get(did) } : null),
+        canPublishOwn: async () => false,
+        keys: { put: (s, e, b) => { a.putBytes.push(b); return store.put(s, e, b); }, get: async (s, e) => { const r = await store.get(s, e); if (r) a.gotBytes.push(r); return r; } },
+        list: { add: async (g) => { a.listed.push(g); } },
+        changed: () => { a.changed++; },
+        epoch: ep, ready
+      };
+      a.w = W.make(d);
+      return a;
+    };
+    const read = async () => { const r = cl.createReader({ host: HOST, origin: ORIGIN, hostKey: hostKey.publicZ32 }); await r.add(JSON.parse(JSON.stringify(H.entries)), JSON.parse(JSON.stringify(H.bundles))); return r; };
+    return { H, actor, friends, read };
+  }
+  const kinds = (a) => a.sent.map((s) => s.type);
+
+  await section('create: a plain open constellation', async () => {
+    const w = world('garden'), o = w.actor(O);
+    const out = await o.w.create({ name: ' Garden ', host: HOST, join: 'open' });
+    ok('one event is sent, a genesis for no constellation, with exactly the policy asked for', eq(kinds(o), ['genesis']) && o.sent[0].cx === null && eq(o.sent[0].body, { name: 'garden', host: HOST, policy: { join: 'open' } }), o.sent);
+    ok('the answer names the address and the id the host numbered, and says it is not private and has no key', out.address === HOST + '/c/garden' && out.cx === w.H.cx && out.sealed === false && out.keyed === false && out.problem === null, out);
+    ok('it is put on the person\'s list and the screen is told to read again', eq(o.listed, [{ host: HOST, name: 'garden' }]) && o.changed === 1, [o.listed, o.changed]);
+    const r = await w.read(), info = r.info();
+    ok('the log read back has the person as its owner, open to anybody, and no key', info.members[O.did].role === 'owner' && info.policy.join === 'open' && !info.policy.sealed && info.disputed.length === 0, info);
+    ok('a name that is already a constellation on the host is refused with no event sent', /already has a constellation named garden/.test(await rejected(w.actor(C).w.create({ name: 'garden', host: HOST, join: 'open' }))));
+  });
+
+  await section('create: what is refused before anything is sent', async () => {
+    const w = world('orchard'), o = w.actor(O), n = w.actor(N);
+    const cases = [
+      ['a name that is not a name', { name: 'a', host: HOST, join: 'open' }, /name/i],
+      ['a reserved name', { name: 'admin', host: HOST, join: 'open' }, /kept for the host/],
+      ['a host that is not valid', { name: 'orchard', host: 'nowhere', join: 'open' }, /not one of the test/],
+      ['no way to join', { name: 'orchard', host: HOST }, /whether anyone may join/],
+      ['a way to join that is not one', { name: 'orchard', host: HOST, join: 'closed' }, /whether anyone may join/],
+      ['a past to share in a constellation that is not private', { name: 'orchard', host: HOST, join: 'open', history: true }, /Only a private constellation/]
+    ];
+    for (const [what, a, re] of cases) { const m = await rejected(o.w.create(a)); ok('refused: ' + what, !!m && re.test(m), m); }
+    ok('a private constellation by somebody whose identity has no mail key is refused in words that name no key to look after, and sends nothing', await (async () => {
+      const m = await rejected(n.w.create({ name: 'orchard', host: HOST, join: 'open', sealed: true }));
+      return /not set up a way to receive/.test(m) && /cannot set it up for you/.test(m) && n.sent.length === 0 && !w.H.cx;
+    })());
+    const readsBefore = [o.reads, n.reads], sentBefore = n.sent.length;
+    ok('sealProblem says the same without sending or reading anything, and is null for somebody with a key', (await n.w.sealProblem()) !== null && (await o.w.sealProblem()) === null && n.sent.length === sentBefore && n.reads === readsBefore[1] && o.reads === readsBefore[0]);
+    ok('nothing was sent for any of these and the host holds nothing', o.sent.length === 0 && !w.H.cx);
+    ok('a person with no mail key may still make a constellation that is not private', await (async () => { const out = await n.w.create({ name: 'orchard', host: HOST, join: 'invite' }); return out.cx === w.H.cx && eq(kinds(n), ['genesis']) && eq(n.sent[0].body.policy, { join: 'invite' }); })());
+  });
+
+  await section('create: a private constellation with its first key', async () => {
+    const w = world('ring'), o = w.actor(O);
+    const out = await o.w.create({ name: 'ring', host: HOST, join: 'open', sealed: true });
+    ok('two events are sent, in order: a genesis that says private, then the first key change for that constellation', eq(kinds(o), ['genesis', 'epoch']) && eq(o.sent[0].body.policy, { join: 'open', sealed: true }) && o.sent[1].cx === w.H.cx, o.sent.map((s) => [s.type, s.cx]));
+    ok('the key change is the first, a creation, with no past to share, and carries one copy for the person', o.sent[1].body.epoch === 1 && o.sent[1].body.reason === 'create' && o.sent[1].body.prev === null && o.sent[1].body.history === false && o.sent[1].copies.length === 1 && o.sent[1].copies[0].to === O.did, o.sent[1].body);
+    ok('the answer says it is private and keyed, with no problem', out.sealed === true && out.keyed === true && out.problem === null, out);
+    const r = await w.read();
+    ok('the log read back applies both events and says no key change is due, and a post may be made', r.info().disputed.length === 0 && r.plan().due === false && r.canPost() === true, r.plan());
+    const kept = await o.store.get(w.H.cx, 1);
+    ok('a key is kept for epoch 1 of this constellation', !!kept && kept.length === 32);
+    const dl = await ep.copyFor(r.epoch(1).body, w.H.epochs[1].copies, O.did);
+    const opened = await ep.openEpoch(r.epoch(1).body, O.ctx, { sealedTo: r.epoch(1).sealedTo, download: dl });
+    ok('the key kept is the one the person\'s own copy opens to', same(opened.key, kept));
+    ok('a private constellation that lets new people read the past says so in its genesis', await (async () => { const w2 = world('ring2'), o2 = w2.actor(O); await o2.w.create({ name: 'ring2', host: HOST, join: 'invite', sealed: true, history: true }); return eq(o2.sent[0].body.policy, { join: 'invite', sealed: true, history: true }) && o2.sent[1].body.history === true; })());
+  });
+
+  await section('create: the key change fails after the genesis was taken', async () => {
+    const w = world('ring'), o = w.actor(O);
+    o.failOn = 'epoch';
+    const out = await o.w.create({ name: 'ring', host: HOST, join: 'open', sealed: true });
+    ok('the act does not fail: the constellation exists, and the answer says the key was not made, in words, and says what to do', out.keyed === false && /was made, but its key was not/.test(out.problem) && /Give the key/.test(out.problem) && /test refusal/.test(out.problem), out);
+    ok('no key was kept (a key the host never took is never kept)', (await o.store.get(w.H.cx, 1)) === null);
+    ok('it is on the list all the same', o.listed.length === 1);
+    const r = await w.read();
+    ok('the log says the first key is due, for the one person', r.plan().due === true && r.plan().reason === 'create' && eq(r.plan().sealedTo, [O.did]) && r.canPost() === false, r.plan());
+    o.failOn = null;
+    const k = await o.w.keychange({ address: HOST + '/c/ring' });
+    ok('keychange then makes the first key: it says what it did, sends one epoch, and keeps the key', k.due === true && k.reason === 'create' && k.people === 1 && o.sent.filter((s) => s.type === 'epoch').length === 2 && (await o.store.get(w.H.cx, 1)) !== null, k);
+    ok('and the log says nothing is due now', (await w.read()).plan().due === false);
+    ok('a second keychange finds nothing due and sends nothing', await (async () => { const n = o.sent.length; const k2 = await o.w.keychange({ address: HOST + '/c/ring' }); return k2.due === false && o.sent.length === n; })());
+  });
+
+  await section('join, add, and the key that follows', async () => {
+    const w = world('ring'), o = w.actor(O), a = w.actor(A), n = w.actor(N), c = w.actor(C);
+    await o.w.create({ name: 'ring', host: HOST, join: 'open', sealed: true });
+    const join = await a.w.join({ address: 'https://' + HOST + '/c/ring/' });
+    ok('a join sends one member-join for this constellation with nothing in its body, and the answer says private', eq(kinds(a), ['member-join']) && a.sent[0].cx === w.H.cx && eq(a.sent[0].body, {}) && join.sealed === true && join.already === false, a.sent);
+    ok('the constellation is put on the joiner\'s list', eq(a.listed, [{ host: HOST, name: 'ring' }]));
+    let r = await w.read();
+    ok('the log applies it: the joiner is a member, and a key change for the new person is now due, so nobody can post', r.info().members[A.did].role === 'member' && r.info().disputed.length === 0 && r.plan().reason === 'add' && eq(r.plan().sealedTo, [A.did]) && r.canPost() === false, r.plan());
+    ok('somebody joining a private constellation with no mail key is refused up front, in words, and sends nothing', await (async () => { const m = await rejected(n.w.join({ address: HOST + '/c/ring' })); return /not set up a way to receive/.test(m) && n.sent.length === 0; })());
+    ok('joining a constellation that does not exist says which host has none, and sends nothing', await (async () => { const m = await rejected(c.w.join({ address: HOST + '/c/nothere' })); return /has no constellation named nothere/.test(m) && c.sent.length === 0; })());
+    ok('an address that is not an address is refused with the screen\'s own sentence', /not an address this version reads|Type or paste/.test(await rejected(c.w.join({ address: 'banana' }))) && c.sent.length === 0);
+    ok('somebody already in only has it put on their list: nothing is sent', await (async () => { const before = a.sent.length; const again = await a.w.join({ address: HOST + '/c/ring' }); return again.already === true && a.sent.length === before; })());
+
+    // the owner gives the key to the person who joined
+    const reasonless = await a.w.keychange({ address: HOST + '/c/ring' }).catch((e) => e.message);
+    ok('a member who is not an owner or an admin cannot give out the key', /Only an owner or an admin may give out the key/.test(reasonless), reasonless);
+    const fresh = w.actor(O);
+    const m1 = await rejected(fresh.w.keychange({ address: HOST + '/c/ring' }));
+    ok('an owner whose device does not hold the current key is told to open the waiting keys first, and nothing is sent', /does not hold the group's current key/.test(m1) && !fresh.sent.some((s) => s.type === 'epoch'), m1);
+    const k = await o.w.keychange({ address: HOST + '/c/ring' });
+    ok('the owner\'s key change is a step on (add), epoch 2, with one copy, for the person who joined only', k.reason === 'add' && k.people === 1 && o.sent[o.sent.length - 1].body.epoch === 2 && o.sent[o.sent.length - 1].body.reason === 'add' && eq(o.sent[o.sent.length - 1].copies.map((x) => x.to), [A.did]), o.sent[o.sent.length - 1].body);
+    r = await w.read();
+    ok('the log applies it and the constellation can be posted to again', r.info().disputed.length === 0 && r.plan().due === false && r.canPost() === true);
+    const k1 = await o.store.get(w.H.cx, 1), k2 = await o.store.get(w.H.cx, 2);
+    ok('the owner keeps the new key, which is the first key stepped on', !!k2 && same(await ep.ratchetKey(k1, w.H.cx, 2), k2));
+    const e2 = r.epoch(2), dl = await ep.copyFor(e2.body, w.H.epochs[2].copies, A.did);
+    const opened = await ep.openEpoch(e2.body, A.ctx, { sealedTo: e2.sealedTo, download: dl });
+    ok('the person who joined opens their copy to the same key', same(opened.key, k2));
+
+    // a failed key change keeps nothing
+    await w.H.take(C, certs[C.did], 'member-join', {});
+    r = await w.read();
+    ok('(setup) a second person joins and the next key is due for them alone', r.plan().due === true && eq(r.plan().sealedTo, [C.did]));
+    o.failOn = 'epoch';
+    ok('the host refusing the key change is said in the host\'s words', /test refusal/.test(await rejected(o.w.keychange({ address: HOST + '/c/ring' }))));
+    ok('and no key for epoch 3 is kept, so the owner\'s store has not run ahead of the log', (await o.store.get(w.H.cx, 3)) === null && (await w.read()).plan().due === true);
+    o.failOn = null;
+    await o.w.keychange({ address: HOST + '/c/ring' });
+    ok('the same key change succeeds when the host takes it', (await o.store.get(w.H.cx, 3)) !== null && (await w.read()).plan().due === false);
+
+    // a departure: a FRESH key for everybody left
+    await w.H.take(A, certs[A.did], 'member-remove', { did: A.did });
+    r = await w.read();
+    ok('(setup) after somebody leaves a fresh key is due for everybody left', r.plan().reason === 'remove' && eq(r.plan().sealedTo, [C.did, O.did].sort()), r.plan());
+    const before = o.sent.length;
+    const rk = await o.w.keychange({ address: HOST + '/c/ring' });
+    ok('keychange makes a new key for them (not a step on), epoch 4, with a copy each', rk.reason === 'remove' && rk.people === 2 && o.sent[before].body.reason === 'remove' && o.sent[before].body.epoch === 4 && o.sent[before].copies.length === 2, o.sent[before].body);
+    const k3 = await o.store.get(w.H.cx, 3), k4 = await o.store.get(w.H.cx, 4);
+    ok('the new key is not the old one stepped on', !!k4 && !same(await ep.ratchetKey(k3, w.H.cx, 4), k4));
+  });
+
+  await section('a private constellation that is not open, and adding a friend', async () => {
+    const w = world('club'), o = w.actor(O), a = w.actor(A), c = w.actor(C), n = w.actor(N), x = w.actor(X);
+    await o.w.create({ name: 'club', host: HOST, join: 'invite', sealed: true });
+    ok('joining a constellation that is by invitation is refused in words and sends nothing', /joined by invitation/.test(await rejected(x.w.join({ address: HOST + '/c/club' }))) && x.sent.length === 0);
+    w.friends.set(C.did, 'Cleo'); w.friends.set(N.did, 'Nils'); w.friends.set(A.did, 'Ada');
+    ok('somebody who is not a friend is refused and nothing is sent', /Only a friend you have added/.test(await rejected(o.w.invite({ address: HOST + '/c/club', did: X.did }))) && o.sent.length === 2);
+    ok('something that is not an identity is refused', /not somebody who can be added/.test(await rejected(o.w.invite({ address: HOST + '/c/club', did: 'did:keo:nope' }))));
+    ok('a friend whose identity has no mail key cannot be added to a private constellation: the sentence names them and says to ask them, and nothing is sent', await (async () => {
+      const m = await rejected(o.w.invite({ address: HOST + '/c/club', did: N.did }));
+      return /Nils/.test(m) && /Ask them to set that up first/.test(m) && o.sent.length === 2;
+    })());
+    const added = await o.w.invite({ address: HOST + '/c/club', did: C.did });
+    ok('adding a friend sends one member-add naming their identity as a member, and says their name', eq(o.sent[2].type, 'member-add') && eq(o.sent[2].body, { did: C.did, role: 'member' }) && o.sent[2].cx === w.H.cx && added.name === 'Cleo' && added.sealed === true, [o.sent[2], added]);
+    let r = await w.read();
+    ok('the log applies it and a key for the friend is due, for them alone', r.info().members[C.did].role === 'member' && r.info().disputed.length === 0 && r.plan().reason === 'add' && eq(r.plan().sealedTo, [C.did]), r.plan());
+    ok('adding somebody who is already in is refused', /Cleo is already in/.test(await rejected(o.w.invite({ address: HOST + '/c/club', did: C.did }))));
+    ok('a member who is not an owner or an admin may not add anybody', await (async () => { const m = await rejected(c.w.invite({ address: HOST + '/c/club', did: A.did })); return /Only an owner or an admin may add somebody/.test(m) && c.sent.length === 0 ? true : m; })() === true);
+    ok('(the friend list is the actor\'s own: a friend of somebody else is not one here)', await (async () => { const fresh = world('club'); return fresh.actor(O).w.invite({ address: HOST + '/c/club', did: C.did }).then(() => false, (e) => /friend/.test(e.message) || /no constellation/.test(e.message)); })());
+    await o.w.keychange({ address: HOST + '/c/club' });
+    r = await w.read();
+    ok('the owner then gives the key and the friend can open it', r.plan().due === false && r.canPost() === true);
+    ok('a constellation that is not private takes a friend with no mail key', await (async () => { const w2 = world('plain'), o2 = w2.actor(O); await o2.w.create({ name: 'plain', host: HOST, join: 'invite' }); w2.friends.set(N.did, 'Nils'); const out = await o2.w.invite({ address: HOST + '/c/plain', did: N.did }); const rr = await w2.read(); return out.sealed === false && rr.info().members[N.did].role === 'member' && rr.plan().sealed === false; })());
+  });
+
+  await section('keys are overwritten, the friend book is read, the own log is the one used', async () => {
+    const zero = (b) => !!b && b.length > 0 && b.every((x) => x === 0);
+    const w = world('ring'), o = w.actor(O);
+    await o.w.create({ name: 'ring', host: HOST, join: 'open', sealed: true });
+    ok('the key made for a private constellation is overwritten once the act is over, and the store still holds it', o.putBytes.length === 1 && zero(o.putBytes[0]) && (await o.store.get(w.H.cx, 1)).some((x) => x !== 0));
+    await w.H.take(A, certs[A.did], 'member-join', {});
+    o.gotBytes.length = 0; o.putBytes.length = 0;
+    await o.w.keychange({ address: HOST + '/c/ring' });
+    ok('the earlier key read to step on from, and the new key, are both overwritten after a key change', o.gotBytes.length === 1 && zero(o.gotBytes[0]) && o.putBytes.length === 1 && zero(o.putBytes[0]), [o.gotBytes.length, o.putBytes.length]);
+    ok('a key change for a step on reads the friend book first', o.prepared >= 1, o.prepared);
+
+    // a fresh key for everybody left is sealed to the owner too, so it reads the owner's own log from this device
+    await w.H.take(C, certs[C.did], 'member-join', {});
+    await w.H.take(A, certs[A.did], 'member-remove', { did: A.did });
+    const bad = w.actor(O);
+    await bad.store.put(w.H.cx, 1, new Uint8Array(32).fill(7)); await bad.store.put(w.H.cx, 2, new Uint8Array(32).fill(8));
+    bad.ownOverride = N.log;
+    const m = await rejected(bad.w.keychange({ address: HOST + '/c/ring' }));
+    ok('a key change is refused in words, with nothing sent, when the log kept on this device has no key for the owner to be given a copy', !!m && /mail key|way to receive|record/i.test(m) && bad.sent.length === 0 && bad.ownLogs >= 1, [m, bad.ownLogs]);
+    ok('with the right log from this device the same owner gets as far as sending a fresh key', await (async () => { const good = w.actor(O); const n0 = good.ownLogs; const k = await good.w.keychange({ address: HOST + '/c/ring' }); return k.due === true && k.reason === 'remove' && good.sent.length === 1 && good.ownLogs > n0; })());
+
+    // a private constellation that lets new people read the past: a fresh key for the people left still needs the key before it
+    const wh = world('hist'), oh = wh.actor(O);
+    await oh.w.create({ name: 'hist', host: HOST, join: 'invite', sealed: true, history: true });
+    wh.friends.set(C.did, 'Cleo');
+    await oh.w.invite({ address: HOST + '/c/hist', did: C.did });
+    await oh.w.keychange({ address: HOST + '/c/hist' });
+    await wh.H.take(O, certs[O.did], 'member-remove', { did: C.did });
+    const lost = wh.actor(O);
+    const mh = await rejected(lost.w.keychange({ address: HOST + '/c/hist' }));
+    ok('where new people read the past, a fresh key after a departure needs the earlier key too: without it the person is told to open the waiting keys, and nothing is sent', /does not hold the group's current key/.test(mh) && !lost.sent.some((x) => x.type === 'epoch'), mh);
+    const rr = await oh.w.keychange({ address: HOST + '/c/hist' });
+    ok('and with it the key change is made (a fresh key, epoch 3) and the past is kept', rr.reason === 'remove' && oh.sent[oh.sent.length - 1].body.epoch === 3 && oh.sent[oh.sent.length - 1].body.history === true, oh.sent[oh.sent.length - 1].body);
+  });
+
+  await section('what the file does not do', async () => {
+    const w = world('garden'), o = w.actor(O);
+    await o.w.create({ name: 'garden', host: HOST, join: 'open' });
+    ok('a key change in a constellation that is not private is refused in words', /not private, so it has no key/.test(await rejected(o.w.keychange({ address: HOST + '/c/garden' }))));
+  });
+
+  console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
+})().catch((e) => { console.error('the test stopped: ' + (e && e.stack)); process.exit(1); });

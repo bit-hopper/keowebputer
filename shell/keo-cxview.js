@@ -39,17 +39,27 @@
   // The words for each state (the screen's pill). The sentence under it is the row's `text`.
   var LABELS = {
     approve: 'Waiting for your approval', open: 'Keys open', notin: 'Not made for you', unreachable: 'Host not reachable', missing: 'Not found on the host',
-    plain: 'Not private', trouble: 'Needs attention', wait: 'Waiting for the host', nokeys: 'No key yet', unchecked: 'Not checked yet'
+    plain: 'Not private', trouble: 'Needs attention', wait: 'Waiting for the host', nokeys: 'No key yet', unchecked: 'Not checked yet',
+    give: 'The key is due'
   };
+
+  // What an owner or an admin sees when the log needs a key change (keo-cxwrite.js keychange makes it): why, in words, and for how many.
+  function giveText(due) {
+    var n = due.people, people = n === 1 ? '1 person' : n + ' people';
+    if (due.reason === 'create') return 'This private constellation has no key yet, so nobody can post. Giving the key makes the first one.';
+    if (due.reason === 'remove') return 'Somebody left, so the key must be made again for the ' + people + ' still in. Nobody can post until it is.';
+    return people + (n === 1 ? ' has' : ' have') + ' come in since the last key and cannot read yet. Giving the key lets them read; nobody can post until it is given.';
+  }
   var TROUBLE = { fault: 1, disagree: 1, identity: 1, internal: 1, store: 1 };
 
   // One constellation's state from its group of the report of keo-cxopen.js (or none when it was not read). Order of weight: a copy that waits for the
   // person's passkey (they can act on it) comes before trouble, which comes before a wait on the host.
   function rowFor(g, group) {
     var address = g.host + '/c/' + g.name;
-    var row = { address: address, host: g.host, name: g.name, added: g.added || null, state: 'unchecked', label: LABELS.unchecked, text: 'This constellation has not been read yet.', waiting: 0, held: 0 };
+    var row = { address: address, host: g.host, name: g.name, added: g.added || null, state: 'unchecked', label: LABELS.unchecked, text: 'This constellation has not been read yet.', waiting: 0, held: 0, role: null, due: null };
     function set(state, text) { row.state = state; row.label = LABELS[state]; row.text = text; return row; }
     if (!group) return row;
+    row.role = group.role || null;
     if (group.state === 'unreachable') {
       if (group.notFound) return set('missing', 'The host ' + g.host + ' has no constellation named ' + g.name + '. Check the address with the person who gave it to you.');
       return set('unreachable', typeof group.error === 'string' && group.error ? group.error : 'That host could not be reached.');
@@ -59,8 +69,12 @@
     eps.forEach(function (e) { by[e.state] = (by[e.state] || 0) + 1; });
     row.waiting = by.approve || 0;
     row.held = (by.held || 0) + (by.opened || 0) + (by.reached || 0);
-    if (!eps.length) return set('nokeys', 'No key has been made for this constellation yet.');
+    // only an owner or an admin can make the key change the log needs; a copy of one's own that waits for the passkey comes first (a step on needs the key held)
+    var mayGive = !!(group.due && (row.role === 'owner' || row.role === 'admin'));
+    if (mayGive) row.due = { reason: group.due.reason, people: group.due.people };
+    if (!eps.length) return mayGive ? set('give', giveText(group.due)) : set('nokeys', 'No key has been made for this constellation yet.');
     if (row.waiting) return set('approve', row.waiting === 1 ? '1 key made for you waits here. Approve opens it.' : row.waiting + ' keys made for you wait here. Approve opens them.');
+    if (mayGive) return set('give', giveText(group.due));
     var bad = eps.filter(function (e) { return TROUBLE[e.state]; })[0];
     if (bad) return set('trouble', bad.text || 'A key of this constellation could not be opened.');
     var wait = eps.filter(function (e) { return e.state === 'wait' || e.state === 'blocked'; })[0];

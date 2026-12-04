@@ -246,21 +246,74 @@
   // bundle carrying the identity's log and the certificate that names THIS host.
   // `extra` is more signed fields for the hello (a move says where to: { to }); it cannot replace one of the fixed fields.
   async function statementFor(s, host, origin, purpose, name, via, extra) {
+    return statementWith(s, origin, purpose, { name: name }, via, extra);
+  }
+  // The same statement with the purpose's own fields given whole (`fields`): a claim has a `name`, an event of a constellation has a `type`, a `cx` and a
+  // `body`. The fixed fields (v, purpose, aud, nonce, time, did, bundle) are this file's, and neither `fields` nor `extra` may replace one.
+  async function statementWith(s, origin, purpose, fields, via, extra) {
     var cert = await certificateFor(s.did, origin, via);
     var proof = await root.keoIdentity.deviceProof();
     if (proof.did !== s.did) throw fail('The session changed.');
     var bundle = { did: s.did, inception: proof.inception, inceptionSigs: proof.sigs, events: proof.events || [], cert: cert };
     var hello = { v: 1, purpose: purpose, aud: origin, nonce: kd.b64u(crypto.getRandomValues(new Uint8Array(16))), time: new Date().toISOString(), did: s.did,
-      bundle: kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(bundle)))), name: name };
-    if (extra) Object.keys(extra).forEach(function (k) { if (hello[k] !== undefined) throw new Error('A signed field cannot be replaced.'); hello[k] = extra[k]; });
+      bundle: kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(bundle)))) };
+    [fields, extra].forEach(function (more) {
+      if (more) Object.keys(more).forEach(function (k) { if (hello[k] !== undefined) throw new Error('A signed field cannot be replaced.'); hello[k] = more[k]; });
+    });
     var sig = await root.keoIdentity.signWithDevice(enc.encode(kd.canonicalJson(hello)), s.did);
     return { hello: hello, sig: sig, bundle: bundle };
   }
   // Sends a statement; resolves the host's answer when it is { ok: true, record }, else rejects with the host's own words and `e.status`.
-  async function post(url, st) {
-    var r = await request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ msg: { hello: st.hello, sig: st.sig }, bundle: st.bundle }) });
+  // `copies` go beside the statement (a key change's copies: keo-server takes them from the request, never from the statement).
+  async function post(url, st, copies) {
+    var body = { msg: { hello: st.hello, sig: st.sig }, bundle: st.bundle };
+    if (copies !== undefined) body.copies = copies;
+    var r = await request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (!r.ok || !r.body || r.body.ok !== true) throw fail((r.body && typeof r.body.error === 'string' && r.body.error) || ('The host answered ' + r.status + '.'), { status: r.status });
     return r;
+  }
+
+  // ---- AN EVENT OF A CONSTELLATION (keo-server lib/clog.js; keo-cxwrite.js decides WHICH event and whether it may be sent: this file only signs, sends and checks)
+  // args: { host, name (the constellation's), type: 'genesis' | 'member-join' | 'member-add' | 'epoch' (a post is not sent from here yet), cx (null for a genesis, else the
+  //   constellation's id), body, copies? (a key change's), via? (as for claim: for code in this page only) }.
+  // The statement is the one a claim is: signed by this device's key (no prompt), with a certificate that names THIS host (one passkey prompt, none while the
+  // session already holds one for it). The host's answer is a receipt for the event, signed by the key pinned for the host; it is checked here (the host's
+  // signature, that it is for THIS event and this host, its number, and the constellation's id) before anything is believed. A host that answered with a receipt that
+  // does not check out may still have taken the event: the sentence says so. The host is pinned after the first receipt that verifies, as after a claim.
+  // Resolves { id (the event's id), seq, cx }. Rejects with the host's own words (`e.status` its HTTP status) or a sentence.
+  var EVENT_PURPOSE = 'keo-cx-event', RECEIPT_PURPOSE = 'cx-receipt', EVENT_TYPES = ['genesis', 'member-join', 'member-add', 'epoch'];
+  async function sendEvent(args) {
+    var s = await signedIn();
+    args = args || {};
+    var name = canonicalName(args.name), host = typeof args.host === 'string' ? args.host.trim().toLowerCase() : args.host;
+    var e = nameError(name) || hostError(host);
+    if (e) throw fail(e);
+    if (EVENT_TYPES.indexOf(args.type) < 0) throw fail('That is not a kind of event this device sends.');
+    if (args.type === 'genesis' ? args.cx !== null : typeof args.cx !== 'string') throw fail('That event is not for a constellation that exists.');
+    if (args.via !== undefined && args.via !== 'inception') throw fail('That kind of certificate is not known.');
+    var origin = originOf(host);
+    var checked = await checkedHostKey(s, host, origin);      // nothing is sent to a host whose key is not the one pinned
+    var st = await statementWith(s, origin, EVENT_PURPOSE, { type: args.type, cx: args.cx, body: args.body }, args.via);
+    var id = kd.b64u(await kd.eventHash(st.hello));
+    var r = await post(origin + '/c/' + encodeURIComponent(name) + '/events', st, args.copies);
+    var again = ' The host may have taken the event all the same.';
+    var rc = r.body.receipt;
+    if (!rc || typeof rc !== 'object' || typeof r.body.rsig !== 'string') throw fail('The host\'s answer is not a receipt.' + again);
+    if (!root.keoCxLog || !(await root.keoCxLog.verifyHost(checked.key, RECEIPT_PURPOSE, rc, r.body.rsig))) throw fail('The host\'s receipt is not signed by the key pinned for that host.' + again);
+    if (rc.v !== 1 || rc.type !== 'receipt' || rc.host !== host || rc.event !== id) throw fail('The host\'s receipt is for another event.' + again);
+    if (!Number.isInteger(rc.seq) || rc.seq < 1 || (args.type === 'genesis' ? rc.seq !== 1 : rc.seq < 2)) throw fail('The host\'s receipt has a number that does not fit that event.' + again);
+    if (rc.cx !== (args.type === 'genesis' ? id : args.cx) || r.body.cx !== rc.cx) throw fail('The host\'s receipt is for another constellation.' + again);
+    if (!(Date.parse(rc.receivedAt) > 0) || Date.parse(rc.receivedAt) > Date.now() + SKEW_MS) throw fail('The host\'s receipt has a bad time (check the clock).' + again);
+    if (!checked.pinned) {
+      await serial(async function () {
+        var cur = await signedIn();
+        if (cur.did !== s.did) throw fail('The session changed.');
+        var rec = await readRecord(s);
+        if (rec.hosts[host] && rec.hosts[host].key !== checked.key) throw fail('This host\'s key is not the one pinned for it: it changed since this device first saw it.', { keyChanged: true });
+        if (!rec.hosts[host]) { rec.hosts[host] = { key: checked.key, since: new Date().toISOString() }; await writeRecord(s, rec); }
+      });
+    }
+    return { id: id, seq: rc.seq, cx: rc.cx };
   }
 
   // args: { name, host, via? }. `via` is for code in this page only (see hostCertificate); the bridge op never passes one.
@@ -426,7 +479,7 @@
   }
 
   root.keoHostClient = {
-    claim: claim, release: release, move: move, records: records, readConstellation: readConstellation,
+    claim: claim, release: release, move: move, records: records, readConstellation: readConstellation, sendEvent: sendEvent,
     nameError: nameError, canonicalName: canonicalName, hostError: hostError, originOf: originOf,
     // Removes what this device kept for an identity (it needs no key). Not a way to leave a name: the host still holds it for them.
     purge: function (did) {

@@ -227,7 +227,7 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     check('the host was sent plain GETs of the constellations\' logs only: no copy was asked for, nothing was posted, nothing went anywhere else', reqs.length > 0 && reqs.every((x) => /^GET /.test(x)) && !reqs.some((x) => /\/copy\//.test(x)) && outside.length === reqs.length, outside);
     check('nothing was opened: the page holds no key of either constellation', eq(await keysOf(cxOf.vault), {}) && eq(await keysOf(cxOf.shut), {}));
     const answerText = JSON.stringify(view.r);
-    check('the answer the world got holds names, hosts, states and sentences: no key, no DID, no key change, no copy', !/did:keo|download|sealedTo|body/.test(answerText) && !Object.values(want).some((w) => Object.values(w).some((k) => answerText.indexOf(k) >= 0)) && view.r.rows.every((x) => eq(Object.keys(x).sort(), ['added', 'address', 'held', 'host', 'label', 'name', 'state', 'text', 'waiting'])), Object.keys(view.r.rows[0]));
+    check('the answer the world got holds names, hosts, states and sentences: no key, no DID, no key change, no copy', !/did:keo|download|sealedTo|body/.test(answerText) && !Object.values(want).some((w) => Object.values(w).some((k) => answerText.indexOf(k) >= 0)) && view.r.rows.every((x) => eq(Object.keys(x).sort(), ['added', 'address', 'due', 'held', 'host', 'label', 'name', 'role', 'state', 'text', 'waiting'])), Object.keys(view.r.rows[0]));
 
     // ---- asked again within a few seconds: from memory ---------------------------------------------------------------------------------
     phase = 'H';
