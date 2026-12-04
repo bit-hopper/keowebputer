@@ -14,6 +14,9 @@
 //   E  the pinned host key: a host that comes back with another key under the same address is refused before anything is sent
 //   F  what a host answers wrongly (a record signed by another key, for another identity, released, for another claim, dated in the future, in the old format that carried an expiry, for another name;
 //      a host with no host record, a host record for another host, no host at all) is refused and kept nowhere, with a good fake as the control
+//   M  moving a name to another host (a claim on the new host, then a pointer on the old one): refusals that send nothing, the order that keeps the old name
+//      safe when the new host refuses, at most two passkey prompts, the old host's record (signed pointer, 410 on its own address), coming back, what a host
+//      answers wrongly to a move, the question of the bridge op with both addresses
 //   G  the bridge op: the question the shell asks (Cancel sends nothing, Claim sends), the kind of certificate is not the world's to choose, the
 //      answer has no keys in it, and removing the identity removes what was kept
 // NOT shown: a real authenticator (a virtual one never shows prompt-timing or focus problems), a real network or TLS (http on 127.0.0.1 only),
@@ -45,7 +48,7 @@ let hostN = 0;
 async function realHost(dir, port) { return start({ dataDir: path.join(WORK, 'hc-host-' + process.pid + '-' + (dir || hostN++)), dev: true, port: port || 0 }); }
 async function fakeHost() {
   const key = await hostkey.generateHostKey(), other = await hostkey.generateHostKey();
-  const F = { mode: 'good', posts: 0, key, hostRecordMode: 'good', relMode: 'good', releases: 0 };
+  const F = { mode: 'good', posts: 0, key, hostRecordMode: 'good', relMode: 'good', releases: 0, moveMode: 'good', moves: 0 };
   F.server = http.createServer((req, res) => {
     const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, content-type', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS' };
     const send = (code, o) => { res.writeHead(code, Object.assign({ 'Content-Type': 'application/json' }, cors)); res.end(JSON.stringify(o)); };
@@ -81,6 +84,21 @@ async function fakeHost() {
       });
       return;
     }
+    // a move: F.moveMode 'good' says moved, to the address that was asked for, with the next sequence number; 'refuse' is a host that fails; the others each do one thing wrong
+    if (req.method === 'POST' && req.url === '/handles/move') {
+      F.moves++;
+      const chunks = []; req.on('data', (c) => chunks.push(c));
+      req.on('end', async () => {
+        const o = JSON.parse(Buffer.concat(chunks).toString('utf8')), h = o.msg.hello, now = Date.now(), m = F.moveMode;
+        if (m === 'refuse') return send(500, { ok: false, error: 'The host is busy.' });
+        const att = { v: 2, type: 'handle', host: F.host, name: h.name, did: h.did, claim: await stmt.helloHash(h), seq: m === 'old' ? 1 : 2,
+          status: m === 'notMoved' ? 'active' : 'moved', time: new Date(now).toISOString() };
+        if (att.status === 'moved' && m !== 'noTo') att.to = m === 'otherTo' ? 'movefake@elsewhere.example' : h.to;
+        const sig = await hostkey.signHost((m === 'wrongKey' ? other : key).privateKey, 'handle', att);
+        send(200, { ok: true, record: { attestation: att, sig }, address: att.name + '@' + F.host });
+      });
+      return;
+    }
     send(404, { ok: false, error: 'Not found.' });
   });
   await new Promise((r) => F.server.listen(0, '127.0.0.1', r));
@@ -104,19 +122,19 @@ const keoCall = (frame, op, args, ms) => frame.evaluate(([o, a, t]) => window.ke
 // a call inside the shell page that never throws into the test: { ok, r } or { ok: false, e, status, keyChanged, network }
 const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
   try { return { ok: true, r: await (new Function('return (' + src + ')')())(a) }; }
-  catch (e) { return { ok: false, e: (e && e.message) || String(e), status: e && e.status, keyChanged: !!(e && e.keyChanged), network: !!(e && e.network), name: e && e.name }; }
+  catch (e) { return { ok: false, e: (e && e.message) || String(e), status: e && e.status, keyChanged: !!(e && e.keyChanged), network: !!(e && e.network), half: !!(e && e.half), name: e && e.name }; }
 }, [fn.toString(), arg]);
 const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), a);
 
 (async () => {
   fs.mkdirSync(WORK, { recursive: true });
   console.log('MODE ' + (headless ? 'HEADLESS (newer headless mode, channel chromium)' : 'headed') + '; package ' + path.basename(EXT) + ' (extension id ' + ID + ')');
-  const H = await realHost('a'), H2 = await realHost('b'), H3 = await realHost('c');
-  const postsH = countPosts(H), postsH2 = countPosts(H2), postsH3 = countPosts(H3);
-  const allowedPorts = new Set([H.port, H2.port, H3.port, 1]);       // 1: the claim made to a port nobody listens on (part F)
+  const H = await realHost('a'), H2 = await realHost('b'), H3 = await realHost('c'), H4 = await realHost('d'), H5 = await realHost('e'), H6 = await realHost('f');
+  const postsH = countPosts(H), postsH2 = countPosts(H2), postsH3 = countPosts(H3), postsH4 = countPosts(H4), postsH5 = countPosts(H5), postsH6 = countPosts(H6);
+  const allowedPorts = new Set([H.port, H2.port, H3.port, H4.port, H5.port, H6.port, 1]);       // 1: the claim made to a port nobody listens on (part F)
   const F = await fakeHost(); allowedPorts.add(F.port);
   note('hosts: ' + H.host + ', ' + H2.host + ', ' + H3.host + ' (real keo-server, ' + path.basename(SERVER) + ' as found), fake ' + F.host);
-  const toClose = [H, H2, H3, F];
+  const toClose = [H, H2, H3, H4, H5, H6, F];
   const ctx = await chromium.launchPersistentContext(path.join(WORK, 'hc-profile-' + process.pid), Object.assign({ headless, viewport: { width: 1200, height: 800 },
     args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`] }, headless ? { channel: 'chromium' } : {}));
   console.log('browser ' + (ctx.browser() ? ctx.browser().version() : 'unknown'));
@@ -481,6 +499,107 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
       const u = await keoCall(frame, op, {});
       check('there is no bridge op "' + op + '"', !u.ok && /unknown op/.test(u.e), u);
     }
+
+    // ============================================================ M: moving a name to another host
+    phase = 'M';
+    const moveIn = (a) => inPage(page, (x) => window.keoHostClient.move(x), a);
+    const webGet = (h, hostHeader) => new Promise((res, rej) => { const q = http.request({ host: '127.0.0.1', port: h.port, path: '/', headers: { host: hostHeader } }, (x) => { let t = ''; x.on('data', (c) => (t += c)); x.on('end', () => res({ status: x.statusCode, text: t })); }); q.on('error', rej); q.end(); });
+    const movePosts = [];
+    for (const h of [H, H3, H4, H5, H6]) h.server.on('request', (rq) => { if (rq.method === 'POST' && /\/handles\/move/.test(rq.url)) movePosts.push(h.port); });
+    const keptAddrs = async () => (await inPage(page, () => window.keoHostClient.records())).r.map((x) => x.address);
+    const allPosts = () => postsH.n + postsH2.n + postsH3.n + postsH4.n + postsH5.n + postsH6.n + F.posts + F.moves;
+
+    // things that are refused before anything is sent: no request of the page, no prompt, no post anywhere
+    s0 = await signCount(); req0 = outside.length; let p0 = allPosts();
+    for (const [what, a, re] of [['to the host it is already on', { address: 'bobby@' + H.host, host: H.host }, /same host/], ['a name this device holds no record of', { address: 'nobodyhere@' + H.host, host: H4.host }, /holds no record/],
+      ['to a name the host keeps for itself', { address: 'bobby@' + H.host, host: H4.host, name: 'admin' }, /kept for the host/], ['to something that is no host', { address: 'bobby@' + H.host, host: 'nohost' }, /needs a domain/],
+      ['an address that is no webID', { address: 'admin@' + H.host, host: H4.host }, /not a webID/], ['no address at all', { address: 5, host: H4.host }, /not a webID/], ['no host at all', { address: 'bobby@' + H.host }, /./]]) {
+      r = await moveIn(a);
+      check('a move of ' + what + ' is refused in words, with nothing sent, signed or asked of the passkey', !r.ok && re.test(r.e) && await signCount() === s0 && outside.length === req0 && allPosts() === p0, r);
+    }
+    // the keys of both hosts are read BEFORE anything changes
+    outside.length = 0;
+    r = await moveIn({ address: 'zedd@' + H2.host, host: H4.host });
+    check('moving from a host whose key is no longer the pinned one is refused before the new host is touched', !r.ok && r.keyChanged === true && /not the one pinned/.test(r.e) && !outside.some((x) => x.indexOf(':' + H4.port + '/') >= 0) && postsH4.n === 0, [r, outside]);
+    r = await moveIn({ address: 'bobby@' + H.host, host: 'localhost:1' });
+    check('a new host that cannot be reached is found out first: a network sentence, and the old host is not told anything', !r.ok && r.network === true && H.store.handle('bobby').status === 'active' && movePosts.length === 0, [r, movePosts]);
+
+    // a move that works. A reload empties the certificates the page holds, so both hosts need one: two prompts, the most a move costs
+    await page.reload(); frame = await waitForGate(page);
+    const seqOld = H3.store.handle('carl').seq;
+    s0 = await signCount();
+    r = await moveIn({ address: 'carl@' + H3.host, host: H4.host });
+    const prompts = (await signCount()) - s0;
+    check('carl@' + H3.host + ' moves to the same name on the second host', r.ok && r.r.status === 'moved' && r.r.address === 'carl@' + H3.host && r.r.to === 'carl@' + H4.host && r.r.seq === seqOld + 1 && r.r.moved.address === 'carl@' + H4.host, r);
+    check('...it cost exactly two passkey prompts (one certificate for each host)', prompts === 2, prompts);
+    check('...the new host holds the name for this identity, the old host marks it moved and says where', H4.store.handle('carl').did === DID2 && H4.store.handle('carl').status === 'active' && H3.store.handle('carl').status === 'moved' && H3.store.handle('carl').record.attestation.to === 'carl@' + H4.host);
+    check('...one request went to each host: a claim to the new one, a move to the old one', postsH4.n === 1 && movePosts.filter((x) => x === H3.port).length === 1);
+    { const pub = await (await fetch(H3.url + '/.well-known/keo/id/carl')).json();
+      const hv = await handles.verifyRecord(pub.record, { host: H3.host, name: 'carl', hostKeyZ32: H3.hostKey.publicZ32, now: Date.now(), dev: true });
+      check('the old host\'s published record is a moved record that the host\'s own verifier reads, with the pointer and the same identity', hv.ok && hv.status === 'moved' && hv.to === 'carl@' + H4.host && hv.did === DID2 && pub.log === undefined, [hv, pub.record.attestation]);
+      const pub4 = await (await fetch(H4.url + '/.well-known/keo/id/carl')).json();
+      const hv4 = await handles.verifyRecord(pub4.record, { host: H4.host, name: 'carl', hostKeyZ32: H4.hostKey.publicZ32, now: Date.now() });
+      check('...and the new host, asked live, says the same identity holds the name there (what a reader must find before it believes a pointer)', hv4.ok && hv4.status === 'active' && hv4.did === hv.did, hv4); }
+    { const w = await webGet(H3, 'carl.' + H3.host);
+      check('the old name\'s own address answers 410 and names where it went', w.status === 410 && w.text.indexOf('moved to carl@' + H4.host) >= 0 && w.text.indexOf(DID2) < 0, w); }
+    check('what this device kept is the new name and no longer the old one', (await keptAddrs()).indexOf('carl@' + H4.host) >= 0 && (await keptAddrs()).indexOf('carl@' + H3.host) < 0);
+    r = await claimIn(page, { name: 'carl', host: H3.host });
+    check('the old name can be taken back by the same identity: active again, the next sequence number, no pointer in the record', r.ok && r.r.status === 'active' && r.r.seq === seqOld + 2 && H3.store.handle('carl').record.attestation.to === undefined, r);
+
+    // the new host refuses (this host gives one name to each identity, and this identity already holds carl there): the old name is untouched
+    movePosts.length = 0; p0 = postsH.n;
+    r = await moveIn({ address: 'bobby@' + H.host, host: H4.host, name: 'bobby' });
+    check('a new host that refuses the name is told to the person in the host\'s words', !r.ok && /one name to each identity/.test(r.e) && r.status === 409 && !r.half, r);
+    check('...and the old host was not told anything: the old name is still active there and still kept here', movePosts.length === 0 && H.store.handle('bobby').status === 'active' && (await keptAddrs()).indexOf('bobby@' + H.host) >= 0);
+
+    // a host that fails or answers wrongly AFTER the new name was taken: the person is told they hold both
+    r = await claimIn(page, { name: 'movefake', host: F.host });
+    check('(setup) a name on the fake host', r.ok && r.r.address === 'movefake@' + F.host, r);
+    const fk = 'movefake@' + F.host;
+    const keptOld = async () => (await keptAddrs()).filter((x) => x === fk).length;
+    for (const [mode, re, marked] of [['refuse', /did not take the move: The host is busy/, false], ['notMoved', /does not say the name moved/, true], ['otherTo', /moved somewhere else than movefake@/, true], ['noTo', /moved somewhere else than movefake@/, true],
+      ['old', /not newer than the one kept/, true], ['wrongKey', /not signed by the key pinned/, true]]) {
+      F.moveMode = mode;
+      r = await moveIn({ address: fk, host: H5.host });
+      check('a host answering a move with "' + mode + '" is refused in words, and the person is told they hold both names', !r.ok && r.half === true && re.test(r.e) && r.e.indexOf('You now hold movefake@' + H5.host + ', and ' + fk + ' is still yours too') === 0 && (!marked || /may have marked the name as moved/.test(r.e)), r);
+      check('...the new name is held on the new host and kept here, and the old record is left as it was', H5.store.handle('movefake').did === DID2 && (await keptAddrs()).indexOf('movefake@' + H5.host) >= 0 && await keptOld() === 1, mode);
+    }
+    F.moveMode = 'good';
+    r = await moveIn({ address: fk.toUpperCase(), host: H5.host.toUpperCase() });
+    check('CONTROL: a well-behaved answer is believed (an address typed in capitals is read as the host will read it): the old record is removed, the new one stays', r.ok && r.r.status === 'moved' && r.r.to === 'movefake@' + H5.host && r.r.seq === 2 && await keptOld() === 0 && (await keptAddrs()).indexOf('movefake@' + H5.host) >= 0, r);
+    r = await moveIn({ address: fk, host: H5.host });
+    check('the old address is no longer kept, so it cannot be moved again (refused in words)', !r.ok && /holds no record/.test(r.e), r);
+
+    // through the bridge: ONE question that names both addresses
+    r = await keoCall(frame, 'host.move', { address: 'bobby@' + H.host, host: H.host });
+    check('through the bridge: a move to the same host is refused with no question put to the person', !r.ok && /same host/.test(r.e) && await page.locator('#keo-confirm').isHidden(), r);
+    r = await keoCall(frame, 'host.move', { address: 'nobodyhere@' + H.host, host: H6.host });
+    check('...so is a name this device holds no record of', !r.ok && /holds no record/.test(r.e) && await page.locator('#keo-confirm').isHidden(), r);
+    r = await keoCall(frame, 'host.move', { address: 'bobby@' + H.host, host: H6.host, name: 'admin' });
+    check('...and a name the new host keeps for itself', !r.ok && /kept for the host/.test(r.e) && await page.locator('#keo-confirm').isHidden(), r);
+    s0 = await signCount(); p0 = allPosts(); movePosts.length = 0;
+    const pendingMv = keoCall(frame, 'host.move', { address: 'Bobby@' + H.host.toUpperCase(), host: H6.host.toUpperCase() });
+    await page.locator('#keo-confirm:not([hidden])').waitFor({ timeout: 8000 });
+    const dlgM = await page.evaluate(() => ({ title: document.querySelector('#keo-confirm .title').textContent, text: document.querySelector('#keo-confirm .text').textContent, who: document.querySelector('#keo-confirm .who-name').textContent,
+      yes: document.querySelector('#keo-confirm button[data-ans=yes]').textContent, no: document.querySelector('#keo-confirm button[data-ans=no]').textContent,
+      yesBg: getComputedStyle(document.querySelector('#keo-confirm button[data-ans=yes]')).backgroundColor }));
+    check('the question names both addresses as the hosts will read them and the identity', dlgM.title === 'Move the webID bobby@' + H.host + ' to bobby@' + H6.host + '?' && dlgM.who === 'Hostb' && dlgM.yes === 'Move' && dlgM.no === 'Cancel', dlgM);
+    check('...it says up to two prompts, that the old address stops working and points to the new one, that only you may take it again, what to do when the person did not ask, and that you may hold both if the second host refuses',
+      /asked for this/.test(dlgM.text) && /If you did not just press Move, press Cancel/.test(dlgM.text) && /up to twice/.test(dlgM.text) && /stops working and points to bobby@/.test(dlgM.text) && /only you may take it again/.test(dlgM.text) && /you hold both webIDs/.test(dlgM.text)
+      && dlgM.text.indexOf(H.host) >= 0 && dlgM.text.indexOf(H6.host) >= 0, dlgM);
+    check('...the Move button is red (the old name goes), and nothing has been sent or signed while the question is up', dlgM.yesBg === 'rgb(192, 57, 43)' && allPosts() === p0 && (await signCount()) === s0, dlgM);
+    await click(false);
+    r = await pendingMv;
+    check('Cancel: the op fails in words, nothing was sent, signed or asked, and both hosts are as they were', !r.ok && /not confirmed/.test(r.e) && allPosts() === p0 && (await signCount()) === s0 && H.store.handle('bobby').status === 'active' && !H6.store.handle('bobby'), r);
+    await sleep(10500);
+    const pendingMv2 = keoCall(frame, 'host.move', { address: 'bobby@' + H.host, host: H6.host });
+    await click(true);
+    r = await pendingMv2;
+    check('Move: the new host holds the name, the old one marks it moved, and the answer is public fields only', r.ok && r.r.status === 'moved' && r.r.to === 'bobby@' + H6.host && H6.store.handle('bobby').did === DID2 && H.store.handle('bobby').status === 'moved'
+      && JSON.stringify(Object.keys(r.r.moved).sort()) === '["address","did","host","keptAt","name","seq","status","time"]', r);
+    r = await keoCall(frame, 'host.records', {});
+    check('host.records lists the new name and not the old one', r.ok && r.r.some((x) => x.address === 'bobby@' + H6.host) && !r.r.some((x) => x.address === 'bobby@' + H.host), r);
+    await sleep(10500);
 
     phase = 'G2';
     const rawBefore = await rawRecord(DID2);

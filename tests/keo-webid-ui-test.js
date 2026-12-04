@@ -1,5 +1,5 @@
 // webIDs (names a keo-server host keeps for the identity, name@host) as a person uses them: the profile window's webID rows and its "Manage" link,
-// and the webIDs window (kernel lively.identity.WebIDDialog) over the shell's host.records / host.claim / host.release, against REAL keo-server
+// and the webIDs window (kernel lively.identity.WebIDDialog) over the shell's host.records / host.claim / host.release / host.move, against REAL keo-server
 // hosts started on loopback ports by this test (the host's own code, from the sibling repository) and a virtual authenticator. Real mouse clicks
 // and real keys. What is looked at:
 //   - the profile window shows a "webID" heading with "None yet" and a "Manage" link, and no webID window is open until the link is clicked;
@@ -11,6 +11,9 @@
 //   - a second webID on the same host is refused by the host and the refusal is shown as the host said it, in the error colour, the list unchanged;
 //   - Leave: No keeps it, Yes removes it from the list and from the profile window behind; the shell holds nothing for it any more; the host says
 //     the name is gone (a signed record that reads "released"), and the same identity takes it again by real clicks;
+//   - Move: the Move button needs the Host box (empty says so and sends nothing), the same host is refused in words before any question, the shell's
+//     one question names both addresses (No sends nothing), Yes claims the name on the second host and the first host marks it moved (a signed
+//     pointer), the list shows only the new address, the profile window behind agrees; then a move back to the first host under another name;
 //   - a record has no expiry: one made a year old by the test (in the window's own copy; the shell's record is not touched) is still "Held",
 //     says since when, and nothing in the window speaks of ending, running out or renewing;
 //   - nothing in the window asked the network for anything outside the package or the hosts this test started.
@@ -69,22 +72,35 @@ const readWin = (frame, win) => frame.evaluate((src) => {
   const fillOf = (m) => { if (!m) return null; const c = m.getFill && m.getFill(); return c && c.toString ? c.toString() : null; };
   const gb = w.targetMorph && w.targetMorph.get('webidClaim');
   return { title: w.getTitle ? w.getTitle() : null, texts, fields: { name: f('webidName'), host: f('webidHost') }, items: (w._items || null) && w._items.map((r) => r.address), busy: !!w._busy, winFill: fillOf(w), claimFill: fillOf(gb),
-    note: (w.targetMorph.get('webidNote') || {}).textString || null, leaveButtons: (function () { let n = 0; (function walk(m) { if (m.name === 'webidLeave') n++; (m.submorphs || []).forEach(walk); })(w.targetMorph); return n; })() };
+    note: (w.targetMorph.get('webidNote') || {}).textString || null, leaveButtons: (function () { let n = 0; (function walk(m) { if (m.name === 'webidLeave') n++; (m.submorphs || []).forEach(walk); })(w.targetMorph); return n; })(),
+    moveButtons: (function () { let n = 0; (function walk(m) { if (m.name === 'webidMove') n++; (m.submorphs || []).forEach(walk); })(w.targetMorph); return n; })() };
 }, win);
 const menuClick = (frame, label) => frame.evaluate((l) => { const e = $world.get('IdentityMenuBarEntry'); e.morphMenuItems().find((i) => i[0] === 'Identity')[1].find((i) => i[0] === l)[1](); }, label);
-const typeInto = async (page, frame, name, text) => { await click(page, await partRect(frame, WEBID, name), 'field ' + name); await page.keyboard.press('Control+A'); await page.keyboard.press('Delete'); if (text) await page.keyboard.type(text, { delay: 10 }); };
+const typeInto = async (page, frame, name, text) => {
+  // The field's own text is what a button reads. A key pressed in the instant after a click into the field can be lost to the field taking focus, so the
+  // field is read back and the clearing and typing are done again (at most four times) until it holds what was meant.
+  const part = name === 'webidName' ? 'name' : 'host', held = async () => (await readWin(frame, WEBID)).fields[part];
+  for (let k = 0; k < 4; k++) {
+    await click(page, await partRect(frame, WEBID, name), 'field ' + name); await sleep(150);
+    await page.keyboard.press('Control+A'); await page.keyboard.press('Backspace');
+    if (text) await page.keyboard.type(text, { delay: 10 });
+    await sleep(100);
+    if ((await held()) === (text || '')) return;
+  }
+};
 
 (async () => {
   fs.mkdirSync(WORK, { recursive: true });
   const H = await start({ dataDir: path.join(WORK, 'webid-host-' + process.pid), dev: true, port: 0 });
-  const toClose = [H];
+  const H2 = await start({ dataDir: path.join(WORK, 'webid-host2-' + process.pid), dev: true, port: 0 });
+  const toClose = [H, H2];
   const ctx = await chromium.launchPersistentContext(path.join(WORK, 'webid-profile-' + process.pid), Object.assign({ headless, viewport: { width: 1280, height: 1000 },
     args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`] }, headless ? { channel: 'chromium' } : {}));
   console.log('MODE ' + (headless ? 'HEADLESS (newer headless mode, channel chromium)' : 'headed') + '; browser ' + (ctx.browser() ? ctx.browser().version() : 'unknown') + '; package ' + path.basename(EXT) + '; host ' + H.host);
   // the owner's dev server is never to be reached: refuse its port, and fail the run if anything outside the package and the test's host was asked for
   await ctx.route((u) => { try { return new URL(u).port === '9001'; } catch (e) { return false; } }, (r) => r.abort());
   const outside = [];
-  ctx.on('request', (r) => { const u = r.url(); if (/^(chrome-extension|data|blob|about|chrome):/.test(u) || /youtube\.com/.test(u)) return; try { if (new URL(u).host === H.host) return; } catch (e) { /* not a url */ } outside.push(r.method() + ' ' + u); });
+  ctx.on('request', (r) => { const u = r.url(); if (/^(chrome-extension|data|blob|about|chrome):/.test(u) || /youtube\.com/.test(u)) return; try { const hh = new URL(u).host; if (hh === H.host || hh === H2.host) return; } catch (e) { /* not a url */ } outside.push(r.method() + ' ' + u); });
   await sleep(2500);
   try {
     const page = await ctx.newPage();
@@ -95,6 +111,7 @@ const typeInto = async (page, frame, name, text) => { await click(page, await pa
     await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
     const answer = async (yes) => { const b = page.locator('#keo-confirm:not([hidden]) button[data-ans="' + (yes ? 'yes' : 'no') + '"]'); await b.waitFor({ timeout: 10000 }); const q = await page.evaluate(() => ({ title: document.querySelector('#keo-confirm .title').textContent, text: document.querySelector('#keo-confirm .text').textContent })); await b.click(); return q; };
     let posts = 0; H.server.on('request', (req) => { if (req.method === 'POST') posts++; });
+    let posts2 = 0; H2.server.on('request', (req) => { if (req.method === 'POST') posts2++; });
 
     phase = '1 the profile window';
     await page.goto(`chrome-extension://${ID}/start.html`);
@@ -219,6 +236,49 @@ const typeInto = async (page, frame, name, text) => { await click(page, await pa
     w = await until(async () => { const r = await readWin(frame, WEBID); return r && !r.busy && r.items && r.items.length === 1 ? r : null; }, 40000);
     const hostRow2 = H.store.handle('maya');
     check('the same identity takes its own left name again by real clicks: listed as held, the host active again with a higher sequence number', !!w && w.items[0] === 'maya@' + H.host && posts === beforeBack + 1 && /maya@.* is yours/.test(w.note || '') && !!hostRow2 && hostRow2.status === 'active' && hostRow2.seq > seqLeft, [w && w.note, hostRow2 && [hostRow2.status, hostRow2.seq], seqLeft]);
+
+    phase = '6c move';
+    w = await readWin(frame, WEBID);
+    check('with a webID listed there is a Move button on its row and a sentence on how to move it', w.moveButtons === 1 && w.leaveButtons === 1 && w.texts.some((t) => /To move a webID to another host, type that host above/.test(t)), w);
+    await typeInto(page, frame, 'webidName', ''); await typeInto(page, frame, 'webidHost', '');
+    let moveBefore = posts + posts2;
+    await click(page, await partRect(frame, WEBID, 'webidMove'), 'Move');
+    w = await until(async () => { const r = await readWin(frame, WEBID); return r && r.note ? r : null; }, 8000);
+    check('Move with no host typed says so, names the webID, sends nothing and asks nothing', !!w && /Type the host to move maya@.* to/.test(w.note) && posts + posts2 === moveBefore && await page.locator('#keo-confirm').isHidden(), w && [w.note, w.fields, w.busy, posts + posts2 - moveBefore]);
+    await typeInto(page, frame, 'webidHost', H.host);
+    await click(page, await partRect(frame, WEBID, 'webidMove'), 'Move');
+    w = await until(async () => { const r = await readWin(frame, WEBID); return r && !r.busy && r.note && /same host/.test(r.note) ? r : null; }, 8000);
+    check('Move to the host it is already on is refused in the shell\'s words before any question', !!w && posts + posts2 === moveBefore && await page.locator('#keo-confirm').isHidden(), w && w.note);
+    await typeInto(page, frame, 'webidHost', H2.host);
+    await click(page, await partRect(frame, WEBID, 'webidMove'), 'Move');
+    q = await answer(false);
+    check('the shell asks ONE question that names both addresses, the passkey count and what the old address becomes', q.title === 'Move the webID maya@' + H.host + ' to maya@' + H2.host + '?' && /up to twice/.test(q.text) && /stops working and points to maya@/.test(q.text) && /only you may take it again/.test(q.text), q);
+    w = await until(async () => { const r = await readWin(frame, WEBID); return r && !r.busy && r.note && /not confirmed/.test(r.note) ? r : null; }, 10000);
+    check('No sends nothing, to either host, and the list is as it was', !!w && posts + posts2 === moveBefore && w.items.length === 1 && w.items[0] === 'maya@' + H.host && !H2.store.handle('maya'), w);
+    check('...what was typed is still there', !!w && w.fields.host === H2.host, w && w.fields);
+    await sleep(10500);
+    await click(page, await partRect(frame, WEBID, 'webidMove'), 'Move');
+    await answer(true);
+    w = await until(async () => { const r = await readWin(frame, WEBID); return r && !r.busy && r.items && r.items.length === 1 && r.items[0] === 'maya@' + H2.host ? r : null; }, 60000);
+    check('Yes moves it: the list shows the new address only, and each host was sent one request', !!w && w.items.length === 1 && posts + posts2 === moveBefore + 2, w);
+    check('...the note says it moved, that the old address points there, and that only the person may take it back', !!w && /maya@.* moved to maya@.*The old address now points there/.test(w.note || '') && /only you can take it again/.test(w.note || ''), w && w.note);
+    const oldRow = H.store.handle('maya'), newRow = H2.store.handle('maya');
+    check('the first host holds the name as moved, with the pointer; the second holds it, active, for the same identity', !!oldRow && oldRow.status === 'moved' && oldRow.record.attestation.to === 'maya@' + H2.host && !!newRow && newRow.status === 'active' && newRow.did === oldRow.did, [oldRow && oldRow.status, newRow && newRow.status]);
+    pr = await until(async () => { const r = await readWin(frame, PROF); return r && r.texts.indexOf('maya@' + H2.host) >= 0 && r.texts.indexOf('maya@' + H.host) < 0 ? r : null; }, 20000);
+    check('the profile window behind lists the new address and no longer the old', !!pr, pr && pr.texts);
+    { const nr = await partRect(frame, WEBID, 'webidNote'), cr = await partRect(frame, WEBID, 'webidClose');
+      const fit = await frame.evaluate(() => { const w = $world.submorphs.filter((m) => m.name === 'WebIDWindow').pop(), n = w.targetMorph.get('webidNote').renderContext().shapeNode; return { scroll: n.scrollHeight, client: n.clientHeight }; });
+      check('the two-line note is whole (nothing cut off) and the Close button sits below it, not over it', !!nr && !!cr && cr.y >= nr.y + nr.h - 1 && fit.scroll <= fit.client + 2, [nr, cr, fit]); }
+    await page.screenshot({ path: path.join(WORK, 'webid-5-moved.png') });
+    // and back, under another name: the Name box is used
+    await typeInto(page, frame, 'webidName', 'maya2'); await typeInto(page, frame, 'webidHost', H.host);
+    moveBefore = posts + posts2;
+    await click(page, await partRect(frame, WEBID, 'webidMove'), 'Move');
+    q = await answer(true);
+    check('a move under another name names the new address in the question', q.title === 'Move the webID maya@' + H2.host + ' to maya2@' + H.host + '?', q);
+    w = await until(async () => { const r = await readWin(frame, WEBID); return r && !r.busy && r.items && r.items.length === 1 && r.items[0] === 'maya2@' + H.host ? r : null; }, 60000);
+    check('...and the list shows maya2 on the first host; the second host\'s maya now points to it, and the first host\'s old maya is still a moved record', !!w && posts + posts2 === moveBefore + 2 && H.store.handle('maya2').status === 'active' && H2.store.handle('maya').status === 'moved' && H2.store.handle('maya').record.attestation.to === 'maya2@' + H.host && H.store.handle('maya').status === 'moved', [w && w.note, w && w.items]);
+    await page.screenshot({ path: path.join(WORK, 'webid-6-moved-back.png') });
 
     phase = '7 closing, and the network';
     await click(page, await partRect(frame, WEBID, 'webidClose'), 'Close');

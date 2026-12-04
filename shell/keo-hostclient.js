@@ -29,13 +29,16 @@
 // ever given it); this identity may claim it again. There is nothing to refresh: a claim of a name this identity already holds only raises
 // the sequence number.
 //
+// MOVING a name to another host is a claim on the new host followed by a statement to the old one (purpose keo-host-move, carrying `to`,
+// sent to /handles/move) that makes the old name a signed pointer; see `move`. The old host's answer must say `moved` and name that address.
+//
 // NOT HERE: a screen, one prompt for a list of hosts (a certificate here names one host), the mailbox.
 (function (root) {
   'use strict';
   var kd = root.keoDid;
   var enc = new TextEncoder(), dec = new TextDecoder();
 
-  var CLAIM_PURPOSE = 'keo-host-claim', RELEASE_PURPOSE = 'keo-host-release', ATT_PURPOSE = 'handle', HOST_LABEL = 'keo/host/v1';
+  var CLAIM_PURPOSE = 'keo-host-claim', RELEASE_PURPOSE = 'keo-host-release', MOVE_PURPOSE = 'keo-host-move', ATT_PURPOSE = 'handle', HOST_LABEL = 'keo/host/v1';
   var FETCH_MS = 15000, MAX_TEXT = 1024 * 1024, REUSE_MS = 5 * 60 * 1000;
   var ATT_VERSION = 2, SKEW_MS = 2 * 60 * 1000;
 
@@ -219,7 +222,9 @@
     if (!a || typeof a !== 'object' || a.v !== ATT_VERSION || a.type !== 'handle' || typeof rec.sig !== 'string') throw fail('The host\'s answer is not a handle record.');
     if (a.host !== o.host || a.name !== o.name) throw fail('The host\'s record is for another address.');
     if (a.did !== o.did) throw fail('The host\'s record is for another identity.');
-    if (a.status !== want) throw fail(want === 'active' ? 'The host\'s record is not an active one.' : 'The host\'s record does not say the name was left.');
+    if (a.status !== want) throw fail(want === 'active' ? 'The host\'s record is not an active one.' : want === 'moved' ? 'The host\'s record does not say the name moved.' : 'The host\'s record does not say the name was left.');
+    // a place the name moved to is on a moved record only, and it is the place that was asked for
+    if (want === 'moved' ? a.to !== o.to : a.to !== undefined) throw fail(want === 'moved' ? 'The host\'s record says the name moved somewhere else than ' + o.to + '.' : 'The host\'s record carries a place the name moved to.');
     if (!Number.isInteger(a.seq) || a.seq < 1) throw fail('The host\'s record has a bad sequence number.');
     if (o.minSeq !== undefined && !(a.seq > o.minSeq)) throw fail('The host\'s record is not newer than the one kept.');
     if (!(await verifyHost(o.hostKey, ATT_PURPOSE, a, rec.sig))) throw fail('The host\'s record is not signed by the key pinned for that host.');
@@ -239,13 +244,15 @@
   }
   // The statement a host is sent for `purpose` (a claim or a release of `name`): { hello, sig, bundle }, the hello signed by the device key, the
   // bundle carrying the identity's log and the certificate that names THIS host.
-  async function statementFor(s, host, origin, purpose, name, via) {
+  // `extra` is more signed fields for the hello (a move says where to: { to }); it cannot replace one of the fixed fields.
+  async function statementFor(s, host, origin, purpose, name, via, extra) {
     var cert = await certificateFor(s.did, origin, via);
     var proof = await root.keoIdentity.deviceProof();
     if (proof.did !== s.did) throw fail('The session changed.');
     var bundle = { did: s.did, inception: proof.inception, inceptionSigs: proof.sigs, events: proof.events || [], cert: cert };
     var hello = { v: 1, purpose: purpose, aud: origin, nonce: kd.b64u(crypto.getRandomValues(new Uint8Array(16))), time: new Date().toISOString(), did: s.did,
       bundle: kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(bundle)))), name: name };
+    if (extra) Object.keys(extra).forEach(function (k) { if (hello[k] !== undefined) throw new Error('A signed field cannot be replaced.'); hello[k] = extra[k]; });
     var sig = await root.keoIdentity.signWithDevice(enc.encode(kd.canonicalJson(hello)), s.did);
     return { hello: hello, sig: sig, bundle: bundle };
   }
@@ -323,6 +330,50 @@
     });
   }
 
+  // MOVING a name to another host: args { address (name@host as `records` lists it), host (the new host), name? (the name there; the same name when
+  // left out) }. The order is what keeps the person safe: (1) both hosts' keys are read first (nothing is sent to a host whose key is not the pinned
+  // one, and a host that does not answer is found before anything changes); (2) the name is CLAIMED on the new host (if it refuses, nothing has
+  // changed on the old one); (3) the old host is told, in a statement that carries the new address, and marks the name moved (a signed pointer;
+  // it never asks the new host, a reader does); (4) the record kept for the old name is removed. If (3) fails the person holds the new name AND
+  // the old one is still theirs: the sentence says so, and asking again costs no passkey prompt (the certificates are kept for the session).
+  // Costs at most two passkey prompts, one certificate for each host. Resolves { address, to, status: 'moved', seq, moved: <the new record> }.
+  async function move(args) {
+    var s = await signedIn();
+    var address = typeof (args && args.address) === 'string' ? args.address.trim().toLowerCase() : '';
+    var at = address.indexOf('@'), oldName = address.slice(0, at), oldHost = address.slice(at + 1);
+    if (at < 1 || nameError(oldName) || hostError(oldHost)) throw fail('That is not a webID (name@host).');
+    var newHost = typeof (args && args.host) === 'string' ? args.host.trim().toLowerCase() : args && args.host;
+    var newName = args && args.name !== undefined && args.name !== '' ? canonicalName(args.name) : oldName;
+    var e = nameError(newName) || hostError(newHost);
+    if (e) throw fail(e);
+    if (newHost === oldHost) throw fail('That is the same host. A name moves to another host.');
+    var to = newName + '@' + newHost;
+    var held = (await serial(function () { return readRecord(s); })).names[address];
+    if (!held) throw fail('This device holds no record of ' + address + '.');
+    var oldOrigin = originOf(oldHost), newOrigin = originOf(newHost);
+    var oldKey = (await checkedHostKey(s, oldHost, oldOrigin)).key;
+    await checkedHostKey(s, newHost, newOrigin);
+
+    var moved = await claim({ name: newName, host: newHost });          // a refusal here leaves everything as it was
+
+    var told = 'You now hold ' + to + ', and ' + address + ' is still yours too. ';
+    var st, r, att;
+    try {
+      st = await statementFor(s, oldHost, oldOrigin, MOVE_PURPOSE, oldName, undefined, { to: to });
+      r = await post(oldOrigin + '/handles/move', st);
+    } catch (e2) { throw fail(told + 'The old host did not take the move: ' + e2.message, { half: true, status: e2.status }); }
+    try { att = await judge(r.body.record, { host: oldHost, name: oldName, did: s.did, hello: st.hello, hostKey: oldKey, status: 'moved', to: to, minSeq: held.attestation.seq }); }
+    catch (e3) { throw fail(told + e3.message + ' The old host may have marked the name as moved all the same; what this device kept for it is left as it was.', { half: true }); }
+    return serial(async function () {
+      var cur = await signedIn();
+      if (cur.did !== s.did) throw fail('The session changed.');
+      var rec = await readRecord(s);
+      delete rec.names[address];
+      await writeRecord(s, rec);
+      return { address: address, to: to, status: 'moved', seq: att.seq, moved: moved };
+    });
+  }
+
   // The names this identity holds, as the host last said (public data only). No network.
   function records() {
     return signedIn().then(function (s) { return serial(function () { return readRecord(s); }); }).then(function (rec) {
@@ -375,7 +426,7 @@
   }
 
   root.keoHostClient = {
-    claim: claim, release: release, records: records, readConstellation: readConstellation,
+    claim: claim, release: release, move: move, records: records, readConstellation: readConstellation,
     nameError: nameError, canonicalName: canonicalName, hostError: hostError, originOf: originOf,
     // Removes what this device kept for an identity (it needs no key). Not a way to leave a name: the host still holds it for them.
     purge: function (did) {

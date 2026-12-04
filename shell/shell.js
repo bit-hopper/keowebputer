@@ -245,6 +245,31 @@
         return hc.release({ address: address });
       });
     },
+    // MOVING a name to another host (keo-hostclient.js move): ONE question that names both addresses as this page parsed them, because the move
+    // claims the name on the new host and then leaves the old one with a pointer, and the person must see both before either happens. Up to two
+    // passkey prompts follow (one for each host). Signed in only.
+    'host.move': function (a) {
+      var hc = window.keoHostClient, address = typeof a.address === 'string' ? a.address.trim().toLowerCase() : '';
+      var at = address.indexOf('@'), oldName = address.slice(0, at), oldHost = address.slice(at + 1);
+      var newHost = typeof a.host === 'string' ? a.host.trim().toLowerCase() : a.host;
+      var newName = a.name !== undefined && a.name !== '' ? hc.canonicalName(a.name) : oldName;
+      var bad = at < 1 || hc.nameError(oldName) || hc.hostError(oldHost) ? 'That is not a webID (name@host).' : (hc.nameError(newName) || hc.hostError(newHost));
+      if (!bad && newHost === oldHost) bad = 'That is the same host. A name moves to another host.';
+      if (bad) return Promise.reject(new Error(bad));
+      var to = newName + '@' + newHost;
+      return Promise.all([window.keoIdentity.current(), hc.records().catch(function () { return null; })]).then(function (both) {
+        var s = both[0];
+        if (!s) throw new Error('Sign in first.');
+        if (both[1] && !both[1].some(function (x) { return x.address === address; })) throw new Error('This device holds no record of ' + address + '.');
+        return window.keoConfirm.ask({
+          title: 'Move the webID ' + address + ' to ' + to + '?', did: s.did, label: s.label, yes: 'Move', no: 'Cancel',
+          text: 'The world you are in asked for this. If you did not just press Move, press Cancel. The host ' + newHost + ' is sent the public record of your identity and a signed request for the webID ' + to + ', and then the host ' + oldHost + ' is told, with a signed request, that ' + address + ' moved to ' + to + '. Your passkey is asked up to twice, once for each host. After the move ' + address + ' stops working and points to ' + to + '; nobody else is ever given it, and only you may take it again. Either host may refuse. If the second one does, you hold both webIDs until you try again.'
+        });
+      }).then(function (yes) {
+        if (!yes) throw new Error('Not moved: it was not confirmed.');
+        return hc.move({ address: address, name: newName, host: newHost });
+      });
+    },
     // The names this identity holds on hosts, as the hosts last said (public data: no key, no log). Signed in only.
     'host.records': function () { return window.keoHostClient.records(); },
     'prefs.get': function () { return window.keoWorlds.prefsGet(); },
