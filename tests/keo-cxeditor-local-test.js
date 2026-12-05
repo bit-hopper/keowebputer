@@ -76,7 +76,7 @@ const hasLink = (n) => (n.marks || []).some((m) => m.type === 'link' && /^https:
   await ctx.route((u) => { try { return new URL(u).port === '9001'; } catch (e) { return false; } }, (r) => r.abort());
   ctx.on('request', (r) => {
     const u = r.url();
-    try { const p = new URL(u); if (/^\/(@|c\/|dids\/)/.test(p.pathname) && !/start\.html/.test(r.frame() ? r.frame().url() : '')) hostShaped.push(r.method() + ' ' + u); } catch (e) { /* not a URL */ }
+    try { const p = new URL(u); if (/^\/(@|c\/|dids\/|nodejs\/)/.test(p.pathname) && !/start\.html/.test(r.frame() ? r.frame().url() : '')) hostShaped.push(r.method() + ' ' + u); } catch (e) { /* not a URL */ }
     if (/^(chrome-extension|data|blob|about|chrome):/.test(u)) return;
     let own = false; try { own = /start.html/.test(r.frame().url()); } catch (e) { /* no frame */ }
     (own ? outside : worldSide).push(r.method() + ' ' + u);
@@ -175,12 +175,13 @@ const hasLink = (n) => (n.marks || []).some((m) => m.type === 'link' && /^https:
       const sn = window.__ed.renderContext().shapeNode, vis = (n) => { const b = n.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(n).display !== 'none' && getComputedStyle(n).visibility !== 'hidden'; };
       const titles = Array.from(sn.querySelectorAll('button')).filter(vis).map((b) => b.title), pills = Array.from(sn.querySelectorAll('.pce-pill-btn')).filter(vis).map((b) => b.textContent.trim());
       const row = sn.querySelector('.pce-title-row'), input = row && row.querySelector('input');
-      return { titles, pills, rowShown: !!row && vis(row), input: input ? { max: input.maxLength, ph: input.placeholder } : null, rowText: row ? row.innerText : null, win: window.__ed.getWindow && window.__ed.getWindow() ? window.__ed.getWindow().getTitle ? window.__ed.getWindow().getTitle() : 'window' : null, local: window.__ed._localMode === true };
+      return { titles, pills, rowShown: !!row && vis(row), input: input ? { max: input.maxLength, ph: input.placeholder } : null, rowText: row ? row.innerText : null, win: window.__ed.getWindow && window.__ed.getWindow() ? window.__ed.getWindow().getTitle ? window.__ed.getWindow().getTitle() : 'window' : null, local: window.__ed._localMode === true, backBuilt: !!(window.__ed._backDiv || window.__ed._backBar || sn.querySelector('.pce-floating-actions-left')) };
     });
     note('buttons: ' + JSON.stringify(chrome.titles) + ' pills: ' + JSON.stringify(chrome.pills));
     check('the editor opened in its normal window, in local mode, with the title row shown', chrome.local && !!chrome.win && chrome.rowShown, chrome);
     const GONE = ['Upload attachment', 'Insert part', 'Math inline', 'Math display', 'Add a stamp to the back of the card', 'Back of card (arrange stamps)'];
     check('there is no attachment, part, math, stamp or back-of-card button', GONE.every((t) => chrome.titles.indexOf(t) < 0), chrome.titles);
+    check('the back of the card is not built at all (no stamp arranger, no capsule for it)', chrome.backBuilt === false, chrome.backBuilt);
     check('the formatting buttons a card may use are there (bold, link, preview)', ['Bold', 'Italic', 'Insert/remove link', 'Preview (toggle)'].every((t) => chrome.titles.indexOf(t) >= 0), chrome.titles);
     check('the only pill is Post (its text is the icon name "send" and the word): no Send, Save, location, audience or Quiet', chrome.pills.length === 1 && /^sendPost$/.test(chrome.pills[0]), chrome.pills);
     const st0 = await frame.evaluate(() => ({ status: window.__ed._statusEl.textContent, tip: (window.__ed.renderContext().shapeNode.querySelector('.pce-title-row button') || {}).title }));
@@ -279,7 +280,7 @@ const hasLink = (n) => (n.marks || []).some((m) => m.type === 'link' && /^https:
     phase = 'I';
     const mine = worldSide.slice(n0).filter((x) => !/youtube\.com\/iframe_api/.test(x));
     note('world-side requests since the editor was first opened: ' + JSON.stringify(worldSide.slice(n0)));
-    check('the world frame asked no host for anything: no request outside the package, and none for a path only a host answers', mine.length === 0 && hostShaped.length === 0, [mine, hostShaped]);
+    check('the world frame asked no host for anything: no request outside the package, and none for a path only a host answers (/@handle, /c/, /dids/, and /nodejs/, where the link preview asks)', mine.length === 0 && hostShaped.length === 0, [mine, hostShaped]);
     check('the page\'s own requests to the host after the editor opened were the two posts only (plus plain GETs of the log and the key file)', hostPosts().length >= 2 && outside.filter((x) => x.indexOf(origin) >= 0).every((x) => /^GET /.test(x) || /\/events$/.test(x)), outside.filter((x) => x.indexOf(origin) >= 0 && !/^GET /.test(x) && !/\/events$/.test(x)));
     const autosave = consoleAll.filter((m) => /serialize error|verificationMethod|status: (Saving|Confirm passkey|…)$/.test(m));
     check('the console shows no autosave activity and no "serialize error" (the old error)', autosave.length === 0, autosave);
