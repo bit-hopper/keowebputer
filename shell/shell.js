@@ -580,6 +580,7 @@
       return Promise.resolve().then(function () { return p.id ? window.keoWiki.pages().locate({ id: p.id }).then(function (page) { return page.id; }, function () { return null; }) : null; })
         .then(function (open) { return { kind: 'wikiindex', session: session, open: open, newPage: false }; }, function () { return null; });
     }
+    if (p.kind === 'lounge') return loungeStart(session, p.address).then(function (s) { return s; }, function () { return null; });
     if (p.kind !== 'wiki') return Promise.resolve(null);
     return Promise.resolve().then(function () { return window.keoWiki.pages().locate({ id: p.id }); })
       .then(function (page) { return { kind: 'wiki', session: session, id: page.id, name: page.name, held: page.held }; }, function () { return null; });
@@ -587,6 +588,7 @@
   // What a start remembers for a refresh: the wiki page, or the wiki's index with the page open in it, or nothing (moving to a world, the home
   // page or a new blank world forgets it, so a refresh there lands where it always did).
   function placeOf(s) {
+    if (s && s.kind === 'lounge') return { kind: 'lounge', address: s.address };
     if (s && s.kind === 'wiki') return { kind: 'wiki', id: s.id };
     if (s && s.kind === 'wikiindex') return { kind: 'wikiindex', id: s.open || null };
     return null;
@@ -600,6 +602,18 @@
       if (startup !== mine) return false;             // the world moved on while the page was being checked
       mine.open = p ? p.id : null;
       return window.keoIdentity.setPlace(placeOf(mine));
+    });
+  }
+  // The lounge of a constellation on the person's list, as the world (like the wiki's index: the blank world, and the lounge fills it). Only an address
+  // that is on the list can be gone to, so a world cannot make the shell start a page for a host the person has not added; an address that has since
+  // left the list is refused (a refresh that cannot return there lands where signing in lands, see rememberedPage).
+  function loungeStart(session, address) {
+    if (!window.keoCxView || !window.keoCxList) return Promise.reject(new Error('The code that reads constellations is not loaded.'));
+    var p = window.keoCxView.parse(address);
+    if (!p.ok) return Promise.reject(new Error(p.error));
+    return window.keoCxList.list().then(function (listed) {
+      if (!listed.some(function (g) { return g.host === p.host && g.name === p.name; })) throw new Error(p.address + ' is not on your list. Add it from the Constellations window first.');
+      return { kind: 'lounge', session: session, address: p.address, name: p.name };
     });
   }
   function landing(session) {
@@ -645,6 +659,7 @@
         // hold) before the world is replaced.
         return window.keoWiki.pages().locate({ id: a.id, name: a.name }).then(function (p) { return { kind: 'wiki', session: session, id: p.id, name: p.name, held: p.held }; });
       }
+      if (kind === 'lounge') return loungeStart(session, a.address);
       if (kind === 'wikiindex') {
         // The person's wiki on this device: the blank world with the index of their pages in it, which may start with a page open (`id`, only
         // if the shell can go to it: otherwise the index alone, which is not an error) and may ask for the new-page dialog (`newPage`, once:

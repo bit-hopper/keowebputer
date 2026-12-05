@@ -11,6 +11,7 @@
 //   homestar  a new identity (nothing saved yet): the blank world, then the identity's home page opened on it
 //   wiki      a page kept on this device: the blank world, with the page filling it (the shell has checked which page it is): its reading view
 //             when the device holds it (startup.held), the editor for a new name that nothing has written yet
+//   lounge    a private constellation on the person's list, read on this device: the blank world with its lounge filling it; startup.address names it
 //   wikiindex the person's wiki on this device: the blank world, with the index of their pages filling it (cards, lists, a page opened inside
 //             it), as the host's own page for a wiki does; startup.open names a page to show open, startup.newPage asks for the new-page dialog
 // and, once the world is up, what a save and a move between pages do here. Saved worlds live in the shell, encrypted under
@@ -101,9 +102,11 @@
     // The same for a wiki page: it keeps itself as it is written (the shell holds its edits), and a saved copy of the world around its
     // editor would be a frozen editor with nothing behind it.
     W.saveWorldAs = function () {
-      if (local.page !== 'homestar' && local.page !== 'wiki' && local.page !== 'wikiindex') return saveAs.apply(this, arguments);
+      if (local.page !== 'homestar' && local.page !== 'wiki' && local.page !== 'wikiindex' && local.page !== 'lounge') return saveAs.apply(this, arguments);
       var args = Array.prototype.slice.call(arguments), cb = args.filter(function (a) { return typeof a === 'function'; }).pop();
-      var e = new Error(local.page === 'wikiindex'
+      var e = new Error(local.page === 'lounge'
+        ? 'This is a constellation, which is kept by its host. Start a new blank world (keo > New blank world) to save one.'
+        : local.page === 'wikiindex'
         ? 'This is your wiki, which keeps itself as you write. Start a new blank world (keo > New blank world) to save one.'
         : local.page === 'wiki'
         ? 'This is a wiki page, which keeps itself as you write. Start a new blank world (keo > New blank world) to save one.'
@@ -232,6 +235,15 @@
     });
   }
 
+  // A private constellation on the person's list, as the world: the blank world with its lounge filling it (the host's own page for a constellation is the
+  // same), read from this device: the shell opens the posts with the keys it holds and hands over cards to draw. Read only for now. The shell has
+  // already checked that the address is on the list.
+  function openLounge(startup) {
+    lively.require('lively.identity.ConstellationLounge').toRun(function () {
+      lively.identity.ConstellationLounge.openLocal({ address: startup.address });
+    });
+  }
+
   // The same dialog the landing page's own link opens, in its local mode (the identities on this device, by label).
   function openSignIn() {
     lively.require('lively.identity.LoginDialog').toRun(function () {
@@ -260,7 +272,7 @@
         installSave();
         installMenu();
         rememberHomeTheme();
-        if (startup && startup.session) syncSession(startup.session, startup.kind === 'wiki' ? function () { openWiki(startup); } : startup.kind === 'wikiindex' ? function () { openWikiIndex(startup); } : null);
+        if (startup && startup.session) syncSession(startup.session, startup.kind === 'wiki' ? function () { openWiki(startup); } : startup.kind === 'wikiindex' ? function () { openWikiIndex(startup); } : startup.kind === 'lounge' ? function () { openLounge(startup); } : null);
         if (startup && startup.kind === 'world') local.current = startup.name;
         // A new world that was named when it was asked for: it takes that name and is saved once, so it is in the library now
         // and not only after the person remembers to save. The shell has already checked that the name is free.

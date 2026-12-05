@@ -355,6 +355,8 @@
     if (!p || typeof p !== 'object') return null;
     if (p.kind === 'wiki' && typeof p.id === 'string') return { kind: 'wiki', id: p.id };
     if (p.kind === 'wikiindex') return { kind: 'wikiindex', id: typeof p.id === 'string' ? p.id : null };
+    // A constellation's lounge: only the address (host/c/name, at most 300 characters); the shell checks it is still on the list before going back to it.
+    if (p.kind === 'lounge' && typeof p.address === 'string' && p.address.length <= 300) return { kind: 'lounge', address: p.address };
     return null;
   }
   function place() { return session && session.place ? session.place : null; }
