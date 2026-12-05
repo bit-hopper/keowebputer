@@ -5,14 +5,15 @@
 // What it shows: the package holds the kernel files and the shell files of the lounge; the row of a constellation whose keys are open has an Open button, and a row
 // that is not open has none; a real click on it moves the world to the lounge (start kind `lounge`, the address kept for a refresh); the lounge draws the newest top-level
 // post as a real postcard with its words and title, the author by name (the person's own label for the person, a short form of the DID for another member), the
-// count "1 / 2", and below it the comments of that post once it is turned to (the replies of both people, oldest first, with no composer and no "Add a comment");
-// the arrow key turns the card; search, sort, view toggle and the create button are not shown; the rooms and members panels say they are not available; the quick
+// count "1 / 2", and below it the comments of that post once it is turned to (the replies of both people, oldest first, under a plain-text "Add a comment" composer, each with a Reply button);
+// the arrow key turns the card; search, sort and the view toggle are not shown, "+ Postcard" is (that these write is tested by tests/keo-cxeditor-local-test.js
+// for the editor and, for the lounge's own button and composer, by a later test); the rooms and members panels say they are not available; the quick
 // info panel says where it is kept and that it is private; the menu bar names the constellation; a reload lands on the lounge again; the shell refuses to go to a
 // constellation that is not on the list, in words; and the world asked NO host for anything (every request of the world frame was to the package), while the
 // page's own requests to the host were plain GETs of the log and the key file.
 // Usage: [KEO_HEADLESS=1] node tests/keo-lounge-ui-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
 // Use a FRESH work dir for every run.
-// NOT shown: a real authenticator, a real network or TLS, writing from the lounge (there is none yet), posts under a key the device does not hold being listed
+// NOT shown: a real authenticator, a real network or TLS, WRITING from the lounge (the button and the composer are only seen to be there, not used), posts under a key the device does not hold being listed
 // by the lounge (the shell's words for them are tested through the ops), a log of more than a few entries.
 const fs = require('fs');
 const path = require('path');
@@ -181,7 +182,7 @@ const readLounge = (frame) => frame.evaluate(() => {
     check('the newest top-level post is drawn as a real postcard: its title and its words', !!L && /Member card/.test(L.title || '') && /A card from the member of its own/.test(L.cardText || ''), L && [L.title, L.cardText]);
     check('the card is drawn with its author as a short form of the DID (it is another member\'s), not as the person\'s own label', !!L && /@keo:\S+/.test(L.cardAll || '') && !/@Reader/.test(L.cardAll || ''), L && L.cardAll);
     check('the nav label says "1 / 2"', !!L && L.texts.indexOf('1 / 2') >= 0, L && L.texts);
-    check('the card has no composer and no text field is open anywhere', !!L && L.inputs === 0 && !/Add a comment/.test(L.thread || ''), L && [L.inputs, L.thread]);
+    check('the comments start with the plain-text composer ("Add a comment" and a Comment button), made of morphs: no page text field or textarea', !!L && L.inputs === 0 && /Add a comment/.test(L.thread || '') && L.texts.indexOf('Comment') >= 0, L && [L.inputs, L.thread, L.texts]);
     check('the card shows no reactions footer and no "more" button (both need a host)', !!L && L.footerShown === false && L.moreShown === false, L && [L.footerShown, L.moreShown]);
     await page.screenshot({ path: path.join(WORK, 'lng-2-lounge.png') });
 
@@ -193,7 +194,7 @@ const readLounge = (frame) => frame.evaluate(() => {
     check('the owner\'s own comment is by the person\'s label, "Reader", and the member\'s by a short DID', !!L && /@Reader/.test(L.thread) && /@keo:\S+/.test(L.thread), L && L.thread);
     check('the first card is drawn as the person\'s own: by the label "Reader"', !!L && /@Reader/.test(L.cardAll || ''), L && L.cardAll);
     check('the nav label says "2 / 2"', !!L && L.texts.indexOf('2 / 2') >= 0, L && L.texts);
-    check('the reply to a reply is NOT shown yet, and no comment has a Reply button (nothing can be written here)', !!L && !/one level down/.test(L.thread) && !L.texts.some((t) => t === 'Reply'), L && [L.thread, L.texts]);
+    check('the reply to a reply is NOT shown yet, and each of the two comments has a Reply button', !!L && !/one level down/.test(L.thread) && L.texts.filter((t) => t === 'Reply').length === 2, L && [L.thread, L.texts]);
     // the member's comment's "Replies", by a real click
     const repliesRect = await rectOf(frame, () => { let hit = null; (function walk(m) { if (hit) return; if (typeof m.textString === 'string' && m.textString.trim() === 'Replies' && m.renderContext && m.renderContext().shapeNode.getBoundingClientRect().width > 0) hit = m; (m.submorphs || []).forEach(walk); })($world); return hit; });
     await click(page, repliesRect, 'Replies');
@@ -203,7 +204,7 @@ const readLounge = (frame) => frame.evaluate(() => {
 
     phase = 'G';
     const L2 = await readLounge(frame);
-    check('there is no "+ Postcard" button, no "Sort" and no search field among the visible texts', !L2.texts.some((t) => /^\+ ?Postcard$|^Sort by|^Search c\/|^Stellar$|^Hyphy$|^Goosed$/.test(t)), L2.texts);
+    check('the "+ Postcard" button is shown, and there is no "Sort" and no search field among the visible texts', L2.texts.some((t) => /^\+ ?Postcard$/.test(t)) && !L2.texts.some((t) => /^Sort by|^Search c\/|^Stellar$|^Hyphy$|^Goosed$/.test(t)), L2.texts);
     check('the rooms and members panels say they are not available here yet, in words', L2.texts.some((t) => /Rooms are not available/.test(t)) && L2.texts.some((t) => /does not list them yet/.test(t)), L2.texts);
     check('the quick info panel names the constellation and its host, and says it is private and read on this device', L2.texts.some((t) => t === 'c/ring') && L2.texts.some((t) => t === 'on ' + H.host) && L2.texts.some((t) => /Private\. Read on this device/.test(t)), L2.texts);
     const bar = await frame.evaluate(() => { const mb = $world.get(/^MenuBar/); const e = mb && (mb.submorphs || []).find((m) => m.name === 'WorldNameMenuBarEntry'); return e ? e.currentWorldDisplayName() : null; });
