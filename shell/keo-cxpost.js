@@ -21,9 +21,12 @@
 // code cell or maths node, and no attachment. A card with one is refused in plain words.
 //   nodes: paragraph, heading (1-6), bullet_list, ordered_list, check_list, list_item, blockquote, code_block, hard_break, text
 //   marks: bold, italic, code, underline, strike, superscript, subscript, link (http, https or mailto), textColor, backgroundColor (a hex colour or rgb()),
-//          fontFamily (letters, digits, spaces, commas, hyphens), fontSize (a number with px, pt, em, rem or %)
-// The list is taken from what the RENDERER handles (the kernel's PostCardUtils.js), not from the editor's own schema: whether the real editor's output always
-// passes it is NOT checked yet. The size is the host's: at most MAX_POST_BYTES of JSON, because the host refuses a sealed post larger than that.
+//          fontFamily (one to four names, each letters, digits, spaces and hyphens, bare or in a pair of quotes; see familyOk), fontSize (a number with px, pt,
+//          em, rem or %)
+// The list is taken from what the RENDERER handles (the kernel's PostCardUtils.js), not from the editor's own schema. What the real editor writes was measured
+// with tests/keo-cxpost-editor-probe.js (2026-12-05, 36 scenarios, one headless run: all pass but an empty editor, which has no words). Three things it writes
+// mean nothing to a card and are let through and NOT kept: a numbered list's starting number (1), a link's title and a link's object id (null for a typed link).
+// The size is the host's: at most MAX_POST_BYTES of JSON, because the host refuses a sealed post larger than that.
 //
 // `viewEnvelope` makes the object the kernel's PostCardView draws from. It is NOT an envelope anybody signed and says it is public only because that is the
 // kind the view draws without asking for a passkey; it is for drawing, must never be stored, sent on or given to a check of signatures.
@@ -47,6 +50,7 @@
   function isObj(o) { return o !== null && typeof o === 'object' && !Array.isArray(o); }
   function only(o, keys) { var k = Object.keys(o); for (var i = 0; i < k.length; i++) if (keys.indexOf(k[i]) < 0) return false; return true; }
   function wipe(b) { if (b && b.fill) b.fill(0); }
+  function article(w) { return (/^[aeiou]/i.test(w) ? 'An ' : 'A ') + w; }
   // text with no control characters other than a line break or a tab, and no lone surrogate (which would not survive being written as UTF-8)
   function cleanText(s) { return typeof s === 'string' && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(s) && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/.test(s); }
 
@@ -55,8 +59,11 @@
   // Returns the cleaned attrs, or a sentence. `allowed` says which of align, indent, lineHeight, level, checked, language this node may carry.
   function attrsOf(a, allowed, what) {
     if (a === undefined || a === null) return {};
-    if (!isObj(a) || !only(a, allowed)) return 'A ' + what + ' carries something a card does not allow.';
+    if (!isObj(a) || !only(a, allowed)) return article(what) + ' carries something a card does not allow.';
     var out = {};
+    // a numbered list: the editor writes the number it starts at (1). The card is drawn as a plain numbered list that always starts at one and never reads the
+    // number, so a start of one is let through and NOT kept, and any other start is refused (it would be shown wrongly) instead of silently changed
+    if (a.order !== undefined && a.order !== null) { if (a.order !== 1) return 'A numbered list must start at one.'; }
     // a null is "not set" (a schema writes its defaults as null); only a value that is set is held to the rules
     if (a.align !== undefined && a.align !== null) { if (BLOCK_ATTRS.align.indexOf(a.align) < 0) return 'That is not a way to align text.'; out.align = a.align; }
     if (a.indent !== undefined && a.indent !== null) { if (typeof a.indent !== 'number' || a.indent % 1 !== 0 || a.indent < 0 || a.indent > 8) return 'That is not an indent.'; out.indent = a.indent; }
@@ -67,19 +74,41 @@
     return out;
   }
   var COLOR_RE = /^(#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*(0|1|0?\.\d{1,3})\s*)?\))$/;
-  var FAMILY_RE = /^[A-Za-z0-9 ,-]{1,80}$/, SIZE_RE = /^\d{1,3}(\.\d{1,2})?(px|pt|em|rem|%)$/;
+  // A font family is one to four names joined by commas. A name is letters, digits, spaces and hyphens, written bare (sans-serif) or in a matching pair of
+  // quotes ('Some Name'), which is how the editor writes the fonts it offers. The renderer puts the family into a style attribute and only turns the two
+  // quote characters into entities, so what is allowed inside a pair of quotes must never be able to end the value or start another: no `;`, `:`, `(`, `)`,
+  // `\`, `/`, `&` and no second kind of quote. Spaces are allowed only beside a name.
+  var FAMILY_NAME_RE = /^[A-Za-z0-9 -]{1,40}$/, MAX_FAMILY = 120, MAX_FAMILY_NAMES = 4;
+  function familyOk(f) {
+    if (typeof f !== 'string' || f.length < 1 || f.length > MAX_FAMILY) return false;
+    var names = f.split(','), i, n, q;
+    if (names.length > MAX_FAMILY_NAMES) return false;
+    for (i = 0; i < names.length; i++) {
+      n = names[i].replace(/^ +| +$/g, '');
+      q = n.charAt(0);
+      if (q === "'" || q === '"') { if (n.charAt(n.length - 1) !== q) return false; n = n.slice(1, -1); }
+      if (!FAMILY_NAME_RE.test(n) || !/\S/.test(n)) return false;
+    }
+    return true;
+  }
+  var SIZE_RE = /^\d{1,3}(\.\d{1,2})?(px|pt|em|rem|%)$/;
   var PLAIN_MARKS = ['bold', 'italic', 'code', 'underline', 'strike', 'superscript', 'subscript'];
   function markOf(m) {
     if (!isObj(m) || typeof m.type !== 'string' || !only(m, ['type', 'attrs'])) return 'A piece of text carries a mark that is not understood.';
-    if (PLAIN_MARKS.indexOf(m.type) >= 0) return m.attrs === undefined || m.attrs === null || (isObj(m.attrs) && Object.keys(m.attrs).length === 0) ? { type: m.type } : 'A ' + m.type + ' mark carries something it should not.';
+    if (PLAIN_MARKS.indexOf(m.type) >= 0) return m.attrs === undefined || m.attrs === null || (isObj(m.attrs) && Object.keys(m.attrs).length === 0) ? { type: m.type } : article(m.type) + ' mark carries something it should not.';
     var a = m.attrs;
-    if (!isObj(a)) return 'A ' + m.type + ' mark has nothing to say.';
+    if (!isObj(a)) return article(m.type) + ' mark has nothing to say.';
     if (m.type === 'link') {
-      if (!only(a, ['href']) || typeof a.href !== 'string' || a.href.length > MAX_HREF || /[\s\u0000-\u001F\u007F]/.test(a.href) || !/^(https?:\/\/[^\s]+|mailto:[^\s]+)$/i.test(a.href)) return 'A link must be a web or mail address.';
+      // the editor also writes a `title` and an `objId` (what a link to a thing kept on a host points at), both null for a link typed in; a link is drawn from
+      // its address alone, so a null of either is let through and NOT kept. A title that is text is dropped too; an object id that is set means a link to an
+      // attachment, which a card cannot carry.
+      if (a.objId !== undefined && a.objId !== null) return 'A card cannot carry attachments yet.';
+      if (a.title !== undefined && a.title !== null && (typeof a.title !== 'string' || a.title.length > MAX_TITLE || !cleanText(a.title) || /[\n\t]/.test(a.title))) return 'A link carries something a card does not allow.';
+      if (!only(a, ['href', 'title', 'objId']) || typeof a.href !== 'string' || a.href.length > MAX_HREF || /[\s\u0000-\u001F\u007F]/.test(a.href) || !/^(https?:\/\/[^\s]+|mailto:[^\s]+)$/i.test(a.href)) return 'A link must be a web or mail address.';
       return { type: 'link', attrs: { href: a.href } };
     }
     if (m.type === 'textColor' || m.type === 'backgroundColor') { if (!only(a, ['color']) || typeof a.color !== 'string' || !COLOR_RE.test(a.color)) return 'That is not a colour a card may use.'; return { type: m.type, attrs: { color: a.color } }; }
-    if (m.type === 'fontFamily') { if (!only(a, ['family']) || typeof a.family !== 'string' || !FAMILY_RE.test(a.family)) return 'That is not a font a card may use.'; return { type: m.type, attrs: { family: a.family } }; }
+    if (m.type === 'fontFamily') { if (!only(a, ['family']) || !familyOk(a.family)) return 'That is not a font a card may use.'; return { type: m.type, attrs: { family: a.family } }; }
     if (m.type === 'fontSize') { if (!only(a, ['size']) || typeof a.size !== 'string' || !SIZE_RE.test(a.size)) return 'That is not a text size a card may use.'; return { type: m.type, attrs: { size: a.size } }; }
     return 'A piece of text carries a mark that is not understood.';
   }
@@ -106,7 +135,7 @@
       }
       return out;
     }
-    var allowedAttrs = { paragraph: ['align', 'indent', 'lineHeight'], heading: ['level', 'align', 'indent', 'lineHeight'], list_item: ['checked', 'align', 'indent', 'lineHeight'], code_block: ['language'], bullet_list: [], ordered_list: [], check_list: [], blockquote: [], hard_break: [] };
+    var allowedAttrs = { paragraph: ['align', 'indent', 'lineHeight'], heading: ['level', 'align', 'indent', 'lineHeight'], list_item: ['checked', 'align', 'indent', 'lineHeight'], code_block: ['language'], bullet_list: [], ordered_list: ['order'], check_list: [], blockquote: [], hard_break: [] };
     if (!hasOwn.call(allowedAttrs, n.type)) return 'The card holds a kind of part that is not understood.';
     if (!only(n, ['type', 'attrs', 'content'])) return 'A part of the card carries something a card does not allow.';
     if (n.attrs !== undefined && n.attrs !== null) {
@@ -120,7 +149,7 @@
     var childParent = n.type === 'paragraph' || n.type === 'heading' ? 'inline' : n.type === 'code_block' ? 'code' : n.type === 'list_item' ? 'block' : n.type === 'blockquote' ? 'block' : 'list';
     // where each kind may stand
     if (n.type === 'list_item' && parent !== 'list') return 'A list item is outside a list.';
-    if (BLOCK_NODES.indexOf(n.type) >= 0 && parent !== 'doc' && parent !== 'block') return 'A ' + n.type.replace(/_/g, ' ') + ' is in a place a card does not allow.';
+    if (BLOCK_NODES.indexOf(n.type) >= 0 && parent !== 'doc' && parent !== 'block') return article(n.type.replace(/_/g, ' ')) + ' is in a place a card does not allow.';
     kids = [];
     for (i = 0; i < n.content.length; i++) {
       c = nodeOf(n.content[i], depth + 1, budget, childParent);

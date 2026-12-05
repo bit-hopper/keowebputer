@@ -173,6 +173,65 @@ const ctx = (epoch, author, space) => ({ space: space || SP, epoch, author: auth
     ok('the sentences name no internal thing (a field, a function, a library, a file)', sentences.every((s) => !/payload|envelope|prosemirror|cid|schema|undefined|null\b|\.js|json/i.test(s)), sentences);
   });
 
+  // ================================================================ what the REAL editor writes (measured with tests/keo-cxpost-editor-probe.js, 2026-12-05)
+  // The editor writes some attributes that mean nothing to a card (the number a numbered list starts at, a link's title and object id, both null for a link typed
+  // in) and writes its font names quoted. These are let through where the renderer never reads them, and NOT kept.
+  await section('what the real editor writes', async () => {
+    const k = key32(), c = ctx(1);
+    const through = async (cardIn) => P.openPost(await P.sealPost(k, c, cardIn), k, c);
+    const li = (text) => ({ type: 'list_item', attrs: { indent: 0, checked: null }, content: [{ type: 'paragraph', attrs: { align: 'left', indent: 0, lineHeight: null }, content: [{ type: 'text', text }] }] });
+    const olist = (attrs) => withDoc({ type: 'ordered_list', attrs, content: [li('one'), li('two')] });
+    const withMark = (m) => withDoc(para('x', [m]));
+    const no = (name, c0, re) => { const w = P.cardError(c0); ok(name, typeof w === 'string' && re.test(w) && /^[A-Z]/.test(w) && /[.]$/.test(w), w); };
+    // numbered lists
+    ok('a numbered list as the editor writes it (attrs {order: 1}) is accepted', P.cardError(olist({ order: 1 })) === null, P.cardError(olist({ order: 1 })));
+    ok('a numbered list with no attrs, or order null, is accepted too', P.cardError(olist(undefined)) === null && P.cardError(olist(null)) === null && P.cardError(olist({ order: null })) === null && P.cardError(olist({})) === null);
+    const back = await through(olist({ order: 1 }));
+    ok('the number is NOT kept: the list opens with no attrs at all and both items', !('attrs' in back.doc.content[0]) && back.doc.content[0].content.length === 2 && back.doc.content[0].content[1].content[0].content[0].text === 'two', JSON.stringify(back.doc).slice(0, 300));
+    ok('the items keep what the editor wrote that a card does use (align left, indent 0 are not dropped from the card by this change)', JSON.stringify(back.doc).includes('"type":"list_item"'));
+    for (const o of [2, 0, -1, 1.5, '1', true, NaN]) no('a numbered list starting at ' + String(o) + ' is refused, in words', olist({ order: o }), /start at one/);
+    no('another member in the attrs of a numbered list is refused, and says "An ordered list"', olist({ order: 1, onclick: 'x' }), /^An ordered list carries something a card does not allow/);
+    no('an order on a bullet list is refused (only a numbered list has one)', withDoc({ type: 'bullet_list', attrs: { order: 1 }, content: [li('a')] }), /does not allow/);
+    no('an order on a list item is refused', withDoc({ type: 'bullet_list', content: [Object.assign(li('a'), { attrs: { order: 1 } })] }), /does not allow/);
+    // links
+    const ed = (href) => ({ type: 'link', attrs: { href, title: null, objId: null } });
+    ok('a link as the editor writes it (title null, objId null) is accepted: web and mail', P.cardError(withMark(ed('https://example.org/a?b=c'))) === null && P.cardError(withMark(ed('mailto:someone@example.org'))) === null);
+    const lback = await through(withMark(ed('https://example.org/a?b=c')));
+    ok('the link opens as its address alone: no title, no object id', JSON.stringify(lback.doc.content[0].content[0].marks) === JSON.stringify([{ type: 'link', attrs: { href: 'https://example.org/a?b=c' } }]), JSON.stringify(lback.doc));
+    const tback = await through(withMark({ type: 'link', attrs: { href: 'https://example.org/', title: 'A tip' } }));
+    ok('a link title that is text is let through and dropped', P.cardError(withMark({ type: 'link', attrs: { href: 'https://example.org/', title: 'A tip' } })) === null && !JSON.stringify(tback.doc).includes('A tip'), JSON.stringify(tback.doc));
+    ok('a link with only an address (no title or object id members at all) is still fine', P.cardError(withMark({ type: 'link', attrs: { href: 'https://example.org/' } })) === null);
+    for (const t of [5, {}, [], true, 'x'.repeat(201), 'a\nb', 'a\u0007b', 'a\tb']) no('a link title of ' + JSON.stringify(t).slice(0, 12) + ' is refused', withMark({ type: 'link', attrs: { href: 'https://example.org/', title: t } }), /does not allow/);
+    ok('a link title of 200 characters is fine', P.cardError(withMark({ type: 'link', attrs: { href: 'https://example.org/', title: 'x'.repeat(200) } })) === null);
+    for (const o of ['abc', '', 0, false, {}, evId(1)]) no('a link with an object id of ' + JSON.stringify(o).slice(0, 12) + ' (a link to something kept on a host) is refused as an attachment', withMark({ type: 'link', attrs: { href: 'https://example.org/', title: null, objId: o } }), /attachments/);
+    no('a link with another member beside title and object id is still refused', withMark({ type: 'link', attrs: { href: 'https://example.org/', title: null, objId: null, target: '_blank' } }), /web or mail/);
+    no('a bad address is still refused when title and object id are null', withMark(ed('javascript:alert(1)')), /web or mail/);
+    // fonts
+    const fam = (f) => withMark({ type: 'fontFamily', attrs: { family: f } });
+    const written = ['sans-serif', 'serif', 'monospace', '"Comic Sans MS", cursive', 'Georgia, serif', "'Cedarville Cursive', sans-serif"];
+    ok('the fonts the editor offers by hand are accepted as it writes them', written.every((f) => P.cardError(fam(f)) === null), written.filter((f) => P.cardError(fam(f)) !== null));
+    const fs_ = require('fs');
+    const tbPath = path.join(__dirname, '..', 'kernel', 'core', 'lively', 'morphic', 'TextFormattingToolbar.js');
+    const tb = fs_.readFileSync(tbPath, 'utf8'), i0 = tb.indexOf('VENDORED_FONT_NAMES: ['), i1 = tb.indexOf(']', i0);
+    const vendored = Array.from(tb.slice(i0, i1).matchAll(/'([^']*)'/g)).map((m) => m[1]);
+    ok('the editor\'s own list of fonts was found in the kernel snapshot (more than thirty names)', vendored.length > 30, vendored.length);
+    const bad = vendored.filter((n) => P.cardError(fam("'" + n + "', sans-serif")) !== null);
+    ok('every font the editor lists, written as it writes it (\'Name\', sans-serif), is accepted', bad.length === 0, bad);
+    const fback = await through(fam("'Cedarville Cursive', sans-serif"));
+    ok('a font family opens as it was written', fback.doc.content[0].content[0].marks[0].attrs.family === "'Cedarville Cursive', sans-serif");
+    ok('names may be bare or quoted, one to four of them, with a space after a comma or none', ['a', "'a'", '"a"', 'a,b', 'a, b', "a ,  'b' , \"c\" , d", 'Some Font, Other-Font, sans-serif'].every((f) => P.cardError(fam(f)) === null), ['a', "'a'", '"a"', 'a,b', 'a, b', "a ,  'b' , \"c\" , d"].filter((f) => P.cardError(fam(f)) !== null));
+    const refusedFonts = ["'a", "a'", "'a\"", "\"a'", "'a'b'", "'a' 'b'", "''", '""', "' '", '" "', "'a;b'", "'a:b'", "'a(b)'", "url('x')", "'a/b'", "'a\\b'", "'a&b'", "'a<b'", "'a,b'", "'a'" + ';x', 'a,,b', 'a,', ',a', ' ', ',', 'a,b,c,d,e', "'" + 'x'.repeat(41) + "'", 'x'.repeat(41), ['a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40)].join(','), 'a\tb', 'a\nb', 'a\u0000b', "a'; background:url(//t.example/p)", "'a'\n", '`a`', '‘a’', "'a`", 'a, `b`', "'", '"', "'a", ',,', "'' , a"];
+    for (const f of refusedFonts) no('the font ' + JSON.stringify(f).slice(0, 30) + ' is refused', fam(f), /font/);
+    ok('names of exactly forty characters, bare and quoted, are fine; four names are the most', P.cardError(fam('x'.repeat(40))) === null && P.cardError(fam("'" + 'x'.repeat(40) + "'")) === null && P.cardError(fam('a,b,c,d')) === null);
+    ok('the family is not a non-string', [5, null, {}, ['a']].every((f) => /font/.test(P.cardError(fam(f)) || '')));
+    // the whole document the probe measured for a realistic card, written out as the editor writes it
+    const realistic = withDoc(
+      { type: 'heading', attrs: { level: 2, align: 'left', lineHeight: null }, content: [{ type: 'text', text: 'Weekend plans' }] },
+      { type: 'paragraph', attrs: { align: 'left', indent: 0, lineHeight: null }, content: [{ type: 'text', text: 'We meet at ' }, { type: 'text', text: 'noon', marks: [{ type: 'bold' }] }, { type: 'text', text: ' by the ', marks: [{ type: 'fontFamily', attrs: { family: '"Comic Sans MS", cursive' } }] }, { type: 'text', text: 'lake', marks: [ed('https://example.org/lake')] }] },
+      { type: 'ordered_list', attrs: { order: 1 }, content: [li('food'), li('a blanket')] });
+    ok('a card with a heading, a font, a link and a numbered list as the editor writes them is accepted and opens', P.cardError(realistic) === null && (await through(realistic)).doc.content.length === 3, P.cardError(realistic));
+  });
+
   // ================================================================ hostile bodies: what opens must be rebuilt, not copied
   await section('hostile bodies', async () => {
     const k = key32(), c = ctx(3, DID_B);
