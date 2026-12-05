@@ -7,13 +7,13 @@
 // post as a real postcard with its words and title, the author by name (the person's own label for the person, a short form of the DID for another member), the
 // count "1 / 2", and below it the comments of that post once it is turned to (the replies of both people, oldest first, under a plain-text "Add a comment" composer, each with a Reply button);
 // the arrow key turns the card; search, sort and the view toggle are not shown, "+ Postcard" is (that these write is tested by tests/keo-cxeditor-local-test.js
-// for the editor and, for the lounge's own button and composer, by a later test); the rooms and members panels say they are not available; the quick
+// for the editor and, for the lounge's own button and composers, by tests/keo-lounge-write-ui-test.js); the rooms and members panels say they are not available; the quick
 // info panel says where it is kept and that it is private; the menu bar names the constellation; a reload lands on the lounge again; the shell refuses to go to a
 // constellation that is not on the list, in words; and the world asked NO host for anything (every request of the world frame was to the package), while the
 // page's own requests to the host were plain GETs of the log and the key file.
 // Usage: [KEO_HEADLESS=1] node tests/keo-lounge-ui-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
 // Use a FRESH work dir for every run.
-// NOT shown: a real authenticator, a real network or TLS, WRITING from the lounge (the button and the composer are only seen to be there, not used), posts under a key the device does not hold being listed
+// NOT shown: a real authenticator, a real network or TLS, WRITING from the lounge (the button and the composer are only seen to be there, not used here: see tests/keo-lounge-write-ui-test.js), posts under a key the device does not hold being listed
 // by the lounge (the shell's words for them are tested through the ops), a log of more than a few entries.
 const fs = require('fs');
 const path = require('path');
