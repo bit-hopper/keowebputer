@@ -1,0 +1,270 @@
+// Node test for the READING of postcards: shell/keo-cxlog.js keeping the sealed posts it took, and shell/keo-cxfeed.js opening them with the group keys a device
+// holds and shaping them for the lounge (cx.feed, cx.card, cx.replies). No browser, no authenticator, no network: the people have REAL identity logs (a WebAuthn
+// assertion is imitated), the host is a SCRIPT (tests/cxlog-fixtures.js) whose receipts are signed by a hand-written copy of the written format, the key changes
+// and the posts are made by the real libraries (keo-epoch.js, keo-cxpost.js), and the keys a device "holds" are in the real store (keo-epochkeys.js, memory).
+// What is checked: which posts the reader keeps and what it keeps of each (the author from the verified statement, never from what the host says; the host's
+// time; the sealed body rebuilt), what it does NOT keep (a disputed entry, a post by somebody not in, a post under another key, a post in a plain constellation),
+// its memory bound; then, for three devices (one holding every key, one that came later and holds two, one that holds none) and a store that fails: which posts
+// open, which wait for a key and which are broken, the threads (a reply to a later post, to nothing, to a post that cannot be read here), the pages and cursors,
+// one card, the replies of one post, the keys overwritten after use and asked for once per epoch, and that nothing a key or a seal reaches the answers.
+// Usage: node keo-cxfeed-test.js
+const path = require('path');
+const sh = (f) => require(path.join(__dirname, '..', 'shell', f));
+const kd = sh('keo-did.js'), ep = sh('keo-epoch.js'), cs = sh('keo-cxstate.js'), cl = sh('keo-cxlog.js'), EK = sh('keo-epochkeys.js'), PX = sh('keo-cxpost.js'), FD = sh('keo-cxfeed.js');
+const F = require('./cxlog-fixtures.js');
+const subtle = globalThis.crypto.subtle, enc = new TextEncoder();
+let passed = 0, failed = 0;
+const ok = (name, cond, extra) => {
+  if (!cond) { failed++; console.error('FAIL ' + name + (extra !== undefined ? ' ' + (typeof extra === 'string' ? extra : JSON.stringify(extra)).slice(0, 700) : '')); process.exitCode = 1; return; }
+  passed++;
+};
+const section = async (name, f) => { try { await f(); } catch (e) { failed++; console.error('FAIL section "' + name + '" stopped on an error: ' + (e && e.stack)); process.exitCode = 1; } };
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const clone = F.clone;
+const HOST = 'tinylil.world', ORIGIN = 'https://tinylil.world', MIN = 60000, HOUR = 60 * MIN;
+const START = Date.now() - HOUR;
+const para = (text) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+const card = (text, extra) => Object.assign({ v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: [para(text)] } }, extra || {});
+const textOf = (c) => c.doc.content[0].content[0].text;
+const hex = (b) => Buffer.from(b).toString('hex');
+// a check on what a call gives must fail by its own name when the call throws, so a throw is turned into a value that matches nothing
+const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: ' + e.message, postcards: [], waiting: -1, items: [] }; } };
+
+(async () => {
+  const hostKey = await F.newHostKey();
+  const people = {};
+  for (const [n, k] of [['O', 'inception'], ['A', 'event'], ['B', 'two'], ['C', 'inception'], ['N', 'none']]) people[n] = await F.makePerson(k);
+  const { O, A, B, C, N } = people;
+  const certs = {};
+  for (const p of Object.values(people)) certs[p.did] = await F.cert(p, { aud: ORIGIN, now: START - 5 * MIN });
+  const newHost = (name) => new F.Host({ host: HOST, origin: ORIGIN, key: hostKey, start: START, name: name });
+  const take = (h, P, type, body, o) => h.take(P, certs[P.did], type, body, o);
+  const book = () => { const m = new Map(); return { pin: async (did, log) => { const kept = m.get(did), c = kd.compareLogs(kept, log); if (c.status === 'new' || c.status === 'extended') m.set(did, log); return c.status === 'shorter' ? { status: 'shorter', kept } : c; } }; };
+  const readHost = async (h, name, o) => cl.read(Object.assign({ host: HOST, origin: ORIGIN, hostKey: hostKey.publicZ32, name: name || 'garden', get: h.get(), pin: book().pin }, o || {}));
+  const sealTo = (list) => list.map((d) => { const p = Object.values(people).find((q) => q.did === d); return { did: d, encryption: p.state.encryption }; });
+  const randomKey = () => crypto.getRandomValues(new Uint8Array(32));
+
+  const S = {};
+  // ------------------------------------------------------------------------------------------------------------------------------------------------
+  await section('a private constellation with a life: three key changes, readable posts, replies, hostile posts, and entries that do not count', async () => {
+    const h = newHost(); S.h = h;
+    await take(h, O, 'genesis', { name: 'garden', host: HOST, policy: { join: 'invite', sealed: true } });
+    await take(h, O, 'member-add', { did: A.did }); await take(h, O, 'member-add', { did: B.did });
+    const cx = h.cx; S.cx = cx;
+    const st = await cs.replay(HOST, h.entries.map((e) => ({ id: e.receipt.event, type: e.msg.hello.type, cx: e.msg.hello.cx, who: e.msg.hello.did, body: e.msg.hello.body })));
+    const m1 = await ep.makeEpoch({ space: cx, epoch: 1, prev: null, reason: 'create', history: false, recipients: sealTo(cs.plan(st.state).sealedTo) });
+    const e1 = await take(h, O, 'epoch', m1.body, { copies: m1.copies });
+    const ids = S.ids = {};
+    const post = async (label, P, key, epoch, c, o) => {
+      const body = await PX.sealPost(key, { space: cx, epoch, author: (o && o.sealAs) || P.did }, c);
+      const r = await take(h, P, 'post', body, o); ids[label] = r.id; return r;
+    };
+    await post('p1', A, m1.key, 1, card('Hello garden', { title: 'First' }));
+    await post('p2', B, m1.key, 1, card('Hello back', { replyTo: { id: ids.p1 } }));
+    await post('p3', O, m1.key, 1, card('Third in the thread', { replyTo: { id: ids.p2 } }));
+    await take(h, O, 'member-add', { did: C.did });
+    const m2 = await ep.makeEpoch({ space: cx, epoch: 2, prev: e1.id, reason: 'add', history: false, previousKey: m1.key, recipients: sealTo([C.did]) });
+    const e2 = await take(h, O, 'epoch', m2.body, { copies: m2.copies });
+    await post('p4', C, m2.key, 2, card('C arrives'));
+    await post('p5', A, m2.key, 2, card('Welcome C', { replyTo: { id: ids.p4 } }));
+    await take(h, O, 'member-remove', { did: B.did });
+    const m3 = await ep.makeEpoch({ space: cx, epoch: 3, prev: e2.id, reason: 'remove', history: false, recipients: sealTo([O.did, A.did, C.did].sort()) });
+    const e3 = await take(h, O, 'epoch', m3.body, { copies: m3.copies });
+    await post('p6', A, m3.key, 3, card('After B left'));
+    await post('p7', O, m3.key, 3, card('A late answer to the first card', { replyTo: { id: ids.p1 } }));
+    // hostile posts: each is TAKEN by the log (a member signed it, the body has the shape of a sealed post under the current key) and each is wrong inside the seal
+    const ctx3 = (author) => ({ space: cx, epoch: 3, author });
+    const raw = async (label, P, key, ctx, bytes) => { const r = await take(h, P, 'post', { kind: 'sealed', sealed: await ep.sealBody(key, ctx, bytes) }); ids[label] = r.id; };
+    await post('h1', A, m3.key, 3, card('signed by A, sealed as O'), { sealAs: O.did });
+    await raw('h2', A, randomKey(), ctx3(A.did), enc.encode(JSON.stringify(card('under a key that is not the group\'s'))));
+    await raw('h3', A, m3.key, ctx3(A.did), enc.encode('just some words, not a card'));
+    await raw('h4', A, m3.key, ctx3(A.did), enc.encode(JSON.stringify({ v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: [para('look'), { type: 'image', attrs: { src: 'https://x.test/a.png' } }] } })));
+    await post('h5', O, m3.key, 3, card('I answer a post that is not in this log', { replyTo: { id: 'z'.repeat(43) } }));
+    // a reply to a post that comes LATER: the later post's statement is made first, so its id is known before it is received
+    const yBody = await PX.sealPost(m3.key, { space: cx, epoch: 3, author: C.did }, card('I come after the one that answers me'));
+    const yStatement = await h.statement(C, certs[C.did], 'post', yBody);
+    ids.Y = await F.helloHash(yStatement.msg.hello);
+    await post('X', O, m3.key, 3, card('I answer a post that has not been made yet', { replyTo: { id: ids.Y } }));
+    await h.receive(yStatement);
+    await post('p8', C, m3.key, 3, card('I answer a post that cannot be opened', { replyTo: { id: ids.h1 } }));
+    // entries that do not count: each takes its number and has no effect
+    const dBody = await PX.sealPost(m3.key, { space: cx, epoch: 3, author: N.did }, card('a stranger'));
+    ids.d1 = (await take(h, N, 'post', dBody)).id;                                                  // not a member
+    const old = await PX.sealPost(m2.key, { space: cx, epoch: 2, author: A.did }, card('under the old key'));
+    ids.d2 = (await take(h, A, 'post', old)).id;                                                    // sealed under another key than the current one
+    ids.d3 = (await take(h, A, 'post', await PX.sealPost(m3.key, { space: cx, epoch: 3, author: A.did }, card('for another host')), { aud: 'https://other.example' })).id;
+    ids.d4 = (await h.receive(await F.statement(A, certs[A.did], { purpose: 'keo-cx-event', aud: ORIGIN, cx, type: 'post', body: await PX.sealPost(m3.key, { space: cx, epoch: 3, author: A.did }, card('A signs, and the statement says O')), did: O.did }, { time: h.clock }))).id;
+    S.keys = { 1: m1.key, 2: m2.key, 3: m3.key };
+    S.order = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'h1', 'h2', 'h3', 'h4', 'h5', 'X', 'Y', 'p8'];
+    const got = await readHost(h);
+    ok('(setup) the whole log is read to the end by the real reader', got.ok === true, got);
+    S.reader = got.reader;
+  });
+
+  await section('the reader keeps the posts that were taken, and what it keeps of each', async () => {
+    const r = S.reader, h = S.h, ids = S.ids, posts = r.posts();
+    ok('15 posts are kept, in the host\'s order, and not one of the four entries that did not count', posts.length === 15 && eq(posts.map((p) => p.id), S.order.map((k) => ids[k])) && S.order.every((k) => !['d1', 'd2', 'd3', 'd4'].includes(k)), posts.map((p) => p.id));
+    ok('the four that did not count are in the log, disputed, and nowhere in the kept posts', r.info().disputed.length === 4 && ['d1', 'd2', 'd3', 'd4'].every((k) => !posts.some((p) => p.id === ids[k])), r.info().disputed);
+    ok('the reasons the four were refused are the rule\'s and the statement\'s own words', /Only a member may post/.test(r.info().disputed[0].error) && /another key/.test(r.info().disputed[1].error) && /another host/.test(r.info().disputed[2].error) && /another identity/.test(r.info().disputed[3].error), r.info().disputed);
+    const entryOf = (id) => h.entries.find((e) => e.receipt.event === id);
+    ok('each kept post has its id and its number from the host\'s receipt, and the time the host gave', posts.every((p) => { const e = entryOf(p.id); return e && p.seq === e.receipt.seq && p.receivedAt === e.receipt.receivedAt; }));
+    ok('its author is the DID of the statement that checked out (a post signed by A and sealed as O is A\'s)', posts.every((p) => p.author === entryOf(p.id).msg.hello.did) && posts.find((p) => p.id === ids.h1).author === A.did && posts.find((p) => p.id === ids.p2).author === B.did && posts.find((p) => p.id === ids.p4).author === C.did);
+    ok('its epoch is the key it was sealed under', eq(posts.map((p) => p.epoch), [1, 1, 1, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]), posts.map((p) => p.epoch));
+    ok('its sealed body is the host\'s, with exactly the five members of a sealed body', posts.every((p) => eq(p.sealed, entryOf(p.id).msg.hello.body.sealed) && eq(Object.keys(p.sealed).sort(), ['ct', 'epoch', 'salt', 'suite', 'v'])));
+    ok('what is handed out is fresh every time: changing it changes nothing inside', (() => { const a = r.posts(); a[0].sealed.ct = 'x'; a[0].author = 'x'; a.length = 0; const b = r.posts(); return b.length === 15 && b[0].author === A.did && b[0].sealed.ct !== 'x'; })());
+    {
+      const live = clone(h.entries), rd = cl.createReader({ host: HOST, origin: ORIGIN, hostKey: hostKey.publicZ32 }), x = await rd.add(live, clone(h.bundles));
+      live.find((e) => e.receipt.event === S.ids.p3).msg.hello.body.sealed.ct = 'tampered';
+      ok('and it is not the object the host sent (a change made to the entries after reading changes nothing kept)', x.ok && rd.posts().length === 15 && rd.posts().every((p) => p.sealed.ct !== 'tampered'));
+    }
+    ok('nothing was dropped', r.postsDropped === 0);
+  });
+
+  await section('what the reader does not keep, and its bound', async () => {
+    const h = S.h;
+    // a plain constellation: its posts are text, kept by nobody
+    const hp = newHost('plain-one');
+    await take(hp, O, 'genesis', { name: 'plain-one', host: HOST, policy: { join: 'open' } });
+    await take(hp, A, 'member-join', {});
+    await take(hp, A, 'post', { kind: 'text', text: 'hello' });
+    const gp = await readHost(hp, 'plain-one');
+    ok('a post of a constellation that is not private is plain text and is not kept', gp.ok && gp.reader.info().seq === 3 && gp.reader.posts().length === 0 && gp.reader.postsDropped === 0, gp.ok ? gp.reader.posts() : gp);
+    // a bound
+    const all = S.reader.posts(), last3 = all.slice(-3).reduce((n, p) => n + p.sealed.ct.length, 0);
+    const small = cl.createReader({ host: HOST, origin: ORIGIN, hostKey: hostKey.publicZ32, maxPostBytes: last3, pin: book().pin });
+    await small.add(clone(h.entries), clone(h.bundles));
+    ok('with room for the sealed text of three posts, the three newest are held, in order, and twelve older ones are counted as let go', eq(small.posts().map((p) => p.id), all.slice(-3).map((p) => p.id)) && small.postsDropped === 12, [small.posts().length, small.postsDropped]);
+    ok('the log itself was still read in full: the same number, the same chain head, the same people', small.seq === S.reader.seq && small.head === S.reader.head && eq(small.info().members, S.reader.info().members));
+    const one = cl.createReader({ host: HOST, origin: ORIGIN, hostKey: hostKey.publicZ32, maxPostBytes: 1, pin: book().pin });
+    await one.add(clone(h.entries), clone(h.bundles));
+    ok('even a bound too small for any post keeps the newest one (a reader never holds none of a log that has some)', one.posts().length === 1 && one.posts()[0].id === all[all.length - 1].id && one.postsDropped === 14);
+    ok('the library\'s own bound is a whole number of megabytes, far above a post', cl.MAX_POST_BYTES >= 1024 * 1024 && cl.MAX_POST_BYTES % (1024 * 1024) === 0 && cl.MAX_POST_BYTES > 100 * PX.MAX_POST_BYTES);
+    // the host showing the same posts under a changed author field cannot make a post another person's
+    const tampered = clone(h.entries); const k = tampered.findIndex((e) => e.receipt.event === S.ids.p1); tampered[k].msg.hello.did = O.did;
+    const rt = cl.createReader({ host: HOST, origin: ORIGIN, hostKey: hostKey.publicZ32, pin: book().pin });
+    const res = await rt.add(tampered, clone(h.bundles));
+    ok('an entry whose statement was changed after the host signed its receipt is a FAULT, not a post by somebody else (the reader stops there)', res.ok === false && /different event/.test(res.error) && rt.posts().length === 0, res);
+  });
+
+  // ------------------------------------------------------------------------------------------------------------------------------------------------
+  // three devices: A holds every key, C came later (epochs 2 and 3), Z holds none
+  const keysFor = async (P, which) => {
+    const store = EK.create({ backend: EK.memoryBackend(), key: await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']), did: P.did });
+    for (const n of which) await store.put(S.cx, n, S.keys[n]);
+    const asked = [], returned = [];
+    return { get: async (space, n) => { asked.push(n); const k = await store.get(space, n); if (k) returned.push(k); return k; }, asked, returned };
+  };
+  const gatherFor = async (P, which, reader) => { const keys = await keysFor(P, which); const res = await FD.gather({ reader: reader || S.reader, keys, post: PX }); return { res, keys }; };
+  const tops = (res) => FD.threads(res).top.map((it) => it.id);
+  const label = (res, list) => list.map((id) => Object.keys(S.ids).find((k) => S.ids[k] === id));
+
+  await section('a device that holds every key: what opens, what is broken, the threads', async () => {
+    const { res, keys } = await gatherFor(A, [1, 2, 3]), ids = S.ids;
+    const by = (k) => res.items.find((i) => i.id === ids[k]);
+    ok('fifteen items in the host\'s order, eleven open and four broken, none waiting', res.sealed === true && res.items.length === 15 && res.items.filter((i) => i.state === 'open').length === 11 && res.broken === 4 && res.waiting === 0 && res.dropped === 0, res.items.map((i) => i.state));
+    ok('each open post is the card its author wrote (title, words), rebuilt', textOf(by('p1').card) === 'Hello garden' && by('p1').card.title === 'First' && textOf(by('p6').card) === 'After B left' && by('p2').card.replyTo.id === ids.p1);
+    ok('a post under the first key opens with the first key and one under the third with the third, though the person holds all three', by('p3').state === 'open' && by('p7').state === 'open');
+    ok('a post sealed under another person\'s name is broken: it was not sealed as the one who signed it', by('h1').state === 'broken' && /could not be opened/.test(by('h1').why));
+    ok('a post sealed under a key that is not the group\'s is broken in the same words', by('h2').state === 'broken' && by('h2').why === by('h1').why);
+    ok('a post that opens to words and not to a card is broken, in the card rules\' words', by('h3').state === 'broken' && /not a card/.test(by('h3').why), by('h3'));
+    ok('a post that holds a picture is broken, naming it', by('h4').state === 'broken' && /cannot hold a picture/.test(by('h4').why), by('h4'));
+    ok('a broken post is not a thrown error and has no card', res.items.filter((i) => i.state === 'broken').every((i) => !('card' in i) && typeof i.why === 'string' && i.why));
+    ok('the time of each post is the host\'s receipt time, in milliseconds', by('p1').at === Date.parse(S.h.entries.find((e) => e.receipt.event === ids.p1).receipt.receivedAt) && Number.isFinite(by('p1').at));
+    const th = FD.threads(res);
+    ok('the readable posts that answer nothing readable and earlier are the top of the feed, newest first: the late one, the answer to a later post, the answer to nothing, then three plain ones, and the one that answers a post that cannot be opened (that post is not here to be answered)', eq(label(res, th.top.map((i) => i.id)), ['p8', 'Y', 'X', 'h5', 'p6', 'p4', 'p1']), label(res, th.top.map((i) => i.id)));
+    ok('the answers to the first card are the two that name it, oldest first, even from another key change (p7 is of the third key, p1 of the first)', eq(label(res, th.kids[ids.p1].map((i) => i.id)), ['p2', 'p7']) && eq(label(res, th.kids[ids.p2].map((i) => i.id)), ['p3']) && eq(label(res, th.kids[ids.p4].map((i) => i.id)), ['p5']));
+    ok('a post that names one that comes LATER in the log is not an answer to it: it is listed on its own, and the later one has no replies', !th.kids[ids.Y] && th.top.some((i) => i.id === ids.X));
+    ok('a post that answers one that cannot be opened is listed on its own, and the broken post has no replies', th.top.some((i) => i.id === ids.p8) && !th.kids[ids.h1]);
+    ok('a post that names nothing in the log is listed on its own (it cannot be made to vanish by pointing it at nothing)', th.top.some((i) => i.id === ids.h5));
+    ok('every key was asked for once per epoch of a post, and in no other', eq(keys.asked.slice().sort(), [1, 2, 3]), keys.asked);
+    ok('every key handed over was overwritten after use', keys.returned.length === 3 && keys.returned.every((k) => k.every((b) => b === 0)));
+  });
+
+  await section('a device that came later: two keys, the first posts wait, and that is not a failure', async () => {
+    const { res, keys } = await gatherFor(C, [2, 3]), ids = S.ids;
+    const by = (k) => res.items.find((i) => i.id === ids[k]);
+    ok('the three posts under the first key wait; the others are as for the first device; nothing threw', res.waiting === 3 && res.broken === 4 && res.items.filter((i) => i.state === 'open').length === 8 && ['p1', 'p2', 'p3'].every((k) => by(k).state === 'wait'), res.items.map((i) => i.state));
+    ok('a post that waits has no card and no sentence of its own (the feed says it once), and is not "broken"', ['p1', 'p2', 'p3'].every((k) => !('card' in by(k)) && by(k).why === null));
+    const th = FD.threads(res);
+    ok('an answer to a post that cannot be read here (p7 answers p1) is listed on its own: the top is the newer ones and that answer', eq(label(res, th.top.map((i) => i.id)), ['p8', 'Y', 'X', 'h5', 'p7', 'p6', 'p4']), label(res, th.top.map((i) => i.id)));
+    ok('the key the device does not hold was asked for (and found absent), once', eq(keys.asked.slice().sort(), [1, 2, 3]) && keys.returned.length === 2);
+    ok('the note says how many wait and what to do, in words, and counts the broken ones', /3 posts are under a key this device does not hold/.test(FD.noteOf(res)) && /Approve/.test(FD.noteOf(res)) && /4 posts were left out/.test(FD.noteOf(res)), FD.noteOf(res));
+  });
+
+  await section('a device with no keys, and a store that fails', async () => {
+    const { res } = await gatherFor(N, []);
+    ok('nothing opens: fifteen wait, none are broken, and the feed has no posts', res.waiting === 15 && res.broken === 0 && res.items.every((i) => i.state === 'wait') && FD.feedPage(res, PX, {}).postcards.length === 0);
+    ok('the note is the same words, with the count', /15 posts are under a key/.test(FD.noteOf(res)) && FD.feedPage(res, PX, {}).text === FD.noteOf(res));
+    const fail = await FD.gather({ reader: S.reader, keys: { get: async () => { throw new Error('the disk fell'); } }, post: PX }).catch((e) => ({ waiting: -1, items: [], threw: e.message }));
+    ok('a store that cannot be read is a wait with its own sentence, not a throw', fail.waiting === 15 && fail.items.every((i) => i.state === 'wait' && i.why === FD.WORDS.keyless));
+    const wrong = await FD.gather({ reader: S.reader, keys: { get: async () => randomKey() }, post: PX });
+    ok('a held key that is the wrong key for every epoch makes every post broken, not a throw (a device is never made to fail by a bad key)', wrong.broken === 15 && wrong.waiting === 0 && wrong.items.every((i) => i.state === 'broken' && i.why === FD.WORDS.damaged));
+    const shape = await FD.gather({ reader: { info: () => ({ name: 'x', cx: S.cx, policy: { join: 'open' } }), posts: () => [], postsDropped: 0 }, keys: {}, post: PX });
+    ok('a constellation that is not private is said so and has no items', shape.sealed === false && FD.feedPage(shape, PX, {}).text === FD.WORDS.plain && FD.cardOf(shape, PX, S.ids.p1).error === FD.WORDS.plain && FD.repliesPage(shape, PX, S.ids.p1, {}).error === FD.WORDS.plain);
+  });
+
+  await section('the answers the lounge gets: envelopes, pages and cursors, one card, the replies of one post', async () => {
+    const { res } = await gatherFor(A, [1, 2, 3]), ids = S.ids;
+    const page1 = FD.feedPage(res, PX, {});
+    ok('the feed\'s first page is the seven top posts, newest first, and says nothing is left', eq(label(res, page1.postcards.map((p) => p.objId)), ['p8', 'Y', 'X', 'h5', 'p6', 'p4', 'p1']) && page1.cursor === null && /4 posts were left out/.test(page1.text), page1);
+    const row = page1.postcards.find((p) => p.objId === ids.p1);
+    ok('a row is the id, the number of direct replies and the envelope for drawing', eq(Object.keys(row).sort(), ['envelope', 'objId', 'replies']) && row.replies === 2 && page1.postcards.find((p) => p.objId === ids.p4).replies === 1 && page1.postcards.find((p) => p.objId === ids.p6).replies === 0);
+    const env = row.envelope;
+    ok('the envelope is the one keo-cxpost.js makes for drawing: id, author, host\'s time, constellation\'s name, the document and the title', env.objId === ids.p1 && env.did === A.did && env.type === 'postcard' && env.created === S.h.entries.find((e) => e.receipt.event === ids.p1).receipt.receivedAt && env.constellation === 'garden' && env.state.title === 'First' && env.record.payload.doc.content[0].content[0].text === 'Hello garden', env);
+    ok('an answer carries what it answers', FD.cardOf(res, PX, ids.p2).postcard.envelope.replyTo.objId === ids.p1);
+    const wire = JSON.stringify([page1, FD.cardOf(res, PX, ids.p3), FD.repliesPage(res, PX, ids.p1, {})]);
+    ok('nothing a key or a seal is in any answer: no key bytes, no sealed member, no constellation id, no salt', !wire.includes(S.cx) && !/"(ct|salt|suite|sealed|key|copies)"/.test(wire) && Object.values(S.keys).every((k) => !wire.includes(hex(k)) && !wire.includes(kd.b64u(k))), wire.slice(0, 200));
+    ok('the answers are plain data: a round trip through JSON changes nothing', eq(JSON.parse(wire), JSON.parse(JSON.stringify(JSON.parse(wire)))) && wire.length > 1000);
+    // pages
+    const walk = (limit) => { const seen = []; let cursor; let guard = 0; do { const p = FD.feedPage(res, PX, { limit, cursor }); if (p.error) return { error: p.error }; seen.push(...p.postcards.map((x) => x.objId)); cursor = p.cursor || undefined; } while (cursor && ++guard < 20); return seen; };
+    ok('pages of two come to the same seven, newest first, each once', eq(walk(2), page1.postcards.map((p) => p.objId)) && eq(walk(1), page1.postcards.map((p) => p.objId)) && eq(walk(5), page1.postcards.map((p) => p.objId)));
+    const p2 = FD.feedPage(res, PX, { limit: 2 });
+    ok('the cursor of a page is the number of its last post, as text, and the next page begins after it', p2.cursor === String(S.reader.posts().find((p) => p.id === ids.Y).seq) && FD.feedPage(res, PX, { limit: 2, cursor: p2.cursor }).postcards[0].objId === ids.X);
+    ok('a cursor may be given as a number too', FD.feedPage(res, PX, { limit: 2, cursor: Number(p2.cursor) }).postcards[0].objId === ids.X);
+    ok('a cursor that is not a place is refused in words, and so are 0, a negative, a fraction and text', ['abc', '0', 0, -3, 1.5, '1e3', {}, [], '99999999999999'].every((c) => /not a place/.test(FD.feedPage(res, PX, { cursor: c }).error || '')), ['abc', '0', 0, -3, 1.5, '1e3', {}, [], '99999999999999'].map((c) => FD.feedPage(res, PX, { cursor: c }).error));
+    ok('a limit that is not sensible is the default, and a big one is cut to the most a page may be', FD.feedPage(res, PX, { limit: 0 }).postcards.length === 7 && FD.feedPage(res, PX, { limit: -4 }).postcards.length === 7 && FD.feedPage(res, PX, { limit: 'x' }).postcards.length === 7 && FD.feedPage(res, PX, { limit: 1e9 }).postcards.length === 7 && FD.MAX_PAGE === 50 && FD.DEFAULT_PAGE === 20);
+    // a long feed: the most a page may hold is cut, whatever is asked
+    {
+      const items = []; for (let i = 1; i <= 120; i++) items.push({ id: kd.b64u(new Uint8Array(32).fill(i % 250)).slice(0, 42) + String.fromCharCode(97 + (i % 26)), seq: i + 10, author: A.did, at: Date.now(), epoch: 1, state: 'open', card: card('post number ' + i) });
+      items.forEach((it, i) => { it.id = (i < 26 ? 'a' : i < 52 ? 'b' : i < 78 ? 'c' : i < 104 ? 'd' : 'e').repeat(40) + String(1000 + i).slice(1); });
+      const long = { name: 'garden', sealed: true, items, dropped: 0, waiting: 0, broken: 0 };
+      ok('with 120 posts a page holds at most fifty, and twenty when it is not said, and what is said when it is sensible', FD.feedPage(long, PX, { limit: 1e9 }).postcards.length === 50 && FD.feedPage(long, PX, {}).postcards.length === 20 && FD.feedPage(long, PX, { limit: 30 }).postcards.length === 30 && FD.feedPage(long, PX, { limit: 3 }).postcards.length === 3);
+      let n = 0, cursor, pages = 0; do { const p = FD.feedPage(long, PX, { limit: 50, cursor }); n += p.postcards.length; cursor = p.cursor || undefined; pages++; } while (cursor && pages < 10);
+      ok('and the pages of fifty cover all 120 posts, in three pages', n === 120 && pages === 3);
+    }
+    // one card
+    const one = FD.cardOf(res, PX, ids.p3);
+    ok('one card is its row (a post that is itself an answer can be asked for by id)', one.postcard && one.postcard.objId === ids.p3 && one.postcard.replies === 0 && one.postcard.envelope.replyTo.objId === ids.p2);
+    ok('a post that is broken gives its words, not a card', FD.cardOf(res, PX, ids.h4).error === res.items.find((i) => i.id === ids.h4).why && /picture/.test(FD.cardOf(res, PX, ids.h4).error));
+    ok('an id that is not an id, and one that is not in the log, are told apart', /not the id of a post/.test(FD.cardOf(res, PX, 'nope').error) && /not the id of a post/.test(FD.cardOf(res, PX, 12).error) && /no such post/.test(FD.cardOf(res, PX, 'q'.repeat(43)).error) && /not the id of a post/.test(FD.cardOf(res, PX, undefined).error));
+    ok('an entry that did not count is not a post: asking for it is "no such post"', ['d1', 'd2', 'd3', 'd4'].every((k) => /no such post/.test(FD.cardOf(res, PX, ids[k]).error)));
+    // replies
+    const rp = FD.repliesPage(res, PX, ids.p1, {});
+    ok('the replies of a post are its direct answers, oldest first', eq(label(res, rp.postcards.map((p) => p.objId)), ['p2', 'p7']) && rp.cursor === null && rp.postcards[0].replies === 1);
+    const r1 = FD.repliesPage(res, PX, ids.p1, { limit: 1 }), r1b = safe(() => FD.repliesPage(res, PX, ids.p1, { limit: 1, cursor: r1.cursor }));
+    ok('with a limit of one the first page is the oldest answer and its cursor leads to the next', r1.postcards.length === 1 && r1.postcards[0].objId === ids.p2 && r1.cursor === String(S.reader.posts().find((p) => p.id === ids.p2).seq) && (r1b.postcards[0] || {}).objId === ids.p7 && r1b.cursor === null);
+    ok('a post nobody answered has an empty list of replies, not an error', eq(FD.repliesPage(res, PX, ids.p6, {}).postcards, []) && FD.repliesPage(res, PX, ids.p6, {}).cursor === null);
+    ok('replies of a post that is not there, or not an id, or broken, or with a bad cursor, are refused in words', /no post of that id/.test(FD.repliesPage(res, PX, 'q'.repeat(43), {}).error) && /not the id of a post/.test(FD.repliesPage(res, PX, 'x', {}).error) && /no post of that id that can be read/.test(FD.repliesPage(res, PX, ids.h1, {}).error) && /not a place/.test(FD.repliesPage(res, PX, ids.p1, { cursor: 'zz' }).error));
+    ok('the replies of a post the device cannot read are refused (it cannot tell which are replies to it)', /no post of that id that can be read/.test(FD.repliesPage((await gatherFor(C, [2, 3])).res, PX, ids.p1, {}).error));
+    const cRes = (await gatherFor(C, [2, 3])).res, cWait = safe(() => FD.cardOf(cRes, PX, ids.p1));
+    ok('a post under a key the device does not hold says so and points at Approve', /does not hold/.test(cWait.error) && /Approve/.test(cWait.error), cWait);
+    ok('and a device with no keys whose store fails says the keys could not be read', FD.cardOf(await FD.gather({ reader: S.reader, keys: { get: async () => { throw new Error('x'); } }, post: PX }), PX, ids.p1).error === FD.WORDS.keyless);
+    // a feed with posts left out because of the memory bound says so
+    const small = cl.createReader({ host: HOST, origin: ORIGIN, hostKey: hostKey.publicZ32, maxPostBytes: 1, pin: book().pin });
+    await small.add(clone(S.h.entries), clone(S.h.bundles));
+    const sres = await FD.gather({ reader: small, keys: await keysFor(A, [1, 2, 3]), post: PX });
+    const sp = FD.feedPage(sres, PX, {});
+    ok('a reader that let older posts go says how many, and the feed is what it still holds', sres.dropped === 14 && sp.postcards.length === 1 && sp.postcards[0].objId === ids.p8 && /14 older posts are not shown/.test(sp.text), sp);
+  });
+
+  await section('the posts of a constellation read over the host\'s own routes (cl.read), by a person who was removed', async () => {
+    // B was taken out at epoch 3: B holds keys 1 only. What B could read is what B can still read; nothing else opens.
+    const { res } = await gatherFor(B, [1]), ids = S.ids;
+    ok('a person who left holds the first key: the posts of that key open, the later ones wait, and no post is "broken" because of it', res.items.filter((i) => i.state === 'open').map((i) => i.id).join() === [ids.p1, ids.p2, ids.p3].join() && res.waiting === 12 && res.broken === 0, [res.waiting, res.broken]);
+    const wire = JSON.stringify(FD.feedPage(res, PX, {}));
+    ok('and what they cannot read is not in what they are handed (no later card\'s words)', !/After B left|late answer|C arrives/.test(wire));
+  });
+
+  console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error('the test stopped: ' + (e && e.stack)); process.exit(1); });

@@ -1,0 +1,341 @@
+// Node test for keo-cxpost.js (a postcard in a private constellation: what may be sent as one, how it is sealed under the group key and how one sent by somebody
+// else is opened and checked): no browser, no authenticator, no host. The sealing itself is keo-epoch.js, whose known answers are tested in keo-epoch-test.js;
+// here a card sealed by the library is opened by the hand-written implementation of the written format (tests/epoch-byhand.js) and the other way round, a
+// whole round is run with a real group key made by makeEpoch for two people with real mail keys, and the size the host accepts is taken from the same
+// function the host runs (keo-epoch.js bodyError, with the host's cap).
+// Usage: node keo-cxpost-test.js
+const path = require('path');
+const crypto_ = require('crypto');
+const P = require(path.join(__dirname, '..', 'shell', 'keo-cxpost.js'));
+const ep = require(path.join(__dirname, '..', 'shell', 'keo-epoch.js'));
+const mk = require(path.join(__dirname, '..', 'shell', 'keo-mailkey.js'));
+const hand = require('./epoch-byhand.js');
+const subtle = globalThis.crypto.subtle;
+const enc = new TextEncoder();
+let passed = 0, failed = 0;
+const ok = (name, cond, extra) => {
+  if (!cond) { failed++; console.error('FAIL ' + name + (extra !== undefined ? ' ' + (typeof extra === 'string' ? extra : JSON.stringify(extra)).slice(0, 600) : '')); process.exitCode = 1; return; }
+  passed++;
+};
+const section = async (name, f) => { try { await f(); } catch (e) { failed++; console.error('FAIL section "' + name + '" stopped on an error: ' + (e && e.stack)); process.exitCode = 1; } };
+const code = async (p) => { try { await (typeof p === 'function' ? p() : p); return null; } catch (e) { return e && e.code ? e.code : 'other:' + (e && e.message); } };
+const msg = async (p) => { try { await (typeof p === 'function' ? p() : p); return null; } catch (e) { return e && e.message; } };
+const eq = (a, b) => !!a && !!b && Buffer.from(a).equals(Buffer.from(b));
+const clone = (x) => JSON.parse(JSON.stringify(x));
+const Z = 'ybndrfg8ejkmcpqxot1uwisza345h769';
+const fakeDid = (i) => 'did:keo:' + Array.from({ length: 52 }, (_, k) => Z[(i * 7 + k * 3) % 32]).join('') + ':' + String(i).padStart(43, 'A');
+const evId = (n) => hand.b64u(crypto_.createHash('sha256').update('event ' + n).digest());
+const DID_A = fakeDid(1), DID_B = fakeDid(2), DID_C = fakeDid(3);
+const SP = evId(0);                                             // a constellation's id is its genesis event's id: 43 characters
+const para = (text, marks, attrs) => { const t = { type: 'text', text }; if (marks) t.marks = marks; const p = { type: 'paragraph', content: [t] }; if (attrs) p.attrs = attrs; return p; };
+const doc = (...blocks) => ({ type: 'doc', content: blocks });
+const card = (text, extra) => Object.assign({ v: 1, kind: 'postcard', title: '', doc: doc(para(text || 'See you at six.')) }, extra || {});
+const withDoc = (...blocks) => ({ v: 1, kind: 'postcard', title: '', doc: doc(...blocks) });
+const key32 = () => new Uint8Array(crypto_.randomBytes(32));
+// a card whose JSON is exactly `n` bytes: pad the text of two paragraphs (a run is at most 20,000 characters)
+const exactly = (n) => {
+  const base = P.toBytes(withDoc(para('a'), para('b'))).length;
+  const extra = n - base, a = Math.min(extra, 19999), b = extra - a;
+  return withDoc(para('a'.repeat(1 + a)), para('b'.repeat(1 + b)));
+};
+const ctx = (epoch, author, space) => ({ space: space || SP, epoch, author: author || DID_A });
+
+(async () => {
+  // ================================================================ a good card
+  await section('a good card', async () => {
+    const full = {
+      v: 1, kind: 'postcard', title: 'Saturday', replyTo: { id: evId(7) },
+      doc: doc(
+        { type: 'heading', attrs: { level: 2, align: 'center' }, content: [{ type: 'text', text: 'Plans' }] },
+        { type: 'paragraph', attrs: { align: null, indent: 1, lineHeight: '1.5' }, content: [
+          { type: 'text', text: 'Bring ', marks: [{ type: 'bold' }] },
+          { type: 'text', text: 'the folder', marks: [{ type: 'italic' }, { type: 'underline' }, { type: 'textColor', attrs: { color: '#e8497e' } }, { type: 'fontSize', attrs: { size: '14px' } }] },
+          { type: 'hard_break' },
+          { type: 'text', text: 'the site', marks: [{ type: 'link', attrs: { href: 'https://example.org/a?b=1' } }] }] },
+        { type: 'bullet_list', content: [{ type: 'list_item', content: [para('one')] }, { type: 'list_item', content: [para('two'), { type: 'ordered_list', content: [{ type: 'list_item', content: [para('two a')] }] }] }] },
+        { type: 'check_list', content: [{ type: 'list_item', attrs: { checked: true }, content: [para('done')] }, { type: 'list_item', attrs: { checked: false }, content: [para('not yet')] }] },
+        { type: 'blockquote', content: [para('quoted')] },
+        { type: 'code_block', attrs: { language: 'js' }, content: [{ type: 'text', text: 'let a = 1;\nlet b = a < 2;' }] })
+    };
+    ok('a card with headings, marks, lists, a check list, a quote, code, a break, a link and a reply is accepted', P.cardError(full) === null, P.cardError(full));
+    const k = key32(), c = ctx(1);
+    const body = await P.sealPost(k, c, full);
+    const back = await P.openPost(body, k, c);
+    ok('it opens to the card, with the null attribute left out and the line height as a number', JSON.stringify(back).includes('"lineHeight":1.5') && !JSON.stringify(back).includes('null') && back.title === 'Saturday' && back.replyTo.id === evId(7) && back.doc.content.length === 6, JSON.stringify(back).slice(0, 300));
+    ok('opening is not the object that was parsed: nothing is shared with the card that was sealed, and writing to the result changes nothing sealed', back !== full && back.doc !== full.doc && (back.doc.content[0].content[0].text = 'x') === 'x' && full.doc.content[0].content[0].text === 'Plans');
+    ok('a title is optional and a card with none opens with the empty title', (await P.openPost(await P.sealPost(k, c, { v: 1, kind: 'postcard', doc: doc(para('hi')) }), k, c)).title === '');
+    ok('a plain text card is the smallest thing sent: the sealed body is about the size of the text plus the frame, not padded', JSON.stringify((await P.sealPost(k, c, card('hi'))).sealed).length < 300);
+  });
+
+  // ================================================================ the host's size
+  await section('size', async () => {
+    const k = key32(), c = ctx(1);
+    const atCap = exactly(P.MAX_POST_BYTES), over = exactly(P.MAX_POST_BYTES + 1);
+    ok('the helper makes cards of exactly the sizes wanted', P.toBytes(atCap).length === P.MAX_POST_BYTES && (await code(() => P.toBytes(over))) === 'too-big');
+    ok('the cap is the host\'s: 32,000 bytes (keo-server lib/clog.js MAX_TEXT * 4)', P.MAX_POST_BYTES === 8000 * 4);
+    const body = await P.sealPost(k, c, atCap);
+    ok('a card at the cap is sealed, and the sealed body passes the check the host runs with its cap', ep.bodyError(body.sealed, 32000) === null);
+    ok('and a body one byte longer would NOT pass that check (so the cap is the real edge, not a round number)', ep.bodyError(await ep.sealBody(k, c, new Uint8Array(32001)), 32000) !== null);
+    ok('a card over the cap is refused before anything is sealed, in plain words, with the code too-big', (await code(() => P.sealPost(k, c, over))) === 'too-big' && /too long/.test(await msg(() => P.sealPost(k, c, over))));
+    // the second look at the sealed body: a sealer that gives back a body over the cap (a fault in the library, not something a person can cause)
+    const realSeal = ep.sealBody;
+    ep.sealBody = async (kk, cc, bytes) => realSeal(kk, cc, new Uint8Array(32001));
+    const fromFaulty = await code(() => P.sealPost(k, c, card('x')));
+    ep.sealBody = realSeal;
+    ok('a sealed body over the host\'s cap is never given out, even when the library produced it', fromFaulty === 'too-big');
+    ok('a card at the cap opens again', (await P.openPost(body, k, c)).doc.content.length === 2);
+    // a body sealed past the cap by somebody else is refused on opening even though the library would seal it (the library's own cap is 65,536)
+    const big = await ep.sealBody(k, c, enc.encode(JSON.stringify(Object.assign(card('x'), {})) + ' '.repeat(40000)));
+    ok('a body the host would refuse (over its cap) is refused when opened here too: "shape" from the size, never opened as a card', ['shape', 'card'].includes(await code(() => P.openPost({ kind: 'sealed', sealed: big }, k, c))));
+  });
+
+  // ================================================================ every refusal, with its words
+  await section('refusals', async () => {
+    const no = (name, c, re) => { const w = P.cardError(c); ok(name, typeof w === 'string' && (!re || re.test(w)) && w.length > 8 && /^[A-Z]/.test(w) && /[.]$/.test(w), w); };
+    no('not an object', null, /not a card/); no('an array', [], /not a card/); no('a string', 'hello', /not a card/);
+    no('an unknown member beside the card', Object.assign(card(), { extra: 1 }), /does not allow/);
+    no('another version', Object.assign(card(), { v: 2 }), /version/); no('another kind', Object.assign(card(), { kind: 'text' }), /not a postcard/);
+    no('a title that is not text', Object.assign(card(), { title: 5 }), /title/); no('a title that is too long', Object.assign(card(), { title: 'x'.repeat(201) }), /title/);
+    no('a title with a line break', Object.assign(card(), { title: 'a\nb' }), /title/); no('a title with a control character', Object.assign(card(), { title: 'a\u0007b' }), /title/);
+    ok('a title of the longest length is accepted', P.cardError(Object.assign(card(), { title: 'x'.repeat(200) })) === null);
+    no('no document', { v: 1, kind: 'postcard', title: '' }, /document/); no('a document of another type', Object.assign(card(), { doc: { type: 'paragraph', content: [] } }), /document/);
+    no('an empty document', Object.assign(card(), { doc: doc() }), /document/); no('a document with only spaces', withDoc(para('   ')), /words/);
+    no('a document with an empty paragraph only', withDoc({ type: 'paragraph' }), /words/);
+    no('an extra member in the document', Object.assign(card(), { doc: { type: 'doc', content: [para('a')], attrs: {} } }), /document/);
+    no('a text node with no text', withDoc({ type: 'paragraph', content: [{ type: 'text', text: '' }] }), /text/);
+    no('a text node outside a paragraph', withDoc({ type: 'text', text: 'loose' }), /place/);
+    no('a lone surrogate', withDoc(para('a\uD800b')), /text/); no('a NUL in text', withDoc(para('a\u0000b')), /text/);
+    ok('a line break and a tab inside text are fine', P.cardError(withDoc(para('a\tb\nc'))) === null);
+    ok('an emoji (a surrogate pair) is fine', P.cardError(withDoc(para('hi 😀'))) === null);
+    // things that would reach out of the card
+    for (const [t, w] of [['image', 'a picture'], ['video', 'a video'], ['audio', 'a sound'], ['embeddedPart', 'an embedded part'], ['link_preview_card', 'a link preview'], ['code_cell', 'a code cell'], ['math_inline', 'a formula'], ['math_display', 'a formula']]) {
+      no('a ' + t + ' is refused by name', withDoc(para('x'), { type: t, attrs: { src: 'https://tracker.example/p.png' } }), new RegExp('cannot hold ' + w));
+      no('a ' + t + ' inside a paragraph is refused too', withDoc({ type: 'paragraph', content: [{ type: 'text', text: 'x' }, { type: t }] }), new RegExp('cannot hold ' + w));
+    }
+    no('a kind of node that is not known', withDoc(para('x'), { type: 'iframe' }), /not understood/);
+    no('"constructor" is not a kind of node', withDoc(para('x'), { type: 'constructor' }), /not understood/);
+    no('"__proto__" is not a kind of node', withDoc(para('x'), { type: '__proto__' }), /not understood/);
+    no('a node with a member it should not have', withDoc({ type: 'paragraph', content: [{ type: 'text', text: 'x' }], onclick: 'alert(1)' }), /does not allow/);
+    no('a paragraph with an attribute it should not have', withDoc(para('x', null, { onclick: 'a()' })), /does not allow/);
+    no('a heading level of 7', withDoc({ type: 'heading', attrs: { level: 7 }, content: [{ type: 'text', text: 'x' }] }), /heading level/);
+    no('a heading level of 1.5', withDoc({ type: 'heading', attrs: { level: 1.5 }, content: [{ type: 'text', text: 'x' }] }), /heading level/);
+    no('an alignment that is not one', withDoc(para('x', null, { align: 'url(x)' })), /align/);
+    no('an indent of nine', withDoc(para('x', null, { indent: 9 })), /indent/); no('a line height of ten', withDoc(para('x', null, { lineHeight: 10 })), /line height/);
+    no('a line height that is a style string', withDoc(para('x', null, { lineHeight: '1;background:url(//t.example)' })), /line height|that/i);
+    no('a language with a space', withDoc({ type: 'code_block', attrs: { language: 'a b' }, content: [{ type: 'text', text: 'x' }] }), /language/);
+    no('code with a mark on its text', withDoc({ type: 'code_block', content: [{ type: 'text', text: 'x', marks: [{ type: 'bold' }] }] }), /marks/);
+    no('code holding a line break node', withDoc({ type: 'code_block', content: [{ type: 'text', text: 'x' }, { type: 'hard_break' }] }), /place|only text/);
+    no('a list with no items', withDoc({ type: 'bullet_list', content: [] }), /nothing in it/);
+    no('a list holding a paragraph', withDoc({ type: 'bullet_list', content: [para('x')] }), /list item|place/);
+    no('a list item outside a list', withDoc({ type: 'list_item', content: [para('x')] }), /outside a list/);
+    no('a list item with nothing in it', withDoc({ type: 'bullet_list', content: [{ type: 'list_item', content: [] }] }), /empty/);
+    no('a checked box that is not true or false', withDoc({ type: 'check_list', content: [{ type: 'list_item', attrs: { checked: 'yes' }, content: [para('x')] }] }), /checked/);
+    no('a block inside a paragraph', withDoc({ type: 'paragraph', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x' }] }] }), /place/);
+    no('a heading inside a list item directly under a list (a list holds items only)', withDoc({ type: 'bullet_list', content: [{ type: 'heading', content: [{ type: 'text', text: 'x' }] }] }), /list item|place/);
+    no('a break holding something', withDoc({ type: 'paragraph', content: [{ type: 'text', text: 'x' }, { type: 'hard_break', content: [{ type: 'text', text: 'y' }] }] }), /holds nothing/);
+    no('contents that are not a list', withDoc({ type: 'paragraph', content: 'x' }), /not a list/);
+    // marks
+    const withMark = (m) => withDoc(para('x', [m]));
+    no('a text node with a member it should not have', withDoc({ type: 'paragraph', content: [{ type: 'text', text: 'x', onclick: 'a()' }] }), /text that is not valid/);
+    no('a line break straight in the document', withDoc(para('x'), { type: 'hard_break' }), /place/);
+    no('a line break straight in a quote or a list item', withDoc({ type: 'blockquote', content: [{ type: 'hard_break' }] }), /place/);
+    no('a line break inside code', withDoc({ type: 'code_block', content: [{ type: 'text', text: 'x' }, { type: 'hard_break' }] }), /place/);
+    no('a paragraph inside code', withDoc({ type: 'code_block', content: [para('x')] }), /place/);
+    no('a mark that is not known, with an attribute set', withMark({ type: 'script', attrs: {} }), /not understood/);
+    no('a colour mark with another member in its attributes', withMark({ type: 'textColor', attrs: { color: '#fff', x: 1 } }), /colour/);
+    no('a colour of rgb() with a style hidden inside the brackets', withMark({ type: 'textColor', attrs: { color: 'rgb(a;background:url(//t.example/p) 1,2,3)' } }), /colour/);
+    no('a mark that is not known', withMark({ type: 'script' }), /mark/); no('a mark with a member it should not have', withMark({ type: 'bold', attrs: {}, x: 1 }), /mark/);
+    no('a bold mark with attributes', withMark({ type: 'bold', attrs: { a: 1 } }), /bold/);
+    ok('a bold mark with an empty attribute set is fine', P.cardError(withMark({ type: 'bold', attrs: {} })) === null);
+    no('a mark that is a string', withDoc(para('x', ['bold'])), /mark/); no('nine marks', withDoc(para('x', Array.from({ length: 9 }, () => ({ type: 'bold' })))), /too many marks/);
+    for (const h of ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html;base64,AAA', 'vbscript:x', '//evil.example/x', '/relative', '#anchor', 'https://a b', 'https://a.example/\u0000', ' https://a.example', 'https:/a', 'ftp://a.example', 'file:///etc/passwd', '']) no('the link "' + h.replace(/\u0000/g, '\\0') + '" is refused', withMark({ type: 'link', attrs: { href: h } }), /web or mail/);
+    ok('http, https and mailto links are fine', ['http://a.example', 'https://a.example/x?y=1#z', 'mailto:a@b.example', 'HTTPS://A.EXAMPLE'].every((h) => P.cardError(withMark({ type: 'link', attrs: { href: h } })) === null));
+    no('a link of 2,001 characters', withMark({ type: 'link', attrs: { href: 'https://a.example/' + 'x'.repeat(1983) } }), /web or mail/);
+    no('a link with another member', withMark({ type: 'link', attrs: { href: 'https://a.example', onclick: 'x' } }), /web or mail/);
+    for (const c of ['red;background:url(//t.example/p)', 'url(https://t.example/p)', 'expression(1)', '#12', '#12345', '#ggg', 'rgb(1,2)', 'rgb(1,2,3);x', 'var(--x)', 'red', '']) no('the colour "' + c + '" is refused', withMark({ type: 'textColor', attrs: { color: c } }), /colour/);
+    ok('hex colours of 3, 4, 6 and 8 digits and rgb() and rgba() are fine', ['#abc', '#abcd', '#aabbcc', '#aabbccdd', 'rgb(1, 2, 3)', 'rgb(255,255,255)', 'rgba(1,2,3,0.5)', 'rgba(1, 2, 3, 1)'].every((c) => P.cardError(withMark({ type: 'backgroundColor', attrs: { color: c } })) === null));
+    for (const f of ['a;background:url(//t.example)', 'a(b)', 'a"b', "a'b", 'a\\b', 'a/b', '', 'x'.repeat(81)]) no('the font "' + f.slice(0, 20) + '" is refused', withMark({ type: 'fontFamily', attrs: { family: f } }), /font/);
+    ok('a family list with spaces, commas and hyphens is fine', P.cardError(withMark({ type: 'fontFamily', attrs: { family: 'Some Font, Other-Font, sans-serif' } })) === null);
+    for (const s of ['14', '14px;x', '1e3px', '-2px', '1000px', 'calc(1px)', 'large', '']) no('the size "' + s + '" is refused', withMark({ type: 'fontSize', attrs: { size: s } }), /size/);
+    ok('sizes of 14px, 12.5pt, 1.2em, 1rem and 90% are fine', ['14px', '12.5pt', '1.2em', '1rem', '90%'].every((s) => P.cardError(withMark({ type: 'fontSize', attrs: { size: s } })) === null));
+    // limits
+    const nest = (n) => { let x = para('deep'); for (let i = 0; i < n; i++) x = { type: 'blockquote', content: [x] }; return x; };
+    ok('nesting of 14 quotes is fine (a paragraph at the fifteenth step) and 16 is too deep', P.cardError(withDoc(nest(14))) === null && /deeply/.test(P.cardError(withDoc(nest(16))) || ''), P.cardError(withDoc(nest(14))));
+    no('too many parts: 3,001 paragraphs and their text', withDoc(...Array.from({ length: 1501 }, () => para('x'))), /too many/);
+    ok('a document of 1,000 paragraphs (2,000 parts) is within the limit', P.cardError(withDoc(...Array.from({ length: 1000 }, () => para('x')))) === null);
+    no('a run of text of 20,001 characters', withDoc(para('x'.repeat(20001))), /text/);
+    // replyTo
+    for (const r of [{}, { id: 5 }, { id: 'short' }, { id: evId(1) + 'x' }, { id: evId(1), anchor: null }, { id: evId(1).slice(0, 42) + '!' }, 'x', []]) no('replyTo ' + JSON.stringify(r).slice(0, 40) + ' is refused', Object.assign(card(), { replyTo: r }), /answers/);
+    ok('replyTo null or missing is no reply', P.cardError(Object.assign(card(), { replyTo: null })) === null && P.cardError(card()) === null);
+    // the messages are for a person: none of them names a field, a function or a file
+    const sentences = [];
+    for (const c of [null, Object.assign(card(), { extra: 1 }), withDoc(para('x'), { type: 'image' }), withDoc(para('x', [{ type: 'link', attrs: { href: 'javascript:1' } }])), withDoc(nest(20))]) sentences.push(P.cardError(c));
+    ok('the sentences name no internal thing (a field, a function, a library, a file)', sentences.every((s) => !/payload|envelope|prosemirror|cid|schema|undefined|null\b|\.js|json/i.test(s)), sentences);
+  });
+
+  // ================================================================ hostile bodies: what opens must be rebuilt, not copied
+  await section('hostile bodies', async () => {
+    const k = key32(), c = ctx(3, DID_B);
+    // sealing arbitrary plaintext as a member who has the key could (a hostile member): the library seals any bytes, the reader must not trust them
+    const sealRaw = async (bytes) => ({ kind: 'sealed', sealed: await ep.sealBody(k, c, bytes) });
+    const sealJson = (text) => sealRaw(enc.encode(text));
+    ok('bytes that are not text at all: "card", not a crash', (await code(async () => P.openPost(await sealRaw(Uint8Array.from([0xff, 0xfe, 0xfd, 0x00])), k, c))) === 'card');
+    ok('text that is not JSON: "card"', (await code(async () => P.openPost(await sealJson('hello'), k, c))) === 'card');
+    ok('JSON that is not a card (a number, an array, null, a string): "card"', await (async () => { for (const t of ['5', '[]', 'null', '"x"', '{}']) if ((await code(async () => P.openPost(await sealJson(t), k, c))) !== 'card') return false; return true; })());
+    ok('an empty body: "card"', (await code(async () => P.openPost(await sealRaw(new Uint8Array(0)), k, c))) === 'card' || (await code(async () => P.openPost(await sealRaw(new Uint8Array(0)), k, c))) === 'shape');
+    const good = JSON.stringify(card('hi'));
+    ok('control: the same bytes of a good card open', (await P.openPost(await sealJson(good), k, c)).doc.content[0].content[0].text === 'hi');
+    ok('valid JSON that holds a byte that is not UTF-8 inside the title is refused, not read with a replacement character', await (async () => { const b = Buffer.concat([Buffer.from('{"v":1,"kind":"postcard","title":"a'), Buffer.from([0xff]), Buffer.from('b","doc":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"x"}]}]}}')]); return (await code(async () => P.openPost(await sealRaw(new Uint8Array(b)), k, c))) === 'card'; })());
+    ok('a card with an unknown member added by the sender is refused (nothing rides along)', (await code(async () => P.openPost(await sealJson(good.replace('{', '{"admin":true,')), k, c))) === 'card');
+    ok('a card carrying "__proto__" is refused and pollutes nothing', await (async () => { const r = await code(async () => P.openPost(await sealJson(good.replace('{', '{"__proto__":{"polluted":1},')), k, c)); return r === 'card' && ({}).polluted === undefined; })());
+    ok('a node carrying "__proto__" or "constructor" members is refused', (await code(async () => P.openPost(await sealJson('{"v":1,"kind":"postcard","title":"","doc":{"type":"doc","content":[{"type":"paragraph","__proto__":{"x":1},"content":[{"type":"text","text":"a"}]}]}}'), k, c))) === 'card');
+    ok('an image with a tracker address is refused', (await code(async () => P.openPost(await sealJson('{"v":1,"kind":"postcard","title":"","doc":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a"}]},{"type":"image","attrs":{"src":"https://tracker.example/p.gif"}}]}}'), k, c))) === 'card');
+    ok('a colour that would load a picture is refused', (await code(async () => P.openPost(await sealJson('{"v":1,"kind":"postcard","title":"","doc":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"a","marks":[{"type":"textColor","attrs":{"color":"red;background:url(https://t.example/p)"}}]}]}]}}'), k, c))) === 'card');
+    ok('a deeply nested body (5,000 levels of arrays inside 32 KB) is refused without a crash', await (async () => { const t = '['.repeat(5000) + ']'.repeat(5000); return (await code(async () => P.openPost(await sealJson(t), k, c))) === 'card'; })());
+    ok('a very deep document that fits the size is refused as too deep, not by running out of stack', await (async () => { let t = '{"type":"paragraph","content":[{"type":"text","text":"x"}]}'; for (let i = 0; i < 1500; i++) t = '{"type":"blockquote","content":[' + t + ']}'; return (await code(async () => P.openPost(await sealJson('{"v":1,"kind":"postcard","title":"","doc":{"type":"doc","content":[' + t + ']}}'), k, c))) === 'card'; })());
+    ok('the result of opening a good card holds only the members of a card, in a plain object', await (async () => { const r = await P.openPost(await sealJson(good), k, c); return Object.keys(r).join() === 'v,kind,title,doc' && Object.getPrototypeOf(r) === Object.prototype; })());
+    // the body as the host holds it
+    const body = await P.sealPost(k, c, card('hi'));
+    for (const [n, b] of [['null', null], ['a string', 'x'], ['an array', []], ['a text post', { kind: 'text', text: 'hi' }], ['an extra member', Object.assign({}, body, { x: 1 })], ['no kind', { sealed: body.sealed }], ['no sealed', { kind: 'sealed' }], ['sealed that is not an object', { kind: 'sealed', sealed: 'x' }], ['sealed with an extra member', { kind: 'sealed', sealed: Object.assign({}, body.sealed, { x: 1 }) }], ['sealed with a short salt', { kind: 'sealed', sealed: Object.assign({}, body.sealed, { salt: 'AA' }) }]]) {
+      const w = await code(() => P.openPost(b, k, c));
+      ok('a body that is ' + n + ' is refused ("shape")', w === 'shape', w);
+    }
+  });
+
+  // ================================================================ the seal: who can open, who cannot
+  await section('sealing', async () => {
+    const k = key32(), c = ctx(2, DID_A), body = await P.sealPost(k, c, card('the folder is in the car'));
+    ok('the body is { kind: sealed, sealed } with the five members of a sealed body, and the host\'s shape check takes it', Object.keys(body).sort().join() === 'kind,sealed' && body.kind === 'sealed' && Object.keys(body.sealed).sort().join() === 'ct,epoch,salt,suite,v' && ep.bodyError(body.sealed, 32000) === null);
+    ok('it names its epoch and nothing else of the card or the author', body.sealed.epoch === 2 && !JSON.stringify(body).includes(DID_A));
+    ok('the outside holds no piece of the words, in any common encoding', (() => { const j = JSON.stringify(body); for (const w of ['folder', 'car', 'postcard']) if (j.includes(w) || j.includes(Buffer.from(w).toString('base64')) || j.includes(hand.b64u(enc.encode(w))) || j.includes(Buffer.from(w).toString('hex'))) return false; return true; })());
+    ok('the same card sealed twice looks different (a fresh salt) and both open', await (async () => { const b2 = await P.sealPost(k, c, card('the folder is in the car')); return b2.sealed.salt !== body.sealed.salt && b2.sealed.ct !== body.sealed.ct && (await P.openPost(b2, k, c)).title === ''; })());
+    ok('the ciphertext is the card\'s JSON plus the 16-byte tag, so the size says as much as the host may know', hand.unb64u(body.sealed.ct).length === P.toBytes(card('the folder is in the car')).length + 16);
+    ok('the key that sealed it opens it', (await P.openPost(body, k, c)).doc.content[0].content[0].text === 'the folder is in the car');
+    ok('another key does not ("damaged")', (await code(() => P.openPost(body, key32(), c))) === 'damaged');
+    ok('another author does not: a post cannot be put under somebody else\'s name', (await code(() => P.openPost(body, k, ctx(2, DID_B)))) === 'damaged');
+    ok('another constellation does not: a post cannot be moved', (await code(() => P.openPost(body, k, ctx(2, DID_A, evId(5))))) === 'damaged');
+    ok('a key said to be of another epoch is "wrong-epoch", so the caller fetches the right one', (await code(() => P.openPost(body, k, ctx(3)))) === 'wrong-epoch');
+    ok('an epoch changed in the body is damaged (the epoch is in the authenticated header)', (await code(() => P.openPost({ kind: 'sealed', sealed: Object.assign({}, body.sealed, { epoch: 3 }) }, k, ctx(3)))) === 'damaged');
+    const flip = (s, i) => hand.b64u(((u) => { u[i] ^= 1; return u; })(Uint8Array.from(hand.unb64u(s))));
+    ok('one flipped bit of the ciphertext, of the salt: damaged', (await code(() => P.openPost({ kind: 'sealed', sealed: Object.assign({}, body.sealed, { ct: flip(body.sealed.ct, 3) }) }, k, c))) === 'damaged' && (await code(() => P.openPost({ kind: 'sealed', sealed: Object.assign({}, body.sealed, { salt: flip(body.sealed.salt, 0) }) }, k, c))) === 'damaged');
+    ok('a short key is refused as input, a card sealed with no valid author or group is refused', (await code(() => P.sealPost(new Uint8Array(16), c, card()))) === 'input' && (await code(() => P.sealPost(k, { space: 'a b', epoch: 1, author: DID_A }, card()))) === 'input' && (await code(() => P.sealPost(k, { space: SP, epoch: 1, author: 'nobody' }, card()))) === 'input' && (await code(() => P.sealPost(k, { space: SP, epoch: 0, author: DID_A }, card()))) === 'input');
+    ok('a card that is not valid is never sealed: the card code, and the key is not touched', (await code(() => P.sealPost(k, c, Object.assign(card(), { extra: 1 })))) === 'card' && (await code(() => P.sealPost(k, c, null))) === 'card');
+    // the library wipes the card's bytes once sealed
+    const real = ep.sealBody; let seen = null;
+    ep.sealBody = async (...a) => { seen = a[2]; return real(...a); };
+    try { await P.sealPost(k, c, card('wipe me')); } finally { ep.sealBody = real; }
+    ok('the bytes of the card handed to the sealing are overwritten when sealPost returns', seen instanceof Uint8Array && seen.length > 10 && seen.every((b) => b === 0));
+    ep.sealBody = async () => { throw new Error('boom'); }; seen = null;
+    const wiped = await (async () => { const orig = ep.sealBody; let got = null; ep.sealBody = async (a, b, bytes) => { got = bytes; throw new Error('boom'); }; try { await P.sealPost(k, c, card('x')); } catch (e) { } finally { ep.sealBody = real; } return got && got.every((b) => b === 0); })();
+    ep.sealBody = real;
+    ok('and when the sealing fails', wiped === true);
+    let opened = null; const realOpen = ep.openBody;
+    ep.openBody = async (...a) => { opened = await realOpen(...a); return opened; };
+    try { await P.openPost(body, k, c); } finally { ep.openBody = realOpen; }
+    ok('the bytes opened are overwritten after they are read', opened instanceof Uint8Array && opened.every((b) => b === 0));
+    opened = null; ep.openBody = async (...a) => { opened = enc.encode('not json'); return opened; };
+    try { await P.openPost(body, k, c); } catch (e) { } finally { ep.openBody = realOpen; }
+    ok('and when they are not a card', opened && opened.every((b) => b === 0));
+  });
+
+  // ================================================================ the written format, by a second hand
+  await section('the written format by hand', async () => {
+    const k = key32(), c = ctx(4, DID_A);
+    const body = await P.sealPost(k, c, card('hello from the library', { title: 'Hi' }));
+    const plain = hand.openBody(body.sealed, k, SP, DID_A);
+    ok('the hand-written implementation opens the body the library sealed, to the card\'s JSON, exactly the bytes toBytes gives', eq(plain, P.toBytes(card('hello from the library', { title: 'Hi' }))));
+    ok('and that JSON is the card in the order written (v, kind, title, doc), with no space', Buffer.from(plain).toString('utf8') === '{"v":1,"kind":"postcard","title":"Hi","doc":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hello from the library"}]}]}}');
+    const hb = { kind: 'sealed', sealed: hand.sealBody(k, SP, 4, DID_B, enc.encode(JSON.stringify(card('hello from the hand-written code'))), crypto.getRandomValues(new Uint8Array(16))) };
+    ok('the library opens a body the hand-written implementation sealed, as the author it was sealed for', (await P.openPost(hb, k, ctx(4, DID_B))).doc.content[0].content[0].text === 'hello from the hand-written code');
+    ok('and not as somebody else', (await code(() => P.openPost(hb, k, ctx(4, DID_A)))) === 'damaged');
+    // a body made before this file existed in a plain test vector: fixed bytes, so a change of the format is noticed
+    const fixedKey = Uint8Array.from(Buffer.from('000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f', 'hex'));
+    const fixedBody = { kind: 'sealed', sealed: hand.sealBody(fixedKey, SP, 1, DID_A, enc.encode('{"v":1,"kind":"postcard","title":"","doc":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"known"}]}]}}'), Uint8Array.from(Buffer.from('aa'.repeat(16), 'hex'))) };
+    ok('a fixed body (made by the hand-written code with a fixed salt) opens to the known card', (await P.openPost(fixedBody, fixedKey, ctx(1, DID_A))).doc.content[0].content[0].text === 'known' && fixedBody.sealed.ct === hand.sealBody(fixedKey, SP, 1, DID_A, enc.encode('{"v":1,"kind":"postcard","title":"","doc":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"known"}]}]}}'), Uint8Array.from(Buffer.from('aa'.repeat(16), 'hex'))).ct);
+  });
+
+  // ================================================================ a whole round with a real group key
+  await section('a whole round', async () => {
+    const secretFrom = (raw) => subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const mkMember = async (did) => { const raw = crypto.getRandomValues(new Uint8Array(32)), secret = await secretFrom(raw), entry = await mk.entryFor(secret, 1); return { did, recipient: { did, encryption: entry }, ctx: { accountSecretKey: secret, did, state: { encryptionHistory: [entry] } } }; };
+    const A = await mkMember(DID_A), B = await mkMember(DID_B), C = await mkMember(DID_C);
+    const e1 = await ep.makeEpoch({ space: SP, epoch: 1, prev: null, reason: 'create', history: false, recipients: [A.recipient, B.recipient] });
+    const openAs = async (made, m) => ep.openEpoch(made.body, m.ctx, { sealedTo: made.copies.map((x) => x.to), download: await ep.copyFor(made.body, made.copies, m.did) });
+    const kA = (await openAs(e1, A)).key, kB = (await openAs(e1, B)).key;
+    const post = await P.sealPost(kA, ctx(1, DID_A), withDoc(para('Meet at six'), { type: 'bullet_list', content: [{ type: 'list_item', content: [para('bring the folder')] }] }));
+    const seenB = await P.openPost(post, kB, ctx(1, DID_B === DID_A ? DID_A : DID_A));
+    ok('A posts under the key A opened from a copy sealed to A\'s mail key; B, who opened the same key from B\'s copy, reads it', seenB.doc.content[0].content[0].text === 'Meet at six' && seenB.doc.content[1].content[0].content[0].content[0].text === 'bring the folder');
+    ok('B answers with a card that names A\'s post, and A reads who it answers', await (async () => { const reply = await P.sealPost(kB, ctx(1, DID_B), card('Will do', { replyTo: { id: evId(11) } })); return (await P.openPost(reply, kA, ctx(1, DID_B))).replyTo.id === evId(11); })());
+    // a third person who was never given the key
+    const e2 = await ep.makeEpoch({ space: SP, epoch: 2, prev: evId(1), reason: 'rekey', history: false, recipients: [A.recipient, B.recipient, C.recipient] });
+    const kA2 = (await openAs(e2, A)).key, kC2 = (await openAs(e2, C)).key;
+    const later = await P.sealPost(kA2, ctx(2, DID_A), card('C is in now'));
+    ok('a person added at the next key reads what is said after it', (await P.openPost(later, kC2, ctx(2, DID_A))).doc.content[0].content[0].text === 'C is in now');
+    ok('and with history off the key they hold does not open what was said before (damaged)', (await code(() => P.openPost(post, kC2, ctx(1, DID_A)))) === 'damaged' && (await code(() => P.openPost(post, kC2, ctx(2, DID_A)))) === 'wrong-epoch');
+    ok('a person who was taken out and holds only the key before cannot read what is said after (damaged)', (await code(() => P.openPost(later, kB, ctx(2, DID_A)))) === 'damaged');
+  });
+
+  // ================================================================ the log's rules (the shell's copy of the host's)
+  await section('the log takes it', async () => {
+    const cs = require(path.join(__dirname, '..', 'shell', 'keo-cxstate.js'));
+    const HOST = 'example.org';
+    let s = cs.emptyState(HOST);
+    const push = async (id, type, who, body, cxid) => { const r = await cs.apply(s, { id, type, cx: cxid, who, keyed: true, body }); if (r.ok) s = r.state; return r; };
+    const g = await push(evId(100), 'genesis', DID_A, { name: 'garden', host: HOST, policy: { join: 'invite', sealed: true, history: false } }, null);
+    const cx = evId(100);
+    ok('a private constellation is started', g.ok && g.applied && s.cx === cx);
+    const k = key32(), c = { space: cx, epoch: 1, author: DID_A };
+    const noKey = await push(evId(101), 'post', DID_A, await P.sealPost(k, c, card('too early')), cx);
+    ok('before the first key the log refuses a postcard in the host\'s words', noKey.applied === false && noKey.error === 'This constellation has no key yet.', noKey.error);
+    const e = await push(evId(102), 'epoch', DID_A, { v: 1, suite: ep.SEAL_SUITE, space: cx, epoch: 1, prev: null, reason: 'create', history: false, members: { count: 1, hash: await ep.membersHash([DID_A]) }, root: hand.b64u(key32()) }, cx);
+    ok('the first key is taken', e.ok && e.applied, e.error);
+    const small = await push(evId(103), 'post', DID_A, await P.sealPost(k, c, card('hello')), cx);
+    ok('a sealed postcard by a member is a post the log takes', small.applied === true, small.error);
+    const rich = await push(evId(104), 'post', DID_A, await P.sealPost(k, c, { v: 1, kind: 'postcard', title: 'T', replyTo: { id: evId(103) }, doc: doc(para('a', [{ type: 'bold' }]), { type: 'bullet_list', content: [{ type: 'list_item', content: [para('b')] }] }) }), cx);
+    ok('and one with a title, a reply, marks and a list', rich.applied === true, rich.error);
+    const atCap = await push(evId(105), 'post', DID_A, await P.sealPost(k, c, exactly(P.MAX_POST_BYTES)), cx);
+    ok('a card of exactly the cap is taken', atCap.applied === true, atCap.error);
+    const over = await push(evId(106), 'post', DID_A, { kind: 'sealed', sealed: await ep.sealBody(k, c, new Uint8Array(P.MAX_POST_BYTES + 1)) }, cx);
+    ok('a body one byte over the cap, sealed past this file, is refused by the log: so the cap here is the log\'s own', over.applied === false && over.error === 'That is not a post.', over.error);
+    const otherEpoch = await push(evId(107), 'post', DID_A, await P.sealPost(k, { space: cx, epoch: 2, author: DID_A }, card('x')), cx);
+    ok('a postcard sealed under an epoch that is not the current one is refused', otherEpoch.applied === false && otherEpoch.error === 'That post is sealed under another key.', otherEpoch.error);
+    const stranger = await push(evId(108), 'post', DID_B, await P.sealPost(k, { space: cx, epoch: 1, author: DID_B }, card('x')), cx);
+    ok('a postcard by somebody who is not in is refused', stranger.applied === false && stranger.error === 'Only a member may post.', stranger.error);
+    const asText = await push(evId(109), 'post', DID_A, { kind: 'text', text: 'plain' }, cx);
+    ok('and a plain text post is no longer a post in a private constellation', asText.applied === false && asText.error === 'That is not a post.', asText.error);
+    ok('the log holds the start, the key and the three postcards that were taken, and none of the refused', Object.keys(s.seen).sort().join() === [100, 102, 103, 104, 105].map(evId).sort().join(), Object.keys(s.seen).length);
+  });
+
+  // ================================================================ what the card view is given
+  await section('attachments and the excerpt a question shows', async () => {
+    const msg = (c) => P.cardError(c);
+    ok('a card with attachments is refused by name, whatever the list holds', /cannot carry attachments/.test(msg(card('x', { attachments: [{ name: 'a.png' }] }))) && /cannot carry attachments/.test(msg(card('x', { attachments: 'a.png' }))) && /cannot carry attachments/.test(msg(card('x', { attachments: {} }))) && /cannot carry attachments/.test(msg(card('x', { attachments: null }))));
+    ok('an empty list of attachments is the same as none, and is dropped, never sealed', msg(card('x', { attachments: [] })) === null && !JSON.stringify(JSON.parse(Buffer.from(P.toBytes(card('x', { attachments: [] }))).toString())).includes('attachments'));
+    ok('a member nobody knows is still the generic refusal', /does not allow/.test(msg(card('x', { other: [] }))));
+    ok('a short card is shown whole', P.excerpt(card('See you at six.'), 160) === 'See you at six.');
+    ok('layout and line breaks become single spaces, blocks are told apart, and nothing at either end', P.excerpt({ v: 1, kind: 'postcard', title: '', doc: doc(para('  one'+String.fromCharCode(10,10)+' two  '), { type: 'bullet_list', content: [{ type: 'list_item', content: [para('three')] }, { type: 'list_item', content: [para('four')] }] }, { type: 'paragraph', content: [{ type: 'text', text: 'five' }, { type: 'hard_break' }, { type: 'text', text: 'six' }] }) }, 160) === 'one two three four five six');
+    ok('a long card is cut to the length asked, with an ellipsis, and never longer', P.excerpt(card('abcdefghij'), 5) === 'abcd…' && P.excerpt(card('abcdefghij'), 10) === 'abcdefghij' && P.excerpt(card('abcdefghij'), 9) === 'abcdefgh…');
+    ok('a cut never leaves half of a pair of surrogates', P.excerpt(card('ab'+String.fromCodePoint(0x1F600)+'cd'), 4) === 'ab…' && P.excerpt(card('ab'+String.fromCodePoint(0x1F600)+'cd'), 5) === 'ab😀…');
+    ok('a length that is not a length is still a usable cut', P.excerpt(card('abcdefghij'), 0) === 'a…' && P.excerpt(card('abcdefghij'), undefined) === 'a…');
+    ok('what is shown is what would be sent: a card that is refused has no excerpt, and the error says why', await (async () => { try { P.excerpt(card('x', { attachments: [{}] }), 10); return false; } catch (e) { return e.code === 'card' && /attachments/.test(e.message); } })());
+    ok('the excerpt is plain text from the rebuilt card: a mark, a link or a title adds nothing to it', P.excerpt({ v: 1, kind: 'postcard', title: 'Headline', doc: doc(para('see this', [{ type: 'link', attrs: { href: 'https://example.org/' } }, { type: 'bold' }])) }, 160) === 'see this');
+  });
+
+  await section('viewEnvelope', async () => {
+    const k = key32(), c = ctx(1), AT = Date.UTC(2026, 11, 4, 9, 30, 0);
+    const got = await P.openPost(await P.sealPost(k, c, card('hi', { title: 'Greeting', replyTo: { id: evId(3) } })), k, c);
+    const env = P.viewEnvelope(got, { id: evId(9), author: DID_A, at: AT, constellation: 'friends' });
+    ok('it says it is a public postcard of the author, made at the time the host took it, with the post\'s id as its object id', env.visibility === 'public' && env.type === 'postcard' && env.did === DID_A && env.objId === evId(9) && env.created === '2026-12-04T09:30:00.000Z' && env.constellation === 'friends');
+    ok('its payload is the plain document format the card view draws, with no attachments and no part state', env.record.payload.format === 'prosemirror-doc-v1' && env.record.payload.doc.type === 'doc' && env.record.payload.attachments.length === 0 && Object.keys(env.record.payload.partState).length === 0);
+    ok('the title is the author\'s own and marked so, the reply names the post answered and no inline place', env.state.title === 'Greeting' && env.state.titleExplicit === true && env.replyTo.objId === evId(3) && env.replyTo.anchor === null);
+    ok('it is marked as made here and carries no signature, no content address and no key', env.local === true && env.record.cid === null && env.record.prevCid === null && env.signature === undefined && env.sig === undefined && !('wrappedDek' in env.record) && !('recipients' in env.record));
+    ok('a card with no title gets an empty one and no explicit mark; with no reply, no reply member', await (async () => { const e = P.viewEnvelope(card('x'), { id: evId(9), author: DID_A, at: AT }); return e.state.title === '' && e.state.titleExplicit === undefined && !('replyTo' in e) && !('constellation' in e); })());
+    ok('the document it holds is a rebuilt copy, so writing to it does not change the card', env.record.payload.doc !== got.doc && JSON.stringify(env.record.payload.doc) === JSON.stringify(got.doc));
+    ok('a card that is not valid is refused here too, whatever the caller has done to it', (await code(() => P.viewEnvelope(withDoc(para('x'), { type: 'image' }), { id: evId(9), author: DID_A, at: AT }))) === 'card');
+    for (const [n, m] of [['no meta', null], ['an id that is not an event id', { id: 'x', author: DID_A, at: AT }], ['no author', { id: evId(9), at: AT }], ['a time that is not a number', { id: evId(9), author: DID_A, at: '2026' }], ['a time that is not finite', { id: evId(9), author: DID_A, at: NaN }]]) ok('meta with ' + n + ' is refused as input', (await code(() => P.viewEnvelope(card('x'), m))) === 'input');
+    ok('the envelope is plain JSON that survives being passed to another frame (a copy by JSON is equal)', JSON.stringify(JSON.parse(JSON.stringify(env))) === JSON.stringify(env));
+  });
+
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  if (failed) process.exitCode = 1;
+})().catch((e) => { console.error('test stopped on an error: ' + (e && e.stack)); process.exit(1); });

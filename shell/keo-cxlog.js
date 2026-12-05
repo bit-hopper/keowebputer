@@ -1,6 +1,7 @@
 // A reader of a host's constellation log: what a device may BELIEVE of a log a host hands it, and what it then gives the rest of the shell.
-// Loaded as a plain script in the shell page (window.keoCxLog) and require()d by the tests that run without a browser. NOT called by anything yet:
-// no screen, no bridge op, no sign-in step uses it (the glue that fetches with a pinned host key is keoHostClient.readConstellation).
+// Loaded as a plain script in the shell page (window.keoCxLog) and require()d by the tests that run without a browser. Reached through
+// keoHostClient.readConstellation (the glue that fetches with a pinned host key), which the sign-in step, the Constellations window, the writing ops and the
+// postcard reader (keo-cxfeed.js) all read through; nothing calls this file directly.
 //
 // What it checks, entry by entry and in the order the host numbered them (keo-server lib/clog.js verifyEntry and lib/statement.js verifyStatement, copied
 // rule for rule with their sentences, so that a device and a host never disagree about what an entry did; keo-server tests/cxlog-agreement.test.js runs
@@ -26,9 +27,18 @@
 //
 // What this does NOT do. It keeps nothing between runs: a reader starts from the first entry every time, so the cost grows with the log, and a host that
 // later shows a SHORTER or different history is noticed only if the caller keeps `chain()` and compares it (compareChains). It does not read a mirror (the
-// copy a second host keeps; a mirror serves no key-change copies yet either). It keeps no posts: a post is checked and numbered, nothing more (sealed
-// posts are the next piece). It does not fetch a member's identity log from anywhere but the entries it read. It decides nothing about the host's key:
-// the caller pins it (first key seen for a host stays, a different one later is refused) and passes the pinned one in.
+// copy a second host keeps; a mirror serves no key-change copies yet either). It does not fetch a member's identity log from anywhere but the entries it
+// read. It decides nothing about the host's key: the caller pins it (first key seen for a host stays, a different one later is refused) and passes the pinned
+// one in.
+//
+// POSTS. A sealed post that was TAKEN (its statement checked, its author in, the rule satisfied: a disputed post has no effect and is not kept) is kept as
+// { id, seq, author, receivedAt, epoch, sealed }, in the host's order. `author` is the DID of the statement that checked out, never a field the host sent;
+// `receivedAt` is the host's own claim about the time (signed by the host, only held to be no earlier than the receipt before it), so it orders nothing: `seq`
+// does. `epoch` is the key change the post was sealed under, which the rule above has already made equal to the log's current one when the post was taken.
+// `sealed` is REBUILT from the five members a sealed body has, never the object the host sent. This file opens nothing: it holds no key, and what a sealed
+// post says is for keo-cxfeed.js (with keo-cxpost.js and the keys this device holds). A post of a constellation that is not private is plain text and is not
+// kept (the postcard lounge draws none). The memory is bounded: past MAX_POST_BYTES of sealed text the OLDEST posts are let go and counted (`postsDropped`),
+// so a long log is read in full for its numbering and chain but only its newest posts are held.
 (function (root, factory) {
   var node = typeof module === 'object' && module.exports;
   var api = factory(node ? require('./keo-did.js') : root.keoDid, node ? require('./keo-epoch.js') : root.keoEpoch, node ? require('./keo-cxstate.js') : root.keoCxState);
@@ -41,6 +51,8 @@
   var SKEW_MS = 2 * 60 * 1000, MAX_CERT_MS = 13 * 60 * 60 * 1000, FIRST_SESSION_MS = 12 * 60 * 60 * 1000 + 30 * 60 * 1000, MAX_AUD = 16;
   var NONCE_RE = /^[A-Za-z0-9_-]{16,32}$/;
   var PAGE = 50, MAX_ENTRIES = 20000;                        // entries asked for at a time; the most one read takes (a host may hold more: said in words)
+  var MAX_POST_BYTES = 32 * 1024 * 1024;                     // how much sealed text of posts one reader holds (characters of the sealed contents); the oldest go first
+  var SEALED_CAP = 32000;                                    // the host's cap on one sealed post (keo-cxstate.js MAX_SEALED_BYTES)
   var subtle = globalThis.crypto.subtle, enc = new TextEncoder();
 
   function isObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
@@ -182,17 +194,29 @@
 
   // ---- the reader
   // o: { host (as the host writes its own name), origin (the audience a certificate must name: keoHostClient.originOf(host)), hostKey (the PINNED key, z-base-32),
-  //      pin (the log book: (did, log) -> { status, kept?, seenAt? }; give it always), now (ms or a function; default the clock) }
+  //      pin (the log book: (did, log) -> { status, kept?, seenAt? }; give it always), now (ms or a function; default the clock),
+  //      maxPostBytes (how much sealed text of posts to hold; default MAX_POST_BYTES) }
   function createReader(o) {
     if (!o || typeof o.host !== 'string' || typeof o.origin !== 'string' || typeof o.hostKey !== 'string') throw new Error('A reader needs the host, its origin and its pinned key.');
-    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0 };
+    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0, posts: [], postBytes: 0, postsDropped: 0 };
     var queue = Promise.resolve();
+    var postCap = o.maxPostBytes > 0 ? o.maxPostBytes : MAX_POST_BYTES;   // `maxPostBytes` is for tests and callers that want less
     var clock = function () { return typeof o.now === 'function' ? o.now() : o.now === undefined ? Date.now() : o.now; };
 
     function noteLog(bundle) {
       var log = { inception: bundle.inception, sigs: bundle.inceptionSigs, events: bundle.events || [] }, kept = R.logs[bundle.did];
       var c = kd.compareLogs(kept, log);
       if (c.status === 'new' || c.status === 'extended') R.logs[bundle.did] = log;
+    }
+
+    // Keeps a post that was taken. `author` is the verified statement's DID. The body was already judged by the rule (exactly kind and sealed, the sealed body of a
+    // valid shape within the host's cap, under the current key), and is looked at again here because what is kept is what a caller will open.
+    function keepPost(id, rc, author, sealed) {
+      if (ke.bodyError(sealed, SEALED_CAP)) return;
+      var s = { v: sealed.v, suite: sealed.suite, epoch: sealed.epoch, salt: sealed.salt, ct: sealed.ct };
+      R.posts.push({ id: id, seq: rc.seq, author: author, receivedAt: rc.receivedAt, epoch: s.epoch, sealed: s });
+      R.postBytes += s.ct.length;
+      while (R.postBytes > postCap && R.posts.length > 1) { R.postBytes -= R.posts.shift().sealed.ct.length; R.postsDropped++; }
     }
 
     // One entry. -> { ok: true, applied, error? } or { ok: false, error } (structural: nothing was changed).
@@ -231,6 +255,7 @@
         noteLog(bundle);
         if (res.applied) {
           R.applied++;
+          if (ev.type === 'post' && S.policy && S.policy.sealed && isObj(h.body) && h.body.kind === 'sealed' && isObj(h.body.sealed)) keepPost(id, rc, v.did, h.body.sealed);
           if (due) R.epochs[h.body.epoch] = { n: h.body.epoch, id: id, seq: rc.seq, receivedAt: rc.receivedAt, reason: h.body.reason, history: !!h.body.history, sealedTo: due, body: JSON.parse(JSON.stringify(h.body)) };
         }
         return { ok: true, applied: res.applied, error: res.error };
@@ -280,6 +305,10 @@
       // why each epoch was made, for keo-epochkeys.js `reach` (an object { n: reason } or, as a function, reasonOf)
       reasons: function () { var out = {}; Object.keys(R.epochs).forEach(function (n) { out[n] = R.epochs[n].reason; }); return out; },
       reasonOf: function (n) { return R.epochs[n] ? R.epochs[n].reason : undefined; },
+      // the sealed posts that were taken and are still held, oldest first: { id, seq, author, receivedAt, epoch, sealed } (see POSTS above). Fresh objects every time.
+      posts: function () { return R.posts.map(function (p) { return { id: p.id, seq: p.seq, author: p.author, receivedAt: p.receivedAt, epoch: p.epoch, sealed: { v: p.sealed.v, suite: p.sealed.suite, epoch: p.sealed.epoch, salt: p.sealed.salt, ct: p.sealed.ct } }; }); },
+      // how many taken posts were let go because the reader holds only so much (the oldest first)
+      get postsDropped() { return R.postsDropped; },
       // the identity log an author of this constellation showed in a statement that checked out (the longest seen), or null; for keo-cxready.js `logOf`
       logOf: function (did) { return R.logs[did] ? clone(R.logs[did]) : null; }
     };
@@ -343,7 +372,7 @@
   }
 
   return {
-    EVENT_PURPOSE: EVENT_PURPOSE, RECEIPT_PURPOSE: RECEIPT_PURPOSE, EVENT_QUEUE_MS: EVENT_QUEUE_MS, PAGE: PAGE, MAX_ENTRIES: MAX_ENTRIES,
+    EVENT_PURPOSE: EVENT_PURPOSE, RECEIPT_PURPOSE: RECEIPT_PURPOSE, EVENT_QUEUE_MS: EVENT_QUEUE_MS, PAGE: PAGE, MAX_ENTRIES: MAX_ENTRIES, MAX_POST_BYTES: MAX_POST_BYTES,
     createReader: createReader, read: read, fetchCopy: fetchCopy, verifyStatement: verifyStatement, verifyHost: verifyHost, compareChains: compareChains,
     receiptHash: receiptHash, helloHash: helloHash, bundleRef: bundleRef
   };

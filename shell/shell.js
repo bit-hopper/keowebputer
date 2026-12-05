@@ -403,6 +403,38 @@
         return window.keoCxWrite.keychange({ address: p.address });
       });
     },
+    // READING a private constellation's postcards (keo-cxfeed.js): the log is read from its host with plain GETs (no question, no passkey), the posts are opened
+    // with the group keys THIS device already holds, and the world is handed envelopes for drawing, reply counts and sentences. Never a key, a sealed body or the
+    // constellation's id. Only a constellation on the person's list is read. `limit` and `cursor` are the world's to give; everything else is read here.
+    //   cx.feed    { address, limit?, cursor? } -> { address, postcards: [{ objId, replies, envelope }], cursor, text }   (posts that answer nothing readable, newest first)
+    //   cx.card    { address, id }               -> { address, postcard: { objId, replies, envelope } }
+    //   cx.replies { address, id, limit?, cursor? } -> { address, postcards, cursor, text }                              (the direct replies, oldest first)
+    'cx.feed': function (a) { a = a || {}; return window.keoCxFeed.feed({ address: a.address, limit: a.limit, cursor: a.cursor }); },
+    'cx.card': function (a) { a = a || {}; return window.keoCxFeed.card({ address: a.address, id: a.id }); },
+    'cx.replies': function (a) { a = a || {}; return window.keoCxFeed.replies({ address: a.address, id: a.id, limit: a.limit, cursor: a.cursor }); },
+    // A postcard in a private constellation (keo-cxwrite.js post). The world sends { address, card } and never holds a key: the card is checked here (keo-cxpost.js),
+    // everything that can be refused is refused in words BEFORE the question, the question names what THIS page checked (the address as parsed, the card's own title
+    // and first words), and the card is sealed under the group key held on this device only after a "yes". The answer is the address, the post's id and its number.
+    'cx.post': function (a) {
+      var p = window.keoCxView.parse(a && a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        // what was read of the log is old once something is posted (whether the host took it or not): the next read must see the log as it is
+        var done = function () { if (window.keoCxFeed) window.keoCxFeed.forget(); };
+        return window.keoCxWrite.post({
+          address: p.address, card: a.card,
+          confirm: function (w) {
+            return window.keoConfirm.ask({
+              title: 'Post to ' + p.address + '?', did: s.did, label: s.label, yes: 'Post', no: 'Cancel', safe: true,
+              text: 'The world you are in asked for this. If you did not just press Post, press Cancel. keo seals this card with the key only the members of ' + p.name + ' hold and sends it to the host ' + p.host + '. ' +
+                (w.title ? 'Its title is "' + w.title + '". ' : '') + 'It begins: "' + w.excerpt + '". ' + (w.reply ? 'It answers an earlier post. ' : '') +
+                'The host sees that you posted, when, and how long it is, and not what it says. Your passkey is asked at most once, to vouch for this device to that host.'
+            });
+          }
+        }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
+      });
+    },
     'prefs.get': function () { return window.keoWorlds.prefsGet(); },
     'prefs.set': function (a) { return window.keoWorlds.prefsSet({ key: a.key, value: a.value }); },
     // A link that leaves keo (keo-links.js): what the address says (nothing is fetched), then opening it in a new tab with no referrer. The world

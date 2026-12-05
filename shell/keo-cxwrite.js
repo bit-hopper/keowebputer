@@ -7,13 +7,14 @@
 // bridge op's (shell.js), as for claiming a name. The host re-checks every rule here (keo-server lib/clog.js `judge`), so a rule this file gets wrong costs a
 // refusal from the host, never a wrong log.
 //
-// Four acts, each one request of the person:
+// Five acts, each one request of the person:
 //   create    a constellation: the genesis, and for a private one its first key change (so ONE passkey prompt covers both: the certificate for the host is kept
 //             for the session). If the genesis is taken and the key change then fails, the constellation exists with no key and says so; `keychange` makes it.
 //   join      an OPEN constellation, as oneself.
 //   invite    a friend (somebody this device holds as a friend: the log book has their identity log, which a private constellation needs for their mail key).
 //   keychange the key change the log says is due, for an owner or an admin: 'create' (the first key), 'add' (stepped on from the key held, sealed to the people
 //             added since) or 'remove' (a FRESH key for everybody left). Never made by itself: it needs a prompt for the certificate in most sessions anyway.
+//   post      a postcard in a private constellation, sealed under the group key held on this device (keo-cxpost.js). The question is part of the act (see `post`).
 // A person who is not registered with the host (has no name there) CAN be added or can join: the host asks for a verified identity log and a device certificate,
 // not for a name. Who may do what, a private constellation's mail-key rule and the cap of 300 are the host's, copied in keo-cxstate.js.
 //
@@ -37,7 +38,7 @@
   //   read({ host, name }) -> { reader, copy } or rejects (`notFound` when the host has none)       send(args) -> { id, seq, cx }   (hostclient sendEvent)
   //   ownLog() -> this identity's log        bookLog(did) -> the log book's verified log of somebody, or null        friend(did) -> { did, name } | null
   //   prepare() (optional: makes `friend` ready)   canPublishOwn() -> boolean             keys: { put(space, epoch, bytes), get(space, epoch) }     list: { add({ host, name }) }     changed()
-  //   epoch: keo-epoch.js        ready: keo-cxready.js
+  //   epoch: keo-epoch.js        ready: keo-cxready.js        post: keo-cxpost.js (cardError, excerpt, toBytes, sealPost)
   function make(d) {
     async function lookup(host, name) {
       try { return { exists: true, got: await d.read({ host: host, name: name }) }; }
@@ -161,13 +162,51 @@
       return { address: p.address, due: true, reason: plan.reason, people: plan.sealedTo.length };
     }
 
+    // A postcard in a private constellation. args: { address, card, confirm, via? } -> { address, id, seq }.
+    // Everything that can be refused is refused BEFORE the question is asked, so nobody says yes to something that cannot be done: the card (keo-cxpost.js
+    // cardError, then its size), whether the constellation is private, whether the person is in it, whether a key exists and is current, and whether THIS device holds
+    // that key. `confirm(what)` is the question (the bridge op's, shell.js: it must put the shell's own words to the person and resolve true only for a yes); it is
+    // required, because a post is never sent without it. The key is read AFTER the answer and overwritten as soon as the card is sealed. Nothing is kept: no copy of
+    // the card, no entry on a list, no key, whether the host takes the post or not. A log that moved while the question was open (a new key change) is the host's
+    // to refuse, in its own words. Only the epoch the log says is current is sealed for, with the person as the author in the sealed header.
+    async function post(args) {
+      var me = await d.self(), a = args || {}, p = d.parse(a.address);
+      if (!p.ok) throw say(p.error);
+      if (typeof a.confirm !== 'function') throw say('A post is not sent without asking the person first.');
+      var why = d.post.cardError(a.card);
+      if (why) throw say(why);
+      try { d.post.toBytes(a.card).fill(0); } catch (e) { throw say(sentenceOf(e, 'That card cannot be sent.')); }
+      var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan();
+      if (!plan.sealed) throw say('This constellation is not private. Postcards can only be sent to a private one for now.');
+      if (!info.members[me.did]) throw say('Only a member of ' + p.address + ' may post in it. Join it first, or ask an owner or an admin to add you.');
+      if (!reader.canPost()) {
+        if (info.epoch.n === 0) throw say('This constellation has no key yet, so nobody can post. ' + (mayChangeKey(info.members[me.did]) ? 'Give the key from the Constellations window.' : 'An owner or an admin has to give the key first.'));
+        throw say('People have come or left since the last key was made, so the key must be renewed before anybody can post. ' +
+          (mayChangeKey(info.members[me.did]) ? 'Give the key from the Constellations window.' : 'An owner or an admin has to do that first.'));
+      }
+      var n = info.epoch.n, noKey = 'This device does not hold the group\'s current key yet. Open the keys that wait for you first (Approve), then try again.';
+      var held = await d.keys.get(info.cx, n);
+      if (!held) throw say(noKey);
+      wipe(held);
+      // what the question may show is read from the card as it was checked (a title is a clean line of at most 200 characters, the excerpt is plain text)
+      var yes = await a.confirm({ address: p.address, title: typeof a.card.title === 'string' ? a.card.title : '', excerpt: d.post.excerpt(a.card, 160), reply: !!a.card.replyTo });
+      if (yes !== true) throw say('Not posted: it was not confirmed.');
+      var key = await d.keys.get(info.cx, n), body;
+      if (!key) throw say(noKey);
+      try { body = await d.post.sealPost(key, { space: info.cx, epoch: n, author: me.did }, a.card); }
+      catch (e) { throw say(sentenceOf(e, 'That card could not be sealed.')); }
+      finally { wipe(key); }
+      var sent = await d.send({ host: p.host, name: p.name, type: 'post', cx: info.cx, body: body, via: a.via });
+      return { address: p.address, id: sent.id, seq: sent.seq };
+    }
+
     // null, or the sentence for why this person cannot make or join a private constellation (their own identity has no mail key). Reads nothing from a host.
     async function sealProblem() {
       var me = await d.self();
       try { await ownKey(me); return null; } catch (e) { return sentenceOf(e, 'This identity cannot be given a private constellation\'s key.'); }
     }
 
-    return { create: create, join: join, invite: invite, keychange: keychange, sealProblem: sealProblem };
+    return { create: create, join: join, invite: invite, keychange: keychange, post: post, sealProblem: sealProblem };
   }
 
   // The page's pieces, looked up when they are used (a file that loads later is found then).
@@ -190,6 +229,7 @@
       list: { add: function (g) { return root.keoCxList.add(g); } },
       changed: function () { if (root.keoCxView) root.keoCxView.forget(); },
       get epoch() { return root.keoEpoch; },
+      get post() { return root.keoCxPost; },
       get ready() { return root.keoCxReady; }
     };
   }

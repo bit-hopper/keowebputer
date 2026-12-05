@@ -1,0 +1,194 @@
+// The postcards of a private constellation, read: the sealed posts a reader (keo-cxlog.js) kept, opened with the group keys THIS device holds, checked as
+// keo-cxpost.js `openPost` checks them, and put into the shapes the lounge draws from. Loaded as a plain script in the shell page (window.keoCxFeed) and
+// require()d by the tests that run without a browser. The bridge ops cx.feed, cx.card and cx.replies (shell.js) are the only callers.
+//
+// What this file will believe, and from where.
+//   WHO WROTE A POST: the DID of the author's signed statement, as keo-cxlog.js checked it (the certificate, the identity log, the host's receipt). Never a
+//     field the host adds. It is also the author in the sealed header, so a post sealed under one name and signed as another does not open.
+//   WHAT IT SAYS: only what opens under the group key of the epoch the post names, with the constellation and that author in the sealed header, and then
+//     passes keo-cxpost.js's own rules for a card (which rebuilds it: nothing the author wrote outside those rules reaches the world).
+//   WHEN: the host's `receivedAt`. It is a claim of the host's clock, held only to be no earlier than the entry before it, so it is shown but orders nothing:
+//     the host's numbering (`seq`) does. The envelope for drawing says `created` from it and is not a proof of anything (see keo-cxpost.js viewEnvelope).
+//   WHICH POST A REPLY ANSWERS: the id inside the sealed card, and only when it names a post that is READABLE here and was taken EARLIER in the log. A card
+//     that names a later post, itself, a post that cannot be read here, or nothing that is in this log, is listed on its own, never hidden and never a thread
+//     that loops (an earlier post cannot answer a later one, so no loop can be made).
+// A key is held only for the moment a post is opened and overwritten after it. Only keys this device ALREADY holds are used (keo-epochkeys.js `get`): nothing
+// is worked out, nothing is fetched from a host and no passkey is asked. A post under a key that is not held is one that cannot be read YET (`wait`), which is
+// not a fault: an owner's key change may be waiting for the person's approval, or the post may predate the person or follow their removal, and the words say so.
+// A post that is under a held key but does not open, or opens to something that is not a card this device draws, is `broken`: its author made it, no key repair
+// helps, and it is counted and left out, never thrown.
+//
+// What the world gets (the ops): envelopes for drawing, the number of replies, sentences and counts. Never a key, never a sealed body, never a constellation's id.
+// The author's DID is in each envelope (the card is drawn with its author) and is public in the log. The reader keeps at most keo-cxlog.js MAX_POST_BYTES of
+// sealed text, so a very long log shows its newest posts and says how many it could not hold.
+//
+// Pure logic first (tested in Node: tests/keo-cxfeed-test.js); the page's own wiring (who is signed in, the list, the cache) is at the end and runs only in the browser.
+(function (root) {
+  'use strict';
+  var node = typeof module === 'object' && module.exports;
+  var ID_RE = /^[A-Za-z0-9_-]{43}$/;
+  var DEFAULT_PAGE = 20, MAX_PAGE = 50;
+
+  function wipe(k) { if (k && k.fill) k.fill(0); }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+  var WORDS = {
+    plain: 'This constellation is not private. What is posted in it is plain text, which the lounge does not show yet.',
+    keyless: 'The keys this device holds could not be read, so these posts cannot be opened right now.',
+    damaged: 'This post could not be opened with the group\'s key, so its author did not seal it properly.',
+    other: 'This post could not be read.'
+  };
+
+  // Opens every post the reader holds. o: { reader, keys: { get(space, epoch) -> a key (a Uint8Array to overwrite) or null }, post: keo-cxpost.js }.
+  // -> { name, sealed: false } for a constellation that is not private, else
+  //    { name, sealed: true, items, dropped, waiting, broken }
+  //    items    every post the reader holds, oldest first: { id, seq, author, at (ms), epoch, state: 'open' | 'wait' | 'broken', card? (state open), why? (the others) }
+  //    waiting  how many are under a key this device does not hold; broken how many are held but do not open to a card; dropped how many older ones the reader let go
+  async function gather(o) {
+    var reader = o.reader, P = o.post, info = reader.info();
+    if (!info.policy || !info.policy.sealed) return { name: info.name, sealed: false };
+    var posts = reader.posts(), byEpoch = {}, items = [], waiting = 0, broken = 0, i;
+    posts.forEach(function (p) { (byEpoch[p.epoch] = byEpoch[p.epoch] || []).push(p); });
+    var opened = {};
+    var epochs = Object.keys(byEpoch).map(Number);
+    for (var e = 0; e < epochs.length; e++) {
+      var n = epochs[e], key = null, trouble = false;
+      try { key = await o.keys.get(info.cx, n); } catch (err) { trouble = true; }
+      try {
+        for (i = 0; i < byEpoch[n].length; i++) {
+          var p = byEpoch[n][i], it = { id: p.id, seq: p.seq, author: p.author, at: Date.parse(p.receivedAt), epoch: n };
+          if (!key) { it.state = 'wait'; it.why = trouble ? WORDS.keyless : null; waiting++; }
+          else {
+            try { it.card = await P.openPost({ kind: 'sealed', sealed: p.sealed }, key, { space: info.cx, author: p.author, epoch: n }); it.state = 'open'; }
+            catch (err) {
+              it.state = 'broken'; broken++;
+              it.why = err && err.code === 'card' && typeof err.message === 'string' ? err.message : err && err.code === 'damaged' ? WORDS.damaged : WORDS.other;
+            }
+          }
+          opened[p.id] = it;
+        }
+      } finally { wipe(key); }
+    }
+    for (i = 0; i < posts.length; i++) items.push(opened[posts[i].id]);
+    return { name: info.name, sealed: true, items: items, dropped: reader.postsDropped, waiting: waiting, broken: broken };
+  }
+
+  // The threads of what was opened: for each post that is a reply to a readable, earlier post, which one; `top` is every other readable post, newest first.
+  function threads(res) {
+    var byId = {}, kids = {}, top = [];
+    res.items.forEach(function (it) { if (it.state === 'open') byId[it.id] = it; });
+    res.items.forEach(function (it) {
+      if (it.state !== 'open') return;
+      var par = it.card.replyTo && byId[it.card.replyTo.id];
+      if (par && par.seq < it.seq) (kids[par.id] = kids[par.id] || []).push(it); else top.push(it);
+    });
+    top.reverse();
+    return { byId: byId, kids: kids, top: top };
+  }
+
+  function envelopeOf(it, res, P) { return P.viewEnvelope(it.card, { id: it.id, author: it.author, at: it.at, constellation: res.name }); }
+  function rowOf(it, th, res, P) { return { objId: it.id, replies: (th.kids[it.id] || []).length, envelope: envelopeOf(it, res, P) }; }
+
+  // What the screen is told besides the posts: how many could not be shown, and why, in words.
+  function noteOf(res) {
+    var parts = [];
+    if (res.waiting) parts.push(plural(res.waiting, 'post is', 'posts are') + ' under a key this device does not hold. If a key is waiting for you, Approve in the Constellations window opens it; ' +
+      'posts made before you came or after you left cannot be read here.');
+    if (res.broken) parts.push(plural(res.broken, 'post was', 'posts were') + ' left out because ' + (res.broken === 1 ? 'it does' : 'they do') + ' not open to a card this device can show.');
+    if (res.dropped) parts.push('This device holds only the newest posts of a very long log: ' + plural(res.dropped, 'older post is', 'older posts are') + ' not shown.');
+    return parts.join(' ');
+  }
+  function limitOf(l) { return Number.isInteger(l) && l >= 1 ? Math.min(l, MAX_PAGE) : DEFAULT_PAGE; }
+  function cursorOf(c) {
+    if (c === undefined || c === null) return { ok: true, at: null };
+    var n = typeof c === 'string' && /^[0-9]{1,12}$/.test(c) ? Number(c) : c;
+    return Number.isInteger(n) && n >= 1 ? { ok: true, at: n } : { ok: false };
+  }
+  var BAD_CURSOR = 'That is not a place in the feed.';
+  function badId(id) { return typeof id !== 'string' || !ID_RE.test(id); }
+
+  // A page of the feed: the posts that answer nothing readable here, newest first. a: { limit?, cursor? } (the cursor is what the last page gave).
+  // -> { postcards: [{ objId, replies, envelope }], cursor (null when no more), text } or { error }
+  function feedPage(res, P, a) {
+    a = a || {};
+    if (!res.sealed) return { postcards: [], cursor: null, text: WORDS.plain };
+    var cur = cursorOf(a.cursor), limit = limitOf(a.limit);
+    if (!cur.ok) return { error: BAD_CURSOR };
+    var th = threads(res), list = th.top.filter(function (it) { return cur.at === null || it.seq < cur.at; });
+    var page = list.slice(0, limit);
+    return { postcards: page.map(function (it) { return rowOf(it, th, res, P); }), cursor: list.length > page.length ? String(page[page.length - 1].seq) : null, text: noteOf(res) };
+  }
+  // One post, whole. -> { postcard: { objId, replies, envelope } } or { error } (a sentence that says whether the post is under a key not held, or does not open)
+  function cardOf(res, P, id) {
+    if (badId(id)) return { error: 'That is not the id of a post.' };
+    if (!res.sealed) return { error: WORDS.plain };
+    var it = res.items.filter(function (x) { return x.id === id; })[0];
+    if (!it) return { error: 'There is no such post in this constellation, or this device no longer holds it.' };
+    if (it.state === 'wait') return { error: it.why || 'This post is under a key this device does not hold yet. If a key is waiting for you, Approve in the Constellations window opens it.' };
+    if (it.state === 'broken') return { error: it.why };
+    return { postcard: rowOf(it, threads(res), res, P) };
+  }
+  // The direct replies to one post, oldest first. a: { limit?, cursor? }. -> { postcards, cursor, text } or { error }
+  function repliesPage(res, P, id, a) {
+    a = a || {};
+    if (badId(id)) return { error: 'That is not the id of a post.' };
+    if (!res.sealed) return { error: WORDS.plain };
+    var cur = cursorOf(a.cursor), limit = limitOf(a.limit);
+    if (!cur.ok) return { error: BAD_CURSOR };
+    var th = threads(res);
+    if (!th.byId[id]) return { error: 'There is no post of that id that can be read here.' };
+    var list = (th.kids[id] || []).filter(function (it) { return cur.at === null || it.seq > cur.at; }), page = list.slice(0, limit);
+    return { postcards: page.map(function (it) { return rowOf(it, th, res, P); }), cursor: list.length > page.length ? String(page[page.length - 1].seq) : null, text: '' };
+  }
+
+  var logic = { gather: gather, threads: threads, feedPage: feedPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE };
+  if (node) { module.exports = logic; return; }
+  root.keoCxFeedLogic = logic;
+
+  // ---- the page's own wiring: who is signed in, which constellations may be read, and for how long what was read is kept ---------------------------------------
+  // Reading a constellation is its whole log from its host, so the opened result of the LAST constellation asked about is kept for a short while (a second
+  // card or a second page of the same feed is answered from it) and cleared when the session ends or something is posted. Only constellations ON THE PERSON'S
+  // LIST are read: the world cannot make the shell contact a host the person has not added.
+  var FRESH_MS = 5 * 1000, KEEP_MS = 60 * 1000;
+  var cache = null, inflight = null;       // { sid, address, at, res }  /  { sid, address, promise }
+
+  function who() { return root.keoIdentity && root.keoIdentity.sessionWorldKey(); }
+  function ready() { return !!(root.keoCxList && root.keoEpochKeys && root.keoHostClient && root.keoCxPost && root.keoCxView); }
+
+  function load(text, maxAgeMs) {
+    var s = who();
+    if (!s) return Promise.reject(new Error('Sign in first.'));
+    if (!ready()) return Promise.reject(new Error('The code that reads constellations is not loaded.'));
+    var p = root.keoCxView.parse(text);
+    if (!p.ok) return Promise.reject(new Error(p.error));
+    if (cache && cache.sid === s.did && cache.address === p.address && Date.now() - cache.at < maxAgeMs) return Promise.resolve(cache.res);
+    if (inflight && inflight.sid === s.did && inflight.address === p.address) return inflight.promise;
+    var mine = { sid: s.did, address: p.address, promise: null };
+    mine.promise = root.keoCxList.list().then(function (listed) {
+      if (!listed.some(function (g) { return g.host === p.host && g.name === p.name; })) throw new Error(p.address + ' is not on your list. Add it from the Constellations window first.');
+      return root.keoHostClient.readConstellation({ host: p.host, name: p.name });
+    }).then(function (got) {
+      return gather({ reader: got.reader, keys: { get: function (space, n) { return root.keoEpochKeys.get(space, n); } }, post: root.keoCxPost });
+    }).then(function (res) {
+      if (inflight === mine) inflight = null;
+      var c = who();
+      if (!c || c.did !== mine.sid) throw new Error('The session ended.');
+      cache = { sid: mine.sid, address: p.address, at: Date.now(), res: res };
+      return res;
+    }, function (e) { if (inflight === mine) inflight = null; throw e; });
+    inflight = mine;
+    return mine.promise;
+  }
+  function answer(r) { return r.error ? Promise.reject(new Error(r.error)) : r; }
+  function withAddress(text, r) { var p = root.keoCxView.parse(text); r.address = p.address; return r; }
+  function forget() { cache = null; inflight = null; }
+  if (root.keoIdentity && root.keoIdentity.onEnd) root.keoIdentity.onEnd(forget);
+
+  root.keoCxFeed = {
+    forget: forget,
+    // a: { address, limit?, cursor? }. The first page (no cursor) is a read of the host at most every FRESH_MS; the next ones come from what that read found.
+    feed: function (a) { a = a || {}; return load(a.address, a.cursor == null ? FRESH_MS : KEEP_MS).then(function (res) { return answer(feedPage(res, root.keoCxPost, a)); }).then(function (r) { return withAddress(a.address, r); }); },
+    card: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return answer(cardOf(res, root.keoCxPost, a.id)); }).then(function (r) { return withAddress(a.address, r); }); },
+    replies: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return answer(repliesPage(res, root.keoCxPost, a.id, a)); }).then(function (r) { return withAddress(a.address, r); }); }
+  };
+})(typeof window !== 'undefined' ? window : globalThis);

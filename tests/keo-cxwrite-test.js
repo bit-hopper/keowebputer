@@ -12,7 +12,7 @@
 const path = require('path');
 const sh = (f) => require(path.join(__dirname, '..', 'shell', f));
 const kd = sh('keo-did.js'), ep = sh('keo-epoch.js'), cs = sh('keo-cxstate.js'), cl = sh('keo-cxlog.js'), EK = sh('keo-epochkeys.js'), ready = sh('keo-cxready.js');
-const W = sh('keo-cxwrite.js'), V = sh('keo-cxview.js');
+const W = sh('keo-cxwrite.js'), V = sh('keo-cxview.js'), PX = sh('keo-cxpost.js');
 const F = require('./cxlog-fixtures.js');
 const subtle = globalThis.crypto.subtle;
 let passed = 0, failed = 0;
@@ -44,7 +44,7 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     const actor = (P, aopts) => {
       aopts = aopts || {};
       const store = EK.create({ backend: EK.memoryBackend(), key: aesKey, did: P.did });
-      const a = { P, store, sent: [], listed: [], changed: 0, failOn: null, reads: 0, putBytes: [], gotBytes: [], ownLogs: 0, ownOverride: null, prepared: 0, friendsReady: false };
+      const a = { P, store, sent: [], listed: [], changed: 0, failOn: null, reads: 0, putBytes: [], gotBytes: [], ownLogs: 0, ownOverride: null, prepared: 0, friendsReady: false, asked: [], answer: true };
       const d = {
         self: async () => ({ did: P.did, label: 'test' }),
         parse: (t) => V.parseAddress(t, rules),   // keo-cxview.js exports its logic in Node
@@ -73,7 +73,7 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
         keys: { put: (s, e, b) => { a.putBytes.push(b); return store.put(s, e, b); }, get: async (s, e) => { const r = await store.get(s, e); if (r) a.gotBytes.push(r); return r; } },
         list: { add: async (g) => { a.listed.push(g); } },
         changed: () => { a.changed++; },
-        epoch: ep, ready
+        epoch: ep, ready, post: PX
       };
       a.w = W.make(d);
       return a;
@@ -255,6 +255,135 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     ok('where new people read the past, a fresh key after a departure needs the earlier key too: without it the person is told to open the waiting keys, and nothing is sent', /does not hold the group's current key/.test(mh) && !lost.sent.some((x) => x.type === 'epoch'), mh);
     const rr = await oh.w.keychange({ address: HOST + '/c/hist' });
     ok('and with it the key change is made (a fresh key, epoch 3) and the past is kept', rr.reason === 'remove' && oh.sent[oh.sent.length - 1].body.epoch === 3 && oh.sent[oh.sent.length - 1].body.history === true, oh.sent[oh.sent.length - 1].body);
+  });
+
+  await section('post: a postcard in a private constellation', async () => {
+    const zero = (b) => !!b && b.length > 0 && b.every((x) => x === 0);
+    const card = (text, extra) => Object.assign({ v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] } }, extra || {});
+    const confirmOf = (a) => async (what) => { a.asked.push(what); return a.answer; };
+    const ADDR = HOST + '/c/ring';
+    const w = world('ring'), o = w.actor(O), a = w.actor(A);
+    await o.w.create({ name: 'ring', host: HOST, join: 'open', sealed: true });
+    const sentBefore = o.sent.length, listedBefore = o.listed.length, changedBefore = o.changed;
+    o.gotBytes.length = 0;
+    const out = await o.w.post({ address: ADDR, card: card('Hello, ring', { title: 'First' }), confirm: confirmOf(o) });
+    const ev = w.H.entries[w.H.entries.length - 1], hello = ev.msg.hello;
+    ok('one event is sent, a post for this constellation, whose body is a sealed post and nothing else', eq(kinds(o).slice(sentBefore), ['post']) && o.sent[sentBefore].cx === w.H.cx && Object.keys(o.sent[sentBefore].body).sort().join() === 'kind,sealed' && o.sent[sentBefore].body.kind === 'sealed', o.sent[sentBefore]);
+    ok('it is sealed under epoch 1, the key made at creation, and the host holds exactly that body', o.sent[sentBefore].body.sealed.epoch === 1 && hello.type === 'post' && eq(hello.body, o.sent[sentBefore].body), hello.body);
+    ok('the answer is the address, the post\'s id and its number, and nothing else (no key, no constellation id)', eq(Object.keys(out).sort(), ['address', 'id', 'seq']) && out.address === ADDR && /^[A-Za-z0-9_-]{43}$/.test(out.id) && out.seq === w.H.entries.length && out.id === (await F.helloHash(hello)), out);
+    let r = await w.read();
+    ok('the log read back by the real reader applies it, disputes nothing, and the constellation can still be posted to', r.info().disputed.length === 0 && r.info().seq === out.seq && r.canPost() === true, r.info());
+    const k1 = await o.store.get(w.H.cx, 1);
+    const opened = await PX.openPost(hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 });
+    ok('opened with the key this device kept, as the author, it is the card sent (rebuilt)', eq(opened, { v: 1, kind: 'postcard', title: 'First', doc: card('Hello, ring').doc }), opened);
+    ok('it does not open as another author, or in another constellation', await (async () => {
+      const m1 = await PX.openPost(hello.body, k1, { space: w.H.cx, author: A.did, epoch: 1 }).then(() => null, (e) => e.code);
+      const m2 = await PX.openPost(hello.body, k1, { space: 'x'.repeat(43), author: O.did, epoch: 1 }).then(() => null, (e) => e.code);
+      return m1 === 'damaged' && m2 === 'damaged';
+    })());
+    ok('the question was asked once, after the checks, with the address, the card\'s own title and its first words, and whether it answers a post', o.asked.length === 1 && eq(o.asked[0], { address: ADDR, title: 'First', excerpt: 'Hello, ring', reply: false }), o.asked);
+    ok('the key was read twice (to see that it is held, then to seal) and every copy read is overwritten', o.gotBytes.length === 2 && o.gotBytes.every(zero), o.gotBytes.length);
+    ok('nothing was kept: no key written, nothing put on a list, the screen not told to read again', o.putBytes.length === 1 && o.listed.length === listedBefore && o.changed === changedBefore, [o.putBytes.length, o.listed.length, o.changed]);
+
+    ok('the question names the address as the code parsed it, not as it was written', await (async () => { const n = o.asked.length; await o.w.post({ address: 'HTTPS://' + HOST.toUpperCase() + '/c/Ring/', card: card('typed another way'), confirm: confirmOf(o) }); return o.asked[n].address === ADDR; })());
+    ok('a certificate kind given by code in this page reaches the send, and none is added when none is given', await (async () => { const n = o.sent.length; await o.w.post({ address: ADDR, card: card('via'), via: 'inception', confirm: confirmOf(o) }); await o.w.post({ address: ADDR, card: card('no via'), confirm: confirmOf(o) }); return o.sent[n].via === 'inception' && o.sent[n + 1].via === undefined; })());
+    ok('a key that is gone from this device while the question was open is said in words, and nothing is sent', await (async () => {
+      const n = o.sent.length, m = await rejected(o.w.post({ address: ADDR, card: card('gone'), confirm: async () => { await o.store.forget(w.H.cx); return true; } }));
+      await o.store.put(w.H.cx, 1, k1);
+      return /does not hold the group's current key/.test(m) && o.sent.length === n;
+    })());
+
+    // a reply names an earlier post in the sealed card, not in anything the host sees
+    const lenBeforeReply = w.H.entries.length;
+    const rep = await o.w.post({ address: ADDR, card: card('Thanks', { replyTo: { id: out.id } }), confirm: confirmOf(o) });
+    const replyAsk = o.asked[o.asked.length - 1];
+    ok('a reply says so in the question, carries the id inside the sealed card, and the host sees nothing of it', replyAsk.reply === true && (await PX.openPost(w.H.entries[w.H.entries.length - 1].msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 })).replyTo.id === out.id && !JSON.stringify(w.H.entries[w.H.entries.length - 1].msg.hello.body).includes(out.id) && rep.seq === lenBeforeReply + 1);
+
+    // the question: only a plain yes sends
+    const n0 = o.sent.length;
+    o.answer = false;
+    ok('a "no" sends nothing and says it was not confirmed', /Not posted: it was not confirmed/.test(await rejected(o.w.post({ address: ADDR, card: card('no'), confirm: confirmOf(o) }))) && o.sent.length === n0);
+    o.gotBytes.length = 0;
+    o.answer = 'yes';
+    ok('an answer that is not exactly true is no (a string, a number)', /not confirmed/.test(await rejected(o.w.post({ address: ADDR, card: card('x'), confirm: confirmOf(o) }))) && o.sent.length === n0);
+    o.answer = 1;
+    ok('... a one is no too', /not confirmed/.test(await rejected(o.w.post({ address: ADDR, card: card('x'), confirm: confirmOf(o) }))) && o.sent.length === n0);
+    ok('after two more refusals the key read each time to see that it is held was overwritten, and no second read was made to seal', o.gotBytes.length === 2 && o.gotBytes.every(zero), o.gotBytes.length);
+    o.answer = true;
+    ok('no question function at all is refused: a post is never sent without asking', /not sent without asking/.test(await rejected(o.w.post({ address: ADDR, card: card('x') }))) && o.sent.length === n0);
+
+    // everything that can be refused is refused before the question
+    const asked0 = o.asked.length;
+    const big = card('x'.repeat(19000), { title: '' }); big.doc.content.push({ type: 'paragraph', content: [{ type: 'text', text: 'y'.repeat(19000) }] });
+    const cases = [
+      ['an address that is not one', { address: 'banana', card: card('x') }, /not an address this version reads|Type or paste/],
+      ['something that is not a card', { address: ADDR, card: 'hello' }, /not a card/],
+      ['no card', { address: ADDR }, /not a card/],
+      ['a card with attachments', { address: ADDR, card: card('x', { attachments: [{ name: 'a.png' }] }) }, /cannot carry attachments/],
+      ['a card with a picture in it', { address: ADDR, card: { v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x' }] }, { type: 'image', attrs: { src: 'https://x.test/a.png' } }] } } }, /cannot hold a picture/],
+      ['a card with no words', { address: ADDR, card: card('   ') }, /needs some words/],
+      ['a card that is too long to send', { address: ADDR, card: big }, /too long to send/]
+    ];
+    for (const [what, args, re] of cases) { const m = await rejected(o.w.post(Object.assign({ confirm: confirmOf(o) }, args))); ok('refused before the question: ' + what, !!m && re.test(m), m); }
+    ok('a card with an empty list of attachments is the same as one with none, and the list is not sent', await (async () => {
+      const q = await o.w.post({ address: ADDR, card: card('none', { attachments: [] }), confirm: confirmOf(o) });
+      const body = await PX.openPost(w.H.entries[w.H.entries.length - 1].msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 });
+      return q.seq === w.H.entries.length && !('attachments' in body);
+    })());
+    ok('nothing was sent and no question asked for any of those but the last', o.sent.length === n0 + 1 && o.asked.length === asked0 + 1, [o.sent.length - n0, o.asked.length - asked0]);
+
+    // where posting is not possible
+    const asked1 = o.asked.length;
+    const plain = world('garden'), po = plain.actor(O);
+    await po.w.create({ name: 'garden', host: HOST, join: 'open' });
+    const mp = await rejected(po.w.post({ address: HOST + '/c/garden', card: card('x'), confirm: confirmOf(po) }));
+    ok('a constellation that is not private is refused in words, with nothing sent after its creation and no question', /not private/.test(mp) && po.sent.length === 1 && po.asked.length === 0, mp);
+    ok('somebody who is not in the constellation is refused in words, with nothing sent and no question', await (async () => { const x = w.actor(X), m = await rejected(x.w.post({ address: ADDR, card: card('x'), confirm: confirmOf(x) })); return /Only a member of .* may post/.test(m) && x.sent.length === 0 && x.asked.length === 0; })());
+    ok('a constellation that does not exist is refused in the words for it', /has no constellation named nothere/.test(await rejected(o.w.post({ address: HOST + '/c/nothere', card: card('x'), confirm: confirmOf(o) }))));
+    const bare = world('bare'), bo = bare.actor(O);
+    bo.failOn = 'epoch';
+    await bo.w.create({ name: 'bare', host: HOST, join: 'open', sealed: true });
+    bo.failOn = null;
+    await bare.H.take(A, certs[A.did], 'member-join', {});
+    const ba = bare.actor(A);
+    ok('with no key made yet: the owner is told to give it from the Constellations window, a member to ask an owner or an admin, and nothing is sent or asked', await (async () => {
+      const m1 = await rejected(bo.w.post({ address: HOST + '/c/bare', card: card('x'), confirm: confirmOf(bo) })), m2 = await rejected(ba.w.post({ address: HOST + '/c/bare', card: card('x'), confirm: confirmOf(ba) }));
+      return /has no key yet/.test(m1) && /Give the key from the Constellations window/.test(m1) && /has no key yet/.test(m2) && /owner or an admin has to give the key/.test(m2) && eq(kinds(bo), ['genesis', 'epoch']) && ba.sent.length === 0 && bo.asked.length + ba.asked.length === 0;
+    })());
+
+    // a key change is due: the second person has joined the first group
+    await a.w.join({ address: ADDR });
+    ok('with a key change due (somebody joined) the owner is told to give the key, a member to ask for it, and nothing is sent or asked', await (async () => {
+      const m1 = await rejected(o.w.post({ address: ADDR, card: card('x'), confirm: confirmOf(o) })), m2 = await rejected(a.w.post({ address: ADDR, card: card('x'), confirm: confirmOf(a) }));
+      return /must be renewed/.test(m1) && /Give the key from the Constellations window/.test(m1) && /must be renewed/.test(m2) && /owner or an admin has to do that first/.test(m2) && a.sent.length === 1 && a.asked.length === 0 && o.asked.length === asked1;
+    })());
+    const lone = w.actor(O), mk = await rejected(lone.w.post({ address: ADDR, card: card('x'), confirm: confirmOf(lone) }));
+    ok('(a key change is due for them too, so that is the answer a device with no key gets first: the log is checked before the store)', /must be renewed/.test(mk) && lone.sent.length === 0);
+    await o.w.keychange({ address: ADDR });
+    const fresh = w.actor(O), mf = await rejected(fresh.w.post({ address: ADDR, card: card('x'), confirm: confirmOf(fresh) }));
+    ok('a device that does not hold the current key is told to open the waiting keys, with nothing sent and no question', /does not hold the group's current key/.test(mf) && /Approve/.test(mf) && fresh.sent.length === 0 && fresh.asked.length === 0, mf);
+
+    // a second person, with the key their own copy opens to, posts under their own name in epoch 2
+    const k2 = await o.store.get(w.H.cx, 2);
+    await a.store.put(w.H.cx, 2, k2);
+    const ap = await a.w.post({ address: ADDR, card: card('From Ada'), confirm: confirmOf(a) });
+    const aev = w.H.entries[w.H.entries.length - 1];
+    ok('the second person\'s post is sealed under epoch 2, as them, and the host shows them as its author', ap.seq === w.H.entries.length && aev.msg.hello.body.sealed.epoch === 2 && aev.msg.hello.did === A.did, [aev.msg.hello.body.sealed.epoch, aev.msg.hello.did]);
+    ok('it opens with the epoch 2 key as them and not as the owner', (await PX.openPost(aev.msg.hello.body, k2, { space: w.H.cx, author: A.did, epoch: 2 })).doc.content[0].content[0].text === 'From Ada' && (await PX.openPost(aev.msg.hello.body, k2, { space: w.H.cx, author: O.did, epoch: 2 }).then(() => 'opened', (e) => e.code)) === 'damaged');
+    ok('it does not open with the epoch 1 key (said to be the key of epoch 1)', (await PX.openPost(aev.msg.hello.body, k1, { space: w.H.cx, author: A.did, epoch: 1 }).then(() => 'opened', (e) => e.code)) === 'wrong-epoch');
+    r = await w.read();
+    ok('the log applies both people\'s posts with nothing disputed', r.info().disputed.length === 0 && r.canPost() === true);
+
+    // a send that fails keeps nothing, and the same post can be tried again
+    const f0 = { sent: o.sent.length, listed: o.listed.length, changed: o.changed, put: o.putBytes.length, entries: w.H.entries.length };
+    o.gotBytes.length = 0; o.failOn = 'post';
+    const mfail = await rejected(o.w.post({ address: ADDR, card: card('will fail'), confirm: confirmOf(o) }));
+    ok('the host\'s refusal is said in the host\'s words', /test refusal/.test(mfail), mfail);
+    ok('one attempt was made, and the host holds nothing new', o.sent.length === f0.sent + 1 && w.H.entries.length === f0.entries);
+    ok('nothing is kept after a failed send: no key written, no list entry, no screen refresh, and every key copy read is overwritten', o.putBytes.length === f0.put && o.listed.length === f0.listed && o.changed === f0.changed && o.gotBytes.length === 2 && o.gotBytes.every(zero) && (await o.store.get(w.H.cx, 3)) === null, [o.putBytes.length, o.gotBytes.length]);
+    o.failOn = null;
+    const again = await o.w.post({ address: ADDR, card: card('will not fail'), confirm: confirmOf(o) });
+    ok('the same act then goes through, as the next number', again.seq === f0.entries + 1 && (await w.read()).info().disputed.length === 0);
   });
 
   await section('what the file does not do', async () => {

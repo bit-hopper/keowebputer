@@ -35,7 +35,9 @@
     "test:cxlist": "node tests/keo-cxlist-test.js",
     "test:cxopen": "node tests/keo-cxopen-test.js",
     "test:cxview": "node tests/keo-cxview-test.js",
-    "test:cxwrite": "node tests/keo-cxwrite-test.js"
+    "test:cxwrite": "node tests/keo-cxwrite-test.js",
+    "test:cxpost": "node tests/keo-cxpost-test.js",
+    "test:cxfeed": "node tests/keo-cxfeed-test.js"
   },
   "devDependencies": {
     "jsqr": "1.4.0",
