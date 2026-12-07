@@ -47,6 +47,20 @@
     return out;
   }
 
+  // Making or joining a constellation needs a name on at least one host (the owner's rule): the host keeps the constellation's updates and the
+  // person's mailbox, so somebody with no name anywhere has nowhere for either. It reads only what THIS device kept (keo-hostclient.js `records`,
+  // no network), so a device that holds no record is told the same, whatever the host would say. A name that was left or moved is no longer kept
+  // there at all (keo-hostclient.js release and move delete it), so it does not count; the test of `status` is a second guard that, as the store is
+  // written today, never fires: every kept record is an active one.
+  // It must not be used to decide whether a host will take a request (the host's own rules do that) or for adding a friend, which needs no name.
+  function needHostName() {
+    return window.keoHostClient.records().then(function (list) {
+      if (!list.some(function (r) { return r.status === 'active'; })) {
+        throw new Error('You need a name on a host first. A constellation lives on a host, which keeps its updates and your mailbox. Open My profile from the Identity menu and press Manage next to webID to claim one.');
+      }
+    });
+  }
+
   var OPS = {
     init: function () {
       // The overlay is read-only for the world: this is the only way it gets one, and no op writes it. If it cannot be read the
@@ -325,8 +339,11 @@
       if (why) return Promise.reject(new Error(why));
       return window.keoIdentity.current().then(function (s) {
         if (!s) throw new Error('Sign in first.');
-        // a private constellation needs the person's own mail key: said BEFORE the question, so nobody says yes to something that cannot be done
-        return (sealed ? window.keoCxWrite.sealProblem() : Promise.resolve(null)).then(function (problem) {
+        // no name on any host: said BEFORE the question and before any passkey
+        return needHostName().then(function () {
+          // a private constellation needs the person's own mail key: said BEFORE the question, so nobody says yes to something that cannot be done
+          return sealed ? window.keoCxWrite.sealProblem() : null;
+        }).then(function (problem) {
           if (problem) throw new Error(problem);
           return window.keoConfirm.ask({
             title: 'Make the constellation ' + host + '/c/' + name + '?', did: s.did, label: s.label, yes: 'Make', no: 'Cancel', safe: true,
@@ -349,6 +366,8 @@
       if (!p.ok) return Promise.reject(new Error(p.error));
       return window.keoIdentity.current().then(function (s) {
         if (!s) throw new Error('Sign in first.');
+        return needHostName().then(function () { return s; });
+      }).then(function (s) {
         return window.keoConfirm.ask({
           title: 'Join the constellation ' + p.address + '?', did: s.did, label: s.label, yes: 'Join', no: 'Cancel', safe: true,
           text: 'The world you are in asked for this. If you did not just press Join, press Cancel. keo sends the host ' + p.host + ' a signed request that makes you a member of the constellation ' + p.name + ', as yourself. ' +

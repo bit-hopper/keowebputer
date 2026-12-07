@@ -28,6 +28,7 @@ const { start } = require(path.join(SERVER, 'lib', 'server.js'));
 const sh = (f) => require(path.join(REPO, 'shell', f));
 const ep = sh('keo-epoch.js'), cl = sh('keo-cxlog.js'), PX = sh('keo-cxpost.js');
 const F = require('./cxlog-fixtures.js');
+const claimNameElsewhere = require('./claim-name.js');
 const headless = !!process.env.KEO_HEADLESS;
 const ID = idOfPackage(EXT);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -122,6 +123,9 @@ const readLounge = (frame) => frame.evaluate(() => {
 
     phase = 'C';
     H = await start({ dataDir: path.join(WORK, 'lwr-host-' + process.pid), dev: true, port: 0 }); toClose.push(H);
+    // the shell refuses to make or join a constellation for somebody with no name on any host: one is claimed on a SECOND host (tests/claim-name.js), so nothing
+    // that is counted on the host under test changes
+    const registrar = await claimNameElsewhere({ start, work: WORK, page, frame, keoCall }); toClose.push(registrar); const regOrigin = 'http://' + registrar.host;
     origin = 'http://' + H.host;
     const E = await F.makePerson('inception');
     const certE = await F.cert(E, { aud: origin, now: Date.now() - 5 * 60000 });

@@ -29,6 +29,7 @@ const { start } = require(path.join(SERVER, 'lib', 'server.js'));
 const sh = (f) => require(path.join(REPO, 'shell', f));
 const kd = sh('keo-did.js'), ep = sh('keo-epoch.js'), cl = sh('keo-cxlog.js');
 const F = require('./cxlog-fixtures.js');
+const claimNameElsewhere = require('./claim-name.js');
 const headless = !!process.env.KEO_HEADLESS;
 const ID = idOfPackage(EXT);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -171,11 +172,56 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     r = await keoCall(frame, 'cx.join', { address: 'maya@example.com' });
     check('joining by a webID is refused with the screen\'s own sentence and no question', r.ok === false && /webID/.test(r.e) && !(await questionUp()), r);
 
+    // ---- no name on any host: making and joining are refused before the question and before the passkey --------------------------------------
+    phase = 'D2';
+    const gateBefore = await signCount();
+    const recs0 = await keoCall(frame, 'host.records');
+    check('(gate) this identity holds no name on any host yet', recs0.ok && Array.isArray(recs0.r) && recs0.r.length === 0, recs0);
+    const gated = {};
+    for (const [k, op, a] of [['plain', 'cx.create', { name: 'garden', host: H.host, join: 'open' }], ['private', 'cx.create', { name: 'ring', host: H.host, join: 'invite', sealed: true }],
+      ['join', 'cx.join', { address: H.host + '/c/nodeplain' }]]) gated[k] = await keoCall(frame, op, a);
+    check('(gate) a good request to make a plain, make a private one and join one is each refused in the same plain words, naming where to claim a name', Object.values(gated).every((g) => g.ok === false && /You need a name on a host first/.test(g.e) && /My profile/.test(g.e) && /webID/.test(g.e)), gated);
+    check('(gate) ...no question was put, the authenticator was asked for nothing and the host was sent nothing', !(await questionUp()) && (await signCount()) === gateBefore && hostReqs().length === 0, [gateBefore, hostReqs()]);
+    r = await keoCall(frame, 'cx.invite', { address: H.host + '/c/garden', did: 'did:keo:x' });
+    check('(gate) adding a friend is not gated by it (refused for its own reason, not for a missing name)', r.ok === false && !/You need a name on a host first/.test(r.e), r);
+
+    // the name is claimed on a second host, so what the later phases count on the host under test is not touched
+    const registrar = await claimNameElsewhere({ start, work: WORK, page, frame, keoCall });
+    toClose.push(registrar); const regOrigin = 'http://' + registrar.host;
+    const recs1 = await keoCall(frame, 'host.records');
+    check('(gate) after a name is claimed on another host, the identity holds one active name', recs1.ok && recs1.r.length === 1 && recs1.r[0].status === 'active' && recs1.r[0].host === registrar.host, recs1);
+    check('(gate) ...and the host under test was sent nothing by that', hostReqs().length === 0, hostReqs());
+
+    // ---- a name that was left does not count; one still held does -------------------------------------------------------------------------------
+    phase = 'D3';
+    const registrar2 = await claimNameElsewhere({ start, work: WORK, page, frame, keoCall, name: 'second' });
+    toClose.push(registrar2); const regOrigin2 = 'http://' + registrar2.host;
+    const leave = async (address) => { const pl = keoCall(frame, 'host.release', { address }); await ask(true); return pl; };
+    let rl = await leave('tester@' + registrar.host);
+    const recs2 = await keoCall(frame, 'host.records');
+    const st2 = recs2.ok ? recs2.r.map((x) => x.name + '@' + x.host + ':' + x.status).sort() : recs2;
+    // leaving a name deletes what this device kept for it (keo-hostclient.js release), so a left name is simply no longer listed
+    check('(gate) one name left and a second one still held: only the second is listed, and it is active', rl.ok && eq(st2, ['second@' + registrar2.host + ':active']), [rl, st2]);
+    const pStill = keoCall(frame, 'cx.create', { name: 'garden', host: H.host, join: 'open' });
+    const qStill = await ask(false).catch(() => null); await pStill;
+    check('(gate) ...a name that was left does not stop the one still held from counting: the question is put', qStill !== null && /^Make the constellation /.test(qStill.title), qStill);
+    await sleep(noWait);
+    rl = await leave('second@' + registrar2.host);
+    const recs3 = await keoCall(frame, 'host.records');
+    check('(gate) with every name left, the identity holds no name at all', rl.ok && recs3.ok && recs3.r.length === 0, [rl, recs3]);
+    const gate3 = await keoCall(frame, 'cx.create', { name: 'garden', host: H.host, join: 'open' });
+    check('(gate) ...and making a constellation is refused again in the gate\'s words, with no question', gate3.ok === false && /You need a name on a host first/.test(gate3.e) && !(await questionUp()), gate3);
+    const pc = keoCall(frame, 'host.claim', { name: 'second', host: registrar2.host }); await ask(true); const rc = await pc;
+    const recs4 = await keoCall(frame, 'host.records');
+    check('(gate) a name taken again counts at once', rc.ok && recs4.ok && recs4.r.some((x) => x.host === registrar2.host && x.status === 'active'), [rc, recs4]);
+
     // ---- a plain, open constellation ---------------------------------------------------------------------------------------------------------
     phase = 'E';
     let before = await signCount();
     let p1 = keoCall(frame, 'cx.create', { name: 'Garden', host: H.host, join: 'open' });
-    let q = await ask(false);
+    const q0 = await ask(false).catch(() => null);
+    check('(gate) a name on ANOTHER host than the constellation\'s is enough: the question is put', q0 !== null, q0);
+    let q = q0 || { title: '', text: '', yes: '' };
     r = await p1;
     check('the question names the address as the shell read it and the host, says the person is the owner, who may join, that it is not private, what the host is sent, and the passkey', q.title === 'Make the constellation ' + H.host + '/c/garden?' && q.yes === 'Make' && /owner/.test(q.text) && /Anyone who has its address may join/.test(q.text) && /not private/.test(q.text) && /public identity record/.test(q.text) && /at most once/.test(q.text) && !/did:keo/.test(q.text), q);
     check('a "no" refuses the call in words, the host holds nothing, nothing was sent and the authenticator was asked for nothing', r.ok === false && /not confirmed/.test(r.e) && (await summary('garden')) === null && posts().length === 0 && (await signCount()) === before, [r, posts()]);
@@ -337,7 +383,8 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     phase = 'K';
     const own = hostReqs();
     check('the page made only GETs and POSTs of events to the host (no other kind of request, no other route)', own.length > 0 && own.every((x) => /^GET /.test(x) || /^POST \S+\/c\/[a-z0-9-]+\/events$/.test(x)), own.filter((x) => !(/^GET /.test(x) || /^POST \S+\/c\/[a-z0-9-]+\/events$/.test(x))));
-    check('nothing went anywhere but the host (no request from the shell page to another origin)', outside.every((x) => x.indexOf(origin) >= 0 || /^GET http:\/\/127\.0\.0\.1:1\b/.test(x) || /^(POST|GET) http:\/\/127\.0\.0\.1:1\b/.test(x)), outside.filter((x) => x.indexOf(origin) < 0));
+    const regReqs = outside.filter((x) => x.indexOf(regOrigin) >= 0 || x.indexOf(regOrigin2) >= 0), regPosts = regReqs.filter((x) => /^POST /.test(x));
+    check('nothing went anywhere but the host (no request from the shell page to another origin), except the two registrar hosts: five POSTs (three claims, two leaves) and nothing more', outside.every((x) => x.indexOf(origin) >= 0 || x.indexOf(regOrigin) >= 0 || x.indexOf(regOrigin2) >= 0 || /^GET http:\/\/127\.0\.0\.1:1\b/.test(x) || /^(POST|GET) http:\/\/127\.0\.0\.1:1\b/.test(x)) && regPosts.length === 5 && regPosts.filter((x) => /\/handles\/release$/.test(x)).length === 2 && regPosts.filter((x) => /\/handles$/.test(x)).length === 3 && regReqs.every((x) => /\/handles\b|\.well-known/.test(x)), [outside.filter((x) => x.indexOf(origin) < 0 && x.indexOf(regOrigin) < 0 && x.indexOf(regOrigin2) < 0), regReqs]);
     check('the world frame itself asked the host for nothing', worldSide.filter((x) => x.indexOf(origin) >= 0).length === 0, worldSide.filter((x) => x.indexOf(origin) >= 0));
     const txt = JSON.stringify(answers);
     check('the answers the world was handed hold addresses, flags, counts and sentences: no DID, no constellation id, no key', answers.length >= 8 && !/did:keo/.test(txt) && !Object.values(cxOf).some((c) => txt.indexOf(c) >= 0) && !/"(cx|key|copies|did)"/.test(txt), txt.slice(0, 300));
@@ -345,6 +392,14 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     const bad2 = [];
     for (const n of ['garden', 'ring', 'club', 'nodeplain', 'nodering']) { const rr = await readNode(n); if (rr.info().disputed.length || rr.fault) bad2.push(n); }
     check('every constellation the page took part in reads to the end with no entry disputed', bad2.length === 0, bad2);
+
+    // ---- the kept names cannot be read: the gate fails shut, not open (LAST, because nothing that needs the kept names works afterwards) -----------------------
+    phase = 'L';
+    const corrupted = await inPage(page, (did) => new Promise((res, rej) => { const q = indexedDB.open('keo-hostclient'); q.onerror = () => rej(q.error); q.onsuccess = () => { const db = q.result; const t = db.transaction('records', 'readwrite'); t.objectStore('records').put({ iv: new Uint8Array(12), ct: new Uint8Array(32) }, did); t.oncomplete = () => { db.close(); res(true); }; t.onerror = () => rej(t.error); }; }), DID);
+    check('(gate) (setup) the kept names are damaged on the disk', corrupted.ok && corrupted.r === true, corrupted);
+    const postsL = posts().length, gate5 = {};
+    for (const [k, op, a] of [['create', 'cx.create', { name: 'unread', host: H.host, join: 'open' }], ['join', 'cx.join', { address: H.host + '/c/nodeplain' }]]) gate5[k] = await keoCall(frame, op, a);
+    check('(gate) with the kept names unreadable, making and joining are refused (the gate fails shut), in words, with no question and nothing sent', Object.values(gate5).every((g) => g.ok === false && /kept host records could not be/.test(g.e)) && !(await questionUp()) && posts().length === postsL, [gate5, postsL, posts().length]);
     check('no page error was raised in the whole run', errors.filter((e) => !world(e)).length === 0, errors);
   } finally {
     for (const h of toClose) { try { await h.close(); } catch (e) { /* closed */ } }

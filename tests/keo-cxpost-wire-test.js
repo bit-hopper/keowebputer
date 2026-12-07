@@ -31,6 +31,7 @@ const { start } = require(path.join(SERVER, 'lib', 'server.js'));
 const sh = (f) => require(path.join(REPO, 'shell', f));
 const kd = sh('keo-did.js'), ep = sh('keo-epoch.js'), cl = sh('keo-cxlog.js'), PX = sh('keo-cxpost.js');
 const F = require('./cxlog-fixtures.js');
+const claimNameElsewhere = require('./claim-name.js');
 const headless = !!process.env.KEO_HEADLESS;
 const ID = idOfPackage(EXT);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -121,6 +122,9 @@ const card = (text, extra) => Object.assign({ v: 1, kind: 'postcard', title: '',
     // ---- a real host, and other people ----------------------------------------------------------------------------------------------------
     phase = 'C';
     H = await start({ dataDir: path.join(WORK, 'cxp-host-' + process.pid), dev: true, port: 0 }); toClose.push(H);
+    // the shell refuses to make or join a constellation for somebody with no name on any host: one is claimed on a SECOND host (tests/claim-name.js), so nothing
+    // that is counted on the host under test changes
+    const registrar = await claimNameElsewhere({ start, work: WORK, page, frame, keoCall }); toClose.push(registrar); const regOrigin = 'http://' + registrar.host;
     origin = 'http://' + H.host;
     const people = {};
     for (const [n, k] of [['O', 'inception'], ['E', 'inception'], ['S', 'inception']]) people[n] = await F.makePerson(k);
@@ -338,7 +342,8 @@ const card = (text, extra) => Object.assign({ v: 1, kind: 'postcard', title: '',
     const own = hostReqs();
     const okReq = (x) => /^GET /.test(x) || /^POST \S+\/c\/[a-z0-9-]+\/events$/.test(x);
     check('the page made only GETs and POSTs of events to the host (no other kind of request, no other route)', own.length > 0 && own.every(okReq), own.filter((x) => !okReq(x)));
-    check('nothing went anywhere but the host (no request from the shell page to another origin)', outside.every((x) => x.indexOf(origin) >= 0), outside.filter((x) => x.indexOf(origin) < 0));
+    const regReqs = outside.filter((x) => x.indexOf(regOrigin) >= 0);
+    check('nothing went anywhere but the host (no request from the shell page to another origin), except the one claim on the registrar host: a POST of the claim and nothing more', outside.every((x) => x.indexOf(origin) >= 0 || x.indexOf(regOrigin) >= 0) && regReqs.filter((x) => /^POST /.test(x)).length === 1 && regReqs.every((x) => /\/handles\b|\.well-known/.test(x)), [outside.filter((x) => x.indexOf(origin) < 0 && x.indexOf(regOrigin) < 0), regReqs]);
     check('the world frame itself asked the host for nothing', worldSide.filter((x) => x.indexOf(origin) >= 0).length === 0, worldSide.filter((x) => x.indexOf(origin) >= 0));
     const txt = JSON.stringify(answers);
     check('the answers the world was handed hold addresses, post ids and numbers: no DID, no constellation id, no key', answers.length >= 6 && !/did:keo/.test(txt) && !Object.values(cxOf).some((c) => txt.indexOf(c) >= 0) && !/"(cx|key|copies|did|sealed)"/.test(txt), txt.slice(0, 300));

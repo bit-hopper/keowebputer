@@ -45,6 +45,7 @@ const { idOfPackage } = require('./two-origins.js');
 const sh = (f) => require(path.join(REPO, 'shell', f));
 const kd = sh('keo-did.js'), ep = sh('keo-epoch.js'), cl = sh('keo-cxlog.js');
 const F = require('./cxlog-fixtures.js');
+const claimNameElsewhere = require('./claim-name.js');
 const ID = idOfPackage(EXT);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0, passed = 0, notRun = 0, phase = '0 start';
@@ -171,10 +172,13 @@ const typeInto = async (page, frame, text) => {
   console.log('MODE ' + (headless ? 'HEADLESS (newer headless mode, channel chromium)' : 'headed') + '; browser ' + (ctx.browser() ? ctx.browser().version() : 'unknown') + '; package ' + path.basename(EXT) + '; host ' + H.host);
   await ctx.route((u) => { try { return new URL(u).port === '9001'; } catch (e) { return false; } }, (r) => r.abort());
   const outside = [];
+  // the name the shell now wants before it makes or joins anything is claimed on a SECOND host (tests/claim-name.js): its requests are kept apart, and
+  // one check says they were that claim and nothing more
+  let regHost = null; const regReqs = [];
   // POSTs the BROWSER sends to the host (the test's own POSTs, made from Node to set constellations up, do not pass here)
   let pagePosts = 0;
   ctx.on('request', (r) => { try { if (r.method() === 'POST' && new URL(r.url()).host === H.host) pagePosts++; } catch (e) { /* not a url */ } });
-  ctx.on('request', (r) => { const u = r.url(); if (/^(chrome-extension|data|blob|about|chrome):/.test(u) || /youtube\.com/.test(u)) return; try { if (new URL(u).host === H.host) return; } catch (e) { /* not a url */ } outside.push(r.method() + ' ' + u); });
+  ctx.on('request', (r) => { const u = r.url(); if (/^(chrome-extension|data|blob|about|chrome):/.test(u) || /youtube\.com/.test(u)) return; try { if (new URL(u).host === H.host) return; if (regHost && new URL(u).host === regHost) { regReqs.push(r.method() + ' ' + u); return; } } catch (e) { /* not a url */ } outside.push(r.method() + ' ' + u); });
   await sleep(2500);
   try {
     const page = await ctx.newPage();
@@ -197,6 +201,11 @@ const typeInto = async (page, frame, text) => {
     const verified = await kd.verifyLog({ inception: proof.inception, sigs: proof.sigs, events: proof.events }, DID);
     const Q = { did: DID, state: verified.state };
     check('(setup) an identity is made, and its log carries a mail key for Node to seal to', !!(verified.ok && Q.state.encryption && Q.state.encryption.key), verified.error);
+    const keoCall = (fr, op, args) => fr.evaluate(([o, a]) => window.keo.call(o, a, 120000).then((r) => ({ ok: true, r }), (e) => ({ ok: false, e: e.message })), [op, args || {}]);
+    const registrar = await claimNameElsewhere({ start, work: WORK, page, frame, keoCall }); toClose.push(registrar); regHost = registrar.host;
+    // the registrar's address is known only now, after its claim was made, so its requests were taken for outside ones: moved here
+    for (let i = outside.length - 1; i >= 0; i--) { let h = null; try { h = new URL(outside[i].replace(/^[A-Z]+ /, '')).host; } catch (e) { /* not a url */ } if (h === regHost) regReqs.unshift(outside.splice(i, 1)[0]); }
+    check('(setup) a name is claimed on a second host, because the shell refuses to make or join a constellation with none; that host saw one POST, the claim, and nothing else', regReqs.filter((x) => /^POST /.test(x)).length === 1 && regReqs.every((x) => /\/handles\b|\.well-known/.test(x)), regReqs);
     const people = {};
     for (const n of ['O', 'E']) people[n] = await F.makePerson('inception');
     const { O, E } = people;
