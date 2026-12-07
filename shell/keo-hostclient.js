@@ -478,8 +478,27 @@
     };
   }
 
+  // What a host says about one constellation by name, for a person deciding whether to join it: how many people are in, who may join, whether it is
+  // private. A plain GET of the host's summary (GET /c/<name>), the same public page the log is read from: no certificate, no statement, no passkey,
+  // nothing kept, and the host's key is NOT checked or pinned. The answer is the host's own word and unsigned, so it is for a person to read before a
+  // click, never for a decision the shell takes (joining reads and checks the log itself). Signed in only, like every read of a host.
+  // args: { host, name } -> { address, host, name, members, join: 'open' | 'invite', sealed, history }, or rejects with a sentence (`notFound` when the host
+  // has no constellation of that name).
+  async function lookup(args) {
+    await signedIn();
+    var name = canonicalName(args && args.name), host = typeof (args && args.host) === 'string' ? args.host.trim().toLowerCase() : args && args.host;
+    var e = hostError(host) || nameError(name);
+    if (e) throw fail(e);
+    var r = await request(originOf(host) + '/c/' + encodeURIComponent(name));
+    if (r.status === 404) throw fail('There is no such constellation on that host.', { notFound: true });
+    var b = r.body, p = b && b.policy;
+    if (!r.ok || !b || typeof b !== 'object' || b.ok !== true || b.name !== name || !p || typeof p !== 'object' || (p.join !== 'open' && p.join !== 'invite') ||
+        typeof b.members !== 'number' || !(b.members >= 0) || b.members !== Math.floor(b.members) || b.members > 1e9) throw fail('That host did not describe the constellation as a keo host does.');
+    return { address: host + '/c/' + name, host: host, name: name, members: b.members, join: p.join, sealed: p.sealed === true, history: p.sealed === true && p.history === true };
+  }
+
   root.keoHostClient = {
-    claim: claim, release: release, move: move, records: records, readConstellation: readConstellation, sendEvent: sendEvent,
+    claim: claim, release: release, move: move, records: records, readConstellation: readConstellation, sendEvent: sendEvent, lookup: lookup,
     nameError: nameError, canonicalName: canonicalName, hostError: hostError, originOf: originOf,
     // Removes what this device kept for an identity (it needs no key). Not a way to leave a name: the host still holds it for them.
     purge: function (did) {

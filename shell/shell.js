@@ -308,6 +308,13 @@
         return v.add(p.address);
       });
     },
+    // Looking one up before joining it: what the host says about it (people, who may join, private or not). One plain GET of a public page, nothing signed, kept
+    // or changed, so there is no question; the host sees this device's network address, as it does for every read. The answer is the host's word, not checked.
+    'cx.lookup': function (a) {
+      var p = window.keoCxView.parse(a && a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoHostClient.lookup({ host: p.host, name: p.name });
+    },
     // Taking one off the list: nothing is sent anywhere and the keys already held stay on this device, so there is no question.
     'cx.remove': function (a) { return window.keoCxView.remove(a && a.address); },
     // Opening the keys that wait for the person's passkey. The question comes first (it is also the click the passkey prompt needs); the passkey is

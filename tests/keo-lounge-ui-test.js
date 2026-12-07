@@ -53,7 +53,7 @@ async function rectOf(frame, pick, arg) {
 }
 const click = async (page, r, what) => { if (!r) throw new Error('nothing to click: ' + (what || '?')); await page.mouse.click(r.x + r.w / 2, r.y + r.h / 2); };
 const WIN = '(() => { const ws = $world.submorphs.filter((m) => m.name === "LocalConstellationsWindow"); return ws[ws.length - 1] || null; })()';
-const rowBtnRect = (frame, name, address) => rectOf(frame, (s) => { const w = (new Function('return ' + s.win))(); if (!w) return null; let hit = null; (function walk(m) { if (hit) return; if (m.name === s.name && m._address === s.address) hit = m; (m.submorphs || []).forEach(walk); })(w.targetMorph); return hit; }, { win: WIN, name, address });
+const rowBtnRect = (frame, name, address) => rectOf(frame, (s) => { const w = (new Function('return ' + s.win))(); if (!w) return null; return w.targetMorph.renderContext().shapeNode.querySelector('[data-lcx=row][data-address="' + s.address + '"] [data-lcx=' + s.name + ']'); }, { win: WIN, name, address });  // the window is DOM in a Box: a button of a row by its data-lcx and the row's address
 const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(o, a, 120000).then((r) => ({ ok: true, r }), (e) => ({ ok: false, e: e.message })), [op, args || {}]);
 const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
   try { return { ok: true, r: await (new Function('return (' + src + ')')())(a) }; }
@@ -170,7 +170,7 @@ const readLounge = (frame) => frame.evaluate(() => {
     await frame.evaluate(() => window.keo.call('world.go', { kind: 'enter' }, 60000)).catch(() => {});
     frame = await waitForWorld(page, 'homestar');
     await frame.evaluate(() => new Promise((res) => lively.require('lively.identity.LocalConstellations').toRun(() => { lively.identity.LocalConstellations.open(); res(); })));
-    const rowsNow = () => frame.evaluate((src) => { const w = (new Function('return ' + src))(); if (!w) return null; const out = []; (function walk(m) { if (m.name === 'cxLounge') out.push(m._address); (m.submorphs || []).forEach(walk); })(w.targetMorph); const addrs = []; (function walk(m) { if (m.name === 'cxRow') { const a = (m.submorphs || []).find((k) => typeof k.textString === 'string' && /\/c\//.test(k.textString)); if (a) addrs.push(a.textString); } (m.submorphs || []).forEach(walk); })(w.targetMorph); return { open: out, rows: addrs }; }, WIN);
+    const rowsNow = () => frame.evaluate((src) => { const w = (new Function('return ' + src))(); if (!w) return null; const root = w.targetMorph.renderContext().shapeNode; const open = Array.from(root.querySelectorAll('[data-lcx=lounge]')).map((b) => b.closest('[data-lcx=row]').getAttribute('data-address')); const rows = Array.from(root.querySelectorAll('[data-lcx=row]')).map((r) => r.getAttribute('data-address')); return { open, rows }; }, WIN);
     const rows = await until(async () => { const x = await rowsNow(); return x && x.rows.length >= 2 ? x : null; }, 40000);
     check('the window lists both constellations', !!rows && rows.rows.length === 2, rows);
     check('the row whose keys are open has an Open button, and the other row has none', !!rows && rows.open.length === 1 && rows.open[0] === addr('ring'), rows);
@@ -178,7 +178,7 @@ const readLounge = (frame) => frame.evaluate(() => {
 
     phase = 'E';
     const n0 = worldSide.length;
-    await click(page, await rowBtnRect(frame, 'cxLounge', addr('ring')), 'Open');
+    await click(page, await rowBtnRect(frame, 'lounge', addr('ring')), 'Open');
     frame = await waitForWorld(page, 'lounge');
     let L = await until(async () => { const x = await readLounge(frame); return x.cardText && x.thread !== null ? x : null; }, 30000);
     if (!L) { note('lounge read: ' + JSON.stringify(await readLounge(frame).catch((e) => String(e))).slice(0, 1500)); note('errors: ' + JSON.stringify(errors.filter((e) => !/youtube|Geolocation/.test(e))).slice(0, 2500)); note('module: ' + await frame.evaluate(() => new Promise((res) => { setTimeout(() => res('timeout'), 20000); try { lively.require('lively.identity.ConstellationLounge').toRun(() => { try { const c = lively.identity.ConstellationLounge.open; res('loaded ' + typeof c + ' ' + typeof lively.identity.ConstellationLoungeController.prototype.openLocal); } catch (e) { res('ERR in toRun ' + e.message); } }); } catch (e) { res('ERR ' + e.message); } })).catch((e) => String(e))); await page.screenshot({ path: path.join(WORK, 'lng-fail.png') }); }

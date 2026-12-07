@@ -55,7 +55,7 @@ async function rectOf(frame, pick, arg) {
 }
 const click = async (page, r, what) => { if (!r) throw new Error('nothing to click: ' + (what || '?')); await page.mouse.click(r.x + r.w / 2, r.y + r.h / 2); };
 const WIN = '(() => { const ws = $world.submorphs.filter((m) => m.name === "LocalConstellationsWindow"); return ws[ws.length - 1] || null; })()';
-const rowBtnRect = (frame, name, address) => rectOf(frame, (s) => { const w = (new Function('return ' + s.win))(); if (!w) return null; let hit = null; (function walk(m) { if (hit) return; if (m.name === s.name && m._address === s.address) hit = m; (m.submorphs || []).forEach(walk); })(w.targetMorph); return hit; }, { win: WIN, name, address });
+const rowBtnRect = (frame, name, address) => rectOf(frame, (s) => { const w = (new Function('return ' + s.win))(); if (!w) return null; return w.targetMorph.renderContext().shapeNode.querySelector('[data-lcx=row][data-address="' + s.address + '"] [data-lcx=' + s.name + ']'); }, { win: WIN, name, address });  // the window is DOM in a Box: a button of a row by its data-lcx and the row's address
 const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(o, a, 120000).then((r) => ({ ok: true, r }), (e) => ({ ok: false, e: e.message })), [op, args || {}]);
 const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
   try { return { ok: true, r: await (new Function('return (' + src + ')')())(a) }; }
@@ -173,7 +173,7 @@ const readLounge = (frame) => frame.evaluate(() => {
     await frame.evaluate(() => window.keo.call('world.go', { kind: 'enter' }, 60000)).catch(() => {});
     frame = await waitForWorld(page, 'homestar');
     await frame.evaluate(() => new Promise((res) => lively.require('lively.identity.LocalConstellations').toRun(() => { lively.identity.LocalConstellations.open(); res(); })));
-    const openRect = await until(() => rowBtnRect(frame, 'cxLounge', addr('ring')), 40000);
+    const openRect = await until(() => rowBtnRect(frame, 'lounge', addr('ring')), 40000);
     check('the Constellations window has an Open button on the private constellation\'s row', !!openRect, openRect);
     const n0 = worldSide.length, outside0 = outside.length;
     await click(page, openRect, 'Open');
