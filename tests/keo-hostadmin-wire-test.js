@@ -300,7 +300,7 @@ async function fakeHost() {
       check('asking again before the answer is the same waiting, and the host still holds ONE request', !r.ok && r.e === pendingWords && (await silent('host.admin.requests', { host: H.host })).r.total === 1, r);
       await sleep(5);
       r = await asked('host.admin.decide', { host: H.host, target: DID1, name: 'maya', accept: true }, true);
-      check('saying yes asks first: it names the name and the host and says what follows', r.q.title === 'Say yes to the request for the name maya on ' + H.host + '?' && r.q.yes === 'Say yes' && r.q.safe && /able to claim it, by asking again/.test(r.q.text), r.q);
+      check('saying yes asks first: it names the name and the host and says what follows', r.q.title === 'Say yes to the request for the webID maya@' + H.host + '?' && r.q.yes === 'Say yes' && r.q.safe && /able to claim it, by asking again/.test(r.q.text), r.q);
       check('...and the answer is exactly { host, target, name, status: "approved" }', r.ok && eq(r.r, { host: H.host, target: DID1, name: 'maya', status: 'approved' }), r);
       check('...the requests list shows it approved', (await silent('host.admin.requests', { host: H.host })).r.requests[0].status === 'approved');
       await sleep(5);
@@ -314,7 +314,7 @@ async function fakeHost() {
       check('...the owner sees them: their identity and bobby, waiting', rq2.ok && eq(rq2.r.requests.map((x) => [x.target, x.name, x.status]), [[people.bob.did, 'bobby', 'pending']]), rq2);
       await sleep(5);
       r = await asked('host.admin.decide', { host: H.host, target: people.bob.did, name: 'bobby', accept: false }, true);
-      check('turning a request down asks first (the button is red: it is not a safe thing to do by mistake) and says what follows', r.q.title === 'Turn down the request for the name bobby on ' + H.host + '?' && r.q.yes === 'Turn it down' && r.q.safe === false, r.q);
+      check('turning a request down asks first (the button is red: it is not a safe thing to do by mistake) and says what follows', r.q.title === 'Turn down the request for the webID bobby@' + H.host + '?' && r.q.yes === 'Turn it down' && r.q.safe === false, r.q);
       check('...the answer says declined, and when they ask again the host says so in its words', r.ok && r.r.status === 'declined' && (await nodeClaim(H, people.bob, 'bobby')).status === 403, r);
       r = await asked('host.admin.decide', { host: H.host, target: people.bob.did, name: 'nothere', accept: true }, true);
       check('a decision about a request the host does not hold is refused in its words', !r.ok && /no such request/.test(r.e), r);

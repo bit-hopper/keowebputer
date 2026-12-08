@@ -259,7 +259,7 @@ const ISO_DAY = /^[A-Z][a-z]{2} \d{1,2}$/;
       check('the right code, typed in small letters and spaces, makes the person the owner: the Owner badge, no claim box, no code field', !!w && w.card.role === 'Owner' && !w.card.claimable && !w.card.codeBox && !w.card.claimBtn, w && w.card);
       check('...the note says so, in the ok style', !!w && !!w.note && /ok/.test(w.note.cls) && w.note.text === 'You are the owner of ' + H.host + '.', w && w.note);
       check('...the policy pills are there with the host\'s own value lit (open), and the words under them say what open means', !!w && w.card.policies.length === 3 && w.card.policies.filter((p) => p.on).map((p) => p.id).join() === 'open' && w.card.policies.map((p) => p.text).join() === 'Open,Needs approval,Closed' && w.card.words === 'Anybody may be given a name on ' + H.host + '.', w && w.card.policies);
-      check('...the requests section says nobody has asked for a name yet, with a Refresh button', !!w && w.requests.title === 'Requests for a name' && w.requests.none === 'Nobody has asked for a name on ' + H.host + ' yet.' && w.requests.refresh && w.requests.rows.length === 0, w && w.requests);
+      check('...the requests section says nobody has asked for a name yet, with a Refresh button', !!w && w.requests.title === 'Requests for a webID' && w.requests.none === 'Nobody has asked for a webID on ' + H.host + ' yet.' && w.requests.refresh && w.requests.rows.length === 0, w && w.requests);
       check('...the lit pill is the window\'s purple', !!w && purple.test(w.card.policies.find((p) => p.on).bg || '') && !purple.test(w.card.policies.find((p) => !p.on).bg || ''), w && w.card.policies);
       check('...the claim was the only passkey prompt after the look (the certificate was held for the reads that followed)', (await signCount()) === s0, [await signCount(), s0]);
       const admins = await keoCall(frame, 'host.admin.admins', { host: H.host });
@@ -281,7 +281,7 @@ const ISO_DAY = /^[A-Z][a-z]{2} \d{1,2}$/;
       await clickSel(page, frame, L('policy-approval'));
       await answer(true);
       w = await until(async () => { const r = await readWin(frame); return r && r.card && r.card.policies.length && r.card.policies.find((p) => p.on) && r.card.policies.find((p) => p.on).id === 'approval' ? r : null; }, 15000);
-      check('a "Yes" lights "Needs approval", and the words under the pills say new people wait', !!w && w.card.words === 'New people wait until the people who run ' + H.host + ' say yes.' && !!w.note && /ok/.test(w.note.cls), w && [w.card.policies, w.card.words, w.note]);
+      check('a "Yes" lights "Needs approval", and the words under the pills say new people wait', !!w && w.card.words === 'New people wait until the people who run ' + H.host + ' say yes.' && w.note === null, w && [w.card.policies, w.card.words, w.note]);
       check('the host\'s own page says approval', (await hostGet(H, '/registration')).registration === 'approval');
       check('the pills are exclusive: exactly one is lit and aria-pressed follows it', !!w && w.card.policies.filter((p) => p.on).length === 1 && w.card.policies.every((p) => (p.pressed === 'true') === p.on), w && w.card.policies);
     }
@@ -302,7 +302,7 @@ const ISO_DAY = /^[A-Z][a-z]{2} \d{1,2}$/;
       const rowBtn = (nm, id) => '[data-lcx=request][data-name="' + nm + '"] ' + L(id);
       await clickSel(page, frame, rowBtn('orchard', 'request-no'));
       let q = await answer(true);
-      check('Turn down asks the shell\'s question, naming the name and the asker, and saying they are told so', /^Turn down the request for the name orchard on /.test(q.title) && q.title.endsWith(H.host + '?') && q.text.indexOf(people.dave.did.slice(0, 16) + '...' + people.dave.did.slice(-6)) >= 0 && /They are told so if they ask again/.test(q.text) && q.yes === 'Turn it down', q);
+      check('Turn down asks the shell\'s question, naming the name and the asker, and saying they are told so', /^Turn down the request for the webID orchard@/.test(q.title) && q.title.endsWith(H.host + '?') && q.text.indexOf(people.dave.did.slice(0, 16) + '...' + people.dave.did.slice(-6)) >= 0 && /They are told so if they ask again/.test(q.text) && q.yes === 'Turn it down', q);
       w = await until(async () => { const r = await readWin(frame); return r && r.requests && r.requests.rows.some((x) => x.name === 'orchard' && x.status === 'declined') ? r : null; }, 15000);
       check('the row is now grey and says "Turned down", it has no buttons, and it sorts after the ones still waiting', !!w && (() => { const r = w.requests.rows.find((x) => x.name === 'orchard'); return r.state === 'Turned down' && r.grey && r.buttons.length === 0 && w.requests.rows[w.requests.rows.length - 1].name === 'orchard'; })(), w && w.requests);
       check('...the heading says "2 waiting · 3 in all"', !!w && w.requests.count === '· 2 waiting · 3 in all', w && w.requests.count);
@@ -311,7 +311,7 @@ const ISO_DAY = /^[A-Z][a-z]{2} \d{1,2}$/;
 
       await clickSel(page, frame, rowBtn('garden', 'request-yes'));
       q = await answer(true);
-      check('Say yes asks the question, naming the name, saying they can then claim it by asking again', /^Say yes to the request for the name garden on /.test(q.title) && /They are then able to claim it, by asking again/.test(q.text) && q.yes === 'Say yes', q);
+      check('Say yes asks the question, naming the name, saying they can then claim it by asking again', /^Say yes to the request for the webID garden@/.test(q.title) && /They are then able to claim it, by asking again/.test(q.text) && q.yes === 'Say yes', q);
       w = await until(async () => { const r = await readWin(frame); return r && r.requests && r.requests.rows.some((x) => x.name === 'garden' && x.status === 'approved') ? r : null; }, 15000);
       check('the row says "Said yes: they can claim it by asking again" and has no buttons; one request is still waiting and is listed first', !!w && (() => { const r = w.requests.rows.find((x) => x.name === 'garden'); return r.state === 'Said yes: they can claim it by asking again' && r.buttons.length === 0 && w.requests.rows[0].name === 'fern' && w.requests.rows[0].status === 'pending'; })(), w && w.requests);
       const mine = await nodeClaim(H, people.carol, 'garden');
@@ -395,6 +395,20 @@ const ISO_DAY = /^[A-Z][a-z]{2} \d{1,2}$/;
       wid = await until(async () => { const r = await readWid(frame); return r && r.note && !r.busy ? r : null; }, 25000);
       check('the window shows the host\'s waiting as INFORMATION, in the shell\'s words: "The hosts who run <host> need to say yes first"', !!wid && wid.noteKind === 'info' && /The hosts who run /.test(wid.note) && wid.note.indexOf(H.host) >= 0 && /need to say yes first/.test(wid.note), wid);
       check('...not in the error colour (pink), and not as "is yours"', !!wid && !pink.test(wid.noteColor || '') && !/is yours/.test(wid.note), wid && [wid.noteColor, wid.note]);
+      {
+        // the ink of the note (a Range over its text, one rectangle per line) against the Close button and the window's own bottom: the sentence runs to three lines
+        // and used to sit under Close with no webID listed
+        const ink = await frame.evaluate((src) => {
+          const w = (new Function('return ' + src))(); const pane = w.targetMorph, nm = pane.get('webidNote'), cl = pane.get('webidClose');
+          const tw = document.createTreeWalker(nm.renderContext().shapeNode, NodeFilter.SHOW_TEXT); const rs = [];
+          for (let t = tw.nextNode(); t; t = tw.nextNode()) { if (!t.nodeValue.trim()) continue; const r = document.createRange(); r.selectNodeContents(t); for (const b of r.getClientRects()) if (b.width > 0) rs.push({ l: b.left, t: b.top, r: b.right, b: b.bottom }); }
+          const c = cl.renderContext().shapeNode.getBoundingClientRect(), p = pane.renderContext().shapeNode.getBoundingClientRect();
+          return { lines: rs, close: { l: c.left, t: c.top, r: c.right, b: c.bottom }, pane: { l: p.left, t: p.top, r: p.right, b: p.bottom } };
+        }, WEBID);
+        const hit = ink.lines.filter((a) => a.l < ink.close.r && a.r > ink.close.l && a.t < ink.close.b && a.b > ink.close.t);
+        const out = ink.lines.filter((a) => a.l < ink.pane.l - 1 || a.r > ink.pane.r + 1 || a.b > ink.pane.b + 1);
+        check('the waiting sentence, however many lines it takes, does not run under the Close button and stays inside the window', ink.lines.length > 0 && hit.length === 0 && out.length === 0, { lines: ink.lines.length, hit, out, close: ink.close, pane: ink.pane });
+      }
       check('...the list stays empty and the typed name and host stay in their boxes', !!wid && wid.items.length === 0 && wid.fields.name === 'maya' && wid.fields.host === H.host, wid);
       await page.screenshot({ path: path.join(WORK, 'hs-5-pending.png') });
     }

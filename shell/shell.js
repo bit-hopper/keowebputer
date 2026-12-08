@@ -96,8 +96,8 @@
       text: sure + 'keo sends the host ' + host + ' a signed request with the one-time code you typed, to make this identity the owner of the host. The owner decides who is let in and who else helps run it.' + tail };
     if (op === 'set-policy') return { title: 'Change how ' + host + ' takes in new names?', yes: 'Change it', no: 'Cancel', safe: true,
       text: sure + 'keo sends the host ' + host + ' a signed request to set it to "' + f.policy + '". ' + POLICY_WORDS[f.policy] + ' Names already given are not touched. You can change it back.' + tail };
-    if (op === 'decide') return { title: (f.accept ? 'Say yes to' : 'Turn down') + ' the request for the name ' + f.name + ' on ' + host + '?', yes: f.accept ? 'Say yes' : 'Turn it down', no: 'Cancel', safe: f.accept,
-      text: sure + 'keo sends the host ' + host + ' a signed request that ' + (f.accept ? 'accepts' : 'turns down') + ' the request of ' + shortOf(f.target) + ' for the name ' + f.name + '. ' +
+    if (op === 'decide') return { title: (f.accept ? 'Say yes to' : 'Turn down') + ' the request for the webID ' + f.name + '@' + host + '?', yes: f.accept ? 'Say yes' : 'Turn it down', no: 'Cancel', safe: f.accept,
+      text: sure + 'keo sends the host ' + host + ' a signed request that ' + (f.accept ? 'accepts' : 'turns down') + ' the request of ' + shortOf(f.target) + ' for the webID ' + f.name + '@' + host + '. ' +
         (f.accept ? 'They are then able to claim it, by asking again.' : 'They are told so if they ask again.') + tail };
     if (op === 'add-admin') return { title: 'Let ' + (f.name !== undefined ? f.name : shortOf(f.target)) + ' help run ' + host + '?', yes: 'Add', no: 'Cancel', safe: true,
       text: sure + 'keo sends the host ' + host + ' a signed request that makes ' + (f.name !== undefined ? 'the identity holding the name ' + f.name + ' there' : 'the identity ' + shortOf(f.target)) + ' one of the people who run it. They can then decide who is let in. Only you, as the owner, can take them off again.' + tail };
