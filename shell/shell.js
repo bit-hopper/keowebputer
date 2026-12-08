@@ -82,9 +82,11 @@
   // name on a host to run it, so there is no gate on names here; the host says no, in its words, to anybody who is not one of the people who run it. The world is
   // given the host's answer as plain data (names, states, other people's identities where an admin needs them) and never a key, a certificate or a statement.
   var ADMIN_WORLD_OPS = { 'host.admin.me': 'me', 'host.admin.claim': 'claim', 'host.admin.policy': 'set-policy', 'host.admin.requests': 'requests', 'host.admin.decide': 'decide',
-    'host.admin.names': 'names', 'host.admin.admins': 'admins', 'host.admin.add': 'add-admin', 'host.admin.remove': 'remove-admin' };
+    'host.admin.names': 'names', 'host.admin.admins': 'admins', 'host.admin.add': 'add-admin', 'host.admin.remove': 'remove-admin',
+    'host.admin.constellations': 'constellations', 'host.admin.unlist': 'unlist', 'host.admin.relist': 'relist', 'host.admin.copies': 'copies', 'host.admin.status': 'status' };
   var POLICY_WORDS = { open: 'Anybody may be given a name there.', approval: 'New people wait until the hosts who run it say yes.', closed: 'Nobody new is given a name.' };
-  var READ_WORDS = { me: 'whether you run it', requests: 'who is asking for a name', names: 'which names it has given out', admins: 'who runs it' };
+  var READ_WORDS = { me: 'whether you run it', requests: 'who is asking for a name', names: 'which names it has given out', admins: 'who runs it',
+    constellations: 'which constellations it holds', copies: 'which copies of constellations from other hosts it keeps', status: 'how many names, constellations and copies it holds' };
   function adminQuestion(op, host, f, holds) {
     var tail = ' Your passkey is asked once to vouch for this device to that host.', sure = 'The world you are in asked for this. If you did not just ask for it yourself, choose Cancel. ';
     if (READ_WORDS[op]) {
@@ -101,6 +103,10 @@
         (f.accept ? 'They are then able to claim it, by asking again.' : 'They are told so if they ask again.') + tail };
     if (op === 'add-admin') return { title: 'Let ' + (f.name !== undefined ? f.name : shortOf(f.target)) + ' help run ' + host + '?', yes: 'Add', no: 'Cancel', safe: true,
       text: sure + 'keo sends the host ' + host + ' a signed request that makes ' + (f.name !== undefined ? 'the identity holding the name ' + f.name + ' there' : 'the identity ' + shortOf(f.target)) + ' one of the people who run it. They can then decide who is let in. Only you, as the owner, can take them off again.' + tail };
+    if (op === 'unlist') return { title: 'Take the constellation ' + f.name + ' off the list of ' + host + '?', yes: 'Take it off', no: 'Cancel', safe: false,
+      text: sure + 'keo sends the host ' + host + ' a signed request that takes the constellation ' + f.name + ' off its list of constellations. Nobody looking through the list will find it, and its owner cannot put it back until you say so. Its people and its posts are not touched.' + tail };
+    if (op === 'relist') return { title: 'Let the owner of ' + f.name + ' list it again on ' + host + '?', yes: 'Allow it', no: 'Cancel', safe: true,
+      text: sure + 'keo sends the host ' + host + ' a signed request that lets the owner of the constellation ' + f.name + ' put it on the list of ' + host + ' again. This does not put it back: the owner has to do that.' + tail };
     return { title: 'Stop ' + (f.name !== undefined ? f.name : shortOf(f.target)) + ' helping run ' + host + '?', yes: 'Take off', no: 'Cancel',
       text: sure + 'keo sends the host ' + host + ' a signed request that takes ' + (f.name !== undefined ? 'the identity holding the name ' + f.name + ' there' : 'the identity ' + shortOf(f.target)) + ' off the people who run it. Their names and the constellations they made stay as they are.' + tail };
   }

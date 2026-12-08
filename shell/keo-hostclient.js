@@ -614,14 +614,16 @@
   var isDid = function (x) { return typeof x === 'string' && x.length <= 200 && !!kd.parseDid(x); };
   var isIso = function (x) { return typeof x === 'string' && x.length <= 40 && Date.parse(x) > 0; };
   var whole = function (n, max) { return typeof n === 'number' && n >= 0 && n === Math.floor(n) && n <= max; };
-  var ADMIN_OPS = { me: false, claim: true, 'set-policy': true, requests: false, decide: true, names: false, admins: false, 'add-admin': true, 'remove-admin': true };   // op -> writes?
+  var STOPPED_MAX = 100, JOIN_WAYS = ['open', 'invite'], COPY_AFTER_RE = /^[a-z0-9.:-]{1,253}\/[a-z0-9-]{1,32}$/, HOST_RE = /^[a-z0-9.:-]{1,253}$/;
+  var ADMIN_OPS = { me: false, claim: true, 'set-policy': true, requests: false, decide: true, names: false, admins: false, 'add-admin': true, 'remove-admin': true,
+    constellations: false, unlist: true, relist: true, copies: false, status: false };   // op -> writes?
 
   // What an op is given, checked the way the host checks it: { fields } (what goes into the statement) or { error } (a sentence). Used by `admin` and by the shell
   // before it puts a question, so nobody is asked about something the host would refuse for its shape.
   function adminInput(op, a) {
     a = a || {};
     if (!Object.prototype.hasOwnProperty.call(ADMIN_OPS, op)) return { error: 'That is not something an admin can ask.' };
-    if (op === 'me' || op === 'requests' || op === 'admins') return { fields: {} };
+    if (op === 'me' || op === 'requests' || op === 'admins' || op === 'status') return { fields: {} };
     if (op === 'claim') {
       var code = normalizeCode(a.code);
       return code ? { fields: { code: code } } : { error: 'That is not a code of the kind a host prints: twenty letters and digits, such as ABCDE-12345-FGHJK-MNPQR.' };
@@ -632,11 +634,17 @@
       if (!isDid(a.target) || typeof name !== 'string' || nameError(name) || typeof a.accept !== 'boolean') return { error: 'Say whose request, which name, and accept true or false.' };
       return { fields: { target: a.target, name: name, accept: a.accept } };
     }
-    if (op === 'names') {
+    if (op === 'names' || op === 'constellations' || op === 'copies') {
       var f = {};
-      if (a.after !== undefined && a.after !== null && a.after !== '') { if (typeof a.after !== 'string' || !/^[a-z0-9-]{1,32}$/.test(a.after)) return { error: 'That is not a place in the list.' }; f.after = a.after; }
-      if (a.limit !== undefined && a.limit !== null) { if (!Number.isInteger(a.limit) || a.limit < 1 || a.limit > NAMES_MAX) return { error: 'A page of names holds 1 to ' + NAMES_MAX + '.' }; f.limit = a.limit; }
+      // a place in a list: the last name of the page before (for a list of copies, "<home host>/<name>")
+      var placeOk = op === 'copies' ? function (x) { return typeof x === 'string' && COPY_AFTER_RE.test(x); } : function (x) { return typeof x === 'string' && /^[a-z0-9-]{1,32}$/.test(x); };
+      if (a.after !== undefined && a.after !== null && a.after !== '') { if (!placeOk(a.after)) return { error: 'That is not a place in the list.' }; f.after = a.after; }
+      if (a.limit !== undefined && a.limit !== null) { if (!Number.isInteger(a.limit) || a.limit < 1 || a.limit > NAMES_MAX) return { error: 'A page holds 1 to ' + NAMES_MAX + '.' }; f.limit = a.limit; }
       return { fields: f };
+    }
+    if (op === 'unlist' || op === 'relist') {
+      var cx = canonicalName(a.name);
+      return typeof cx === 'string' && !nameError(cx) ? { fields: { name: cx } } : { error: typeof cx === 'string' ? nameError(cx) : 'Say which constellation.' };
     }
     // add-admin, remove-admin: one of `target` and `name`
     var has = a.target !== undefined && a.target !== null, hasName = a.name !== undefined && a.name !== null;
@@ -693,6 +701,56 @@
         rows.push({ target: x.target, role: x.role, added: x.added });
       }
       return owners === 1 ? { host: host, admins: rows } : null;
+    },
+    constellations: function (b, host, f) {
+      if (!Array.isArray(b.entries) || b.entries.length > (f.limit || NAMES_MAX) || !whole(b.total, 1e9) || b.total < b.entries.length) return null;
+      var rows = [], last = f.after || '';
+      for (var i = 0; i < b.entries.length; i++) {
+        var x = b.entries[i];
+        // in name order and after the place asked for, as the list of names is
+        if (!x || typeof x !== 'object' || typeof x.name !== 'string' || nameError(x.name) || !(x.name > last) || !whole(x.members, 1e9) || JOIN_WAYS.indexOf(x.join) < 0) return null;
+        if (typeof x.sealed !== 'boolean' || typeof x.history !== 'boolean' || typeof x.listed !== 'boolean' || typeof x.delisted !== 'boolean') return null;
+        if (x.listed && x.delisted) return null;       // one an admin took off the list is not on it
+        last = x.name;
+        rows.push({ name: x.name, members: x.members, join: x.join, sealed: x.sealed, history: x.history, listed: x.listed, delisted: x.delisted });
+      }
+      if (b.next !== null && !(typeof b.next === 'string' && rows.length > 0 && b.next === last && b.total > rows.length)) return null;
+      return { host: host, entries: rows, next: b.next, total: b.total };
+    },
+    unlist: function (b, host, f) { return b.name === f.name && b.listed === false && b.delisted === true ? { host: host, name: f.name, listed: false, delisted: true } : null; },
+    relist: function (b, host, f) { return b.name === f.name && b.delisted === false ? { host: host, name: f.name, delisted: false } : null; },
+    copies: function (b, host, f) {
+      if (!Array.isArray(b.entries) || !Array.isArray(b.stopped) || b.entries.length > (f.limit || NAMES_MAX) || !whole(b.total, 1e9) || !whole(b.stoppedCount, 1e9) || b.total < b.entries.length) return null;
+      // the stopped ones are given on the first page only, all of them up to STOPPED_MAX
+      if (f.after ? b.stopped.length !== 0 : b.stopped.length !== Math.min(b.stoppedCount, STOPPED_MAX)) return null;
+      var seen = {}, copy = function (x, stopped) {
+        if (!x || typeof x !== 'object' || typeof x.host !== 'string' || !HOST_RE.test(x.host) || typeof x.name !== 'string' || nameError(x.name) || !whole(x.seq, 1e9) || !whole(x.members, 1e9) || x.stopped !== stopped) return null;
+        var key = x.host + '/' + x.name;
+        if (seen[key]) return null;
+        seen[key] = true;
+        return { host: x.host, name: x.name, seq: x.seq, members: x.members, stopped: stopped };
+      };
+      var stopped = [], rows = [], i, c;
+      for (i = 0; i < b.stopped.length; i++) { c = copy(b.stopped[i], true); if (!c) return null; stopped.push(c); }
+      var lh = '', ln = '';
+      if (f.after) { lh = f.after.slice(0, f.after.indexOf('/')); ln = f.after.slice(f.after.indexOf('/') + 1); }
+      for (i = 0; i < b.entries.length; i++) {
+        c = copy(b.entries[i], false);
+        // in (host, name) order and after the place asked for
+        if (!c || !(c.host > lh || (c.host === lh && c.name > ln))) return null;
+        lh = c.host; ln = c.name;
+        rows.push(c);
+      }
+      if (b.next !== null && !(typeof b.next === 'string' && rows.length > 0 && b.next === lh + '/' + ln)) return null;
+      return { host: host, entries: rows, stopped: stopped, stoppedCount: b.stoppedCount, total: b.total, next: b.next };
+    },
+    status: function (b, host) {
+      var n = b.names;
+      if (POLICIES.indexOf(b.registration) < 0 || !n || typeof n !== 'object' || !whole(n.active, 1e9) || !whole(n.released, 1e9) || !whole(n.moved, 1e9)) return null;
+      var keys = ['admins', 'waiting', 'constellations', 'listed', 'copies', 'stopped'];
+      for (var i = 0; i < keys.length; i++) if (!whole(b[keys[i]], 1e9)) return null;
+      if (b.listed > b.constellations || b.admins < 1 || b.admins > ADMINS_MAX) return null;
+      return { host: host, registration: b.registration, names: { active: n.active, released: n.released, moved: n.moved }, admins: b.admins, waiting: b.waiting, constellations: b.constellations, listed: b.listed, copies: b.copies, stopped: b.stopped };
     },
     'add-admin': function (b, host, f) { return (f.target ? b.target === f.target : isDid(b.target)) && (b.role === 'admin' || b.role === 'owner') ? { host: host, target: b.target, role: b.role } : null; },
     'remove-admin': function (b, host, f) { return (f.target ? b.target === f.target : isDid(b.target)) && b.role === null ? { host: host, target: b.target, role: null } : null; }

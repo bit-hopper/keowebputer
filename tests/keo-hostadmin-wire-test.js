@@ -1,5 +1,5 @@
 // Running a host, and how a host takes in new names, IN THE SHELL PAGE through the REAL bridge (the world frame's keo.call): the bridge ops host.registration, host.known and
-// host.admin.* (me, claim, policy, requests, decide, names, admins, add, remove), the claim path's new handling of a host that decides by approval (a 202 that is a request
+// host.admin.* (me, claim, policy, requests, decide, names, admins, add, remove, constellations, unlist, relist, copies, status), the claim path's new handling of a host that decides by approval (a 202 that is a request
 // waiting, not a record) or is closed, and `move` stopping when the new host only waits. Against REAL keo-server hosts started on loopback ports by this test (the host's own code,
 // from the sibling repository: lib/admin.js, POST /admin, GET /registration, the claim gate) and a scripted stand-in host that answers wrongly.
 //
@@ -13,7 +13,10 @@
 // while a name already held is refreshed; the list of names and its pages; admins added by name and by identity and taken off again, the owner who cannot be; a person who is no admin
 // on another host is refused by that host in its words (a read and a write); the stand-in's wrong answers (each op's shape, the numbers, orders and identities it may get wrong, a 202
 // of the wrong shape, a registration of the wrong shape, a host key that changed) are each refused in words; no answer to the world holds a key, certificate, signature or statement and
-// an identity appears only as a `target`; the page makes no request but to the hosts this test started; after signing out the ops are refused again.
+// an identity appears only as a `target`; the page makes no request but to the hosts this test started; after signing out the ops are refused again. The views of the host: the constellations on the
+// host (real ones made in Node, one private; pages; what the owner listed), taking one off the list and allowing it back (the question, a "no", the host's own list and its refusal of the
+// owner), the copies the host keeps (written into the host's store by this test, one of them stopped), the counts, a person who runs nothing refused for each, and the stand-in's wrong
+// answers to each.
 // NOT shown: a real authenticator, TLS or a real host name, a second device, anything DRAWN (there is no screen for this yet), an admin who is not the owner using the page (the host's own
 // tests cover who may do what), the shell's refusal for a host that is down for a long time.
 // Usage: [KEO_HEADLESS=1] node tests/keo-hostadmin-wire-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
@@ -164,7 +167,8 @@ async function fakeHost() {
     const SOMEONE = people.carol.did, CODE = 'ABCDE-12345-FGHJK-MNPQR';
     const valid = [['host.registration', { host: H.host }], ['host.known', {}], ['host.admin.me', { host: H.host }], ['host.admin.claim', { host: H.host, code: CODE }], ['host.admin.policy', { host: H.host, policy: 'closed' }],
       ['host.admin.requests', { host: H.host }], ['host.admin.decide', { host: H.host, target: SOMEONE, name: 'carol', accept: true }], ['host.admin.names', { host: H.host }], ['host.admin.admins', { host: H.host }],
-      ['host.admin.add', { host: H.host, target: SOMEONE }], ['host.admin.remove', { host: H.host, target: SOMEONE }]];
+      ['host.admin.add', { host: H.host, target: SOMEONE }], ['host.admin.remove', { host: H.host, target: SOMEONE }],
+      ['host.admin.constellations', { host: H.host }], ['host.admin.unlist', { host: H.host, name: 'alpha-club' }], ['host.admin.relist', { host: H.host, name: 'alpha-club' }], ['host.admin.copies', { host: H.host }], ['host.admin.status', { host: H.host }]];
     {
       const n0 = H.seen.length, out = {};
       for (const [op, a] of valid) out[op] = await keoCall(frame, op, a);
@@ -191,7 +195,12 @@ async function fakeHost() {
         ['decide: a name the host keeps for itself', 'host.admin.decide', { host: H.host, target: SOMEONE, name: 'Admin', accept: true }],
         ['names: a place with capitals and a mark', 'host.admin.names', { host: H.host, after: 'UP!' }], ['names: a page of 0', 'host.admin.names', { host: H.host, limit: 0 }], ['names: a page of 101', 'host.admin.names', { host: H.host, limit: 101 }], ['names: a page of 1.5', 'host.admin.names', { host: H.host, limit: 1.5 }],
         ['add: a name and an identity', 'host.admin.add', { host: H.host, target: SOMEONE, name: 'carol' }], ['add: neither', 'host.admin.add', { host: H.host }], ['add: not an identity', 'host.admin.add', { host: H.host, target: 'carol' }], ['add: not a name', 'host.admin.add', { host: H.host, name: '--' }],
-        ['remove: a name and an identity', 'host.admin.remove', { host: H.host, target: SOMEONE, name: 'carol' }], ['remove: not an identity', 'host.admin.remove', { host: H.host, target: 'did:nope' }]];
+        ['remove: a name and an identity', 'host.admin.remove', { host: H.host, target: SOMEONE, name: 'carol' }], ['remove: not an identity', 'host.admin.remove', { host: H.host, target: 'did:nope' }],
+        ['constellations: a place with capitals and a mark', 'host.admin.constellations', { host: H.host, after: 'UP!' }], ['constellations: a page of 0', 'host.admin.constellations', { host: H.host, limit: 0 }], ['constellations: a page of 101', 'host.admin.constellations', { host: H.host, limit: 101 }],
+        ['copies: a place that is only a host', 'host.admin.copies', { host: H.host, after: 'other.example' }], ['copies: a place with capitals', 'host.admin.copies', { host: H.host, after: 'Other.example/club' }], ['copies: a place of 301 characters', 'host.admin.copies', { host: H.host, after: 'a'.repeat(298) + '/b' }],
+        ['copies: a page of 1.5', 'host.admin.copies', { host: H.host, limit: 1.5 }], ['copies: a place that is a number', 'host.admin.copies', { host: H.host, after: 7 }],
+        ['unlist: no name', 'host.admin.unlist', { host: H.host }], ['unlist: a name that is a number', 'host.admin.unlist', { host: H.host, name: 7 }], ['unlist: a name the host keeps for itself', 'host.admin.unlist', { host: H.host, name: 'admin' }], ['unlist: two words', 'host.admin.unlist', { host: H.host, name: 'a b' }],
+        ['relist: no name', 'host.admin.relist', { host: H.host }], ['relist: a name too short', 'host.admin.relist', { host: H.host, name: 'ab' }]];
       const out = {};
       for (const [k, op, a] of bad) out[k] = await keoCall(frame, op, a);
       check('each of ' + bad.length + ' requests that is not one is refused with a sentence', Object.values(out).every((o) => o.ok === false && typeof o.e === 'string' && o.e.length > 10), Object.entries(out).filter(([k, o]) => o.ok !== false || !(typeof o.e === 'string' && o.e.length > 10)));
@@ -376,6 +385,83 @@ async function fakeHost() {
       check('the owner cannot be taken off', !r.ok && /owner cannot be removed/.test(r.e), r);
     }
 
+    // ---- the constellations, the copies and the counts -------------------------------------------------------------------------------------
+    phase = 'K2';
+    {
+      const cl = require(path.join(SERVER, 'lib', 'clog.js')), mirrorLib = require(path.join(SERVER, 'lib', 'mirror.js'));
+      const mk = async (P, name, policy) => postJson(origin, '/c/' + name + '/events', await personStatement(P, origin, { purpose: cl.EVENT_PURPOSE, cx: null, type: 'genesis', body: { name, host: H.host, policy } }));
+      const nodeList = async (P, name, listed) => { await sleep(5); return postJson(origin, '/c/' + name + '/listing', await personStatement(P, origin, { purpose: 'keo-cx-listing', name, listed })); };
+      const m1 = await mk(people.carol, 'alpha-club', { join: 'open' }), m2 = await mk(people.carol, 'alphabet', { join: 'invite' }), m3 = await mk(people.dave, 'vault-gamma', { join: 'invite', sealed: true, history: true });
+      check('(setup) three constellations are made on the host by people made in Node, one of them private', m1.status === 200 && m2.status === 200 && m3.status === 200, [m1, m2, m3]);
+      const l1 = await nodeList(people.carol, 'alpha-club', true);
+      check('(setup) the owner of one lists it', l1.status === 200 && l1.body.listed === true, l1);
+      const row = (name, o) => Object.assign({ name, members: 1, join: 'open', sealed: false, history: false, listed: false, delisted: false }, o);
+      let r = await silent('host.admin.constellations', { host: H.host });
+      check('the constellations on the host: all three in name order, each exactly name, people, how it is joined, private or not, the past shared or not, listed or not, taken off or not; no question (the certificate is held)', r.ok && !r.asked && eq(r.r, { host: H.host, entries: [row('alpha-club', { listed: true }), row('alphabet', { join: 'invite' }), row('vault-gamma', { join: 'invite', sealed: true, history: true })], next: null, total: 3 }), r);
+      r = await silent('host.admin.constellations', { host: H.host, limit: 2 });
+      const r2 = await silent('host.admin.constellations', { host: H.host, limit: 2, after: r.r && r.r.next });
+      check('a page of two says where the next page starts, and the next page is the last', r.ok && r.r.entries.length === 2 && r.r.next === 'alphabet' && r2.ok && eq(r2.r.entries.map((e) => e.name), ['vault-gamma']) && r2.r.next === null && r2.r.total === 3, [r, r2]);
+
+      {
+        // what a list request sends: the statement a request with no fields makes, plus exactly the fields asked for (a stray field would go to the host)
+        const pk = pagePosts.length;
+        await silent('host.admin.status', { host: H.host });
+        await silent('host.admin.constellations', { host: H.host, limit: 2, after: 'alphabet' });
+        await silent('host.admin.copies', { host: H.host, limit: 1, after: 'other.example/club-a' });
+        const hs = pagePosts.slice(pk).filter((x) => x.url.endsWith('/admin')).map((x) => JSON.parse(x.body).msg.hello);
+        const extra = (hl, base) => Object.keys(hl).filter((k) => base.indexOf(k) < 0).sort();
+        check('a list request sends exactly the fields asked for and no other: the statement of a request with no fields, plus limit and after', hs.length === 3 && hs[0].op === 'status' && hs[1].op === 'constellations' && hs[2].op === 'copies' && eq(extra(hs[1], Object.keys(hs[0])), ['after', 'limit']) && eq(extra(hs[2], Object.keys(hs[0])), ['after', 'limit']), hs.map((x) => Object.keys(x)));
+        const canon = await page.evaluate(() => [window.keoHostClient.adminInput('unlist', { name: ' Alpha-Club ' }), window.keoHostClient.adminInput('relist', { name: '  ALPHA-club ' })]);
+        check('the shell reads a constellation name as a name: capitals and spaces around it are ignored', eq(canon, [{ fields: { name: 'alpha-club' } }, { fields: { name: 'alpha-club' } }]), canon);
+      }
+
+      // taking one off the list
+      await sleep(5);
+      const p0 = pagePosts.length;
+      r = await asked('host.admin.unlist', { host: H.host, name: 'alpha-club' }, false);
+      check('taking a constellation off the list asks first (a red button): it names the constellation and the host, says its owner cannot put it back until the person says so, and that its people and posts are not touched', r.q.title === 'Take the constellation alpha-club off the list of ' + H.host + '?' && r.q.yes === 'Take it off' && r.q.safe === false && /its owner cannot put it back until you say so/.test(r.q.text) && /people and its posts are not touched/.test(r.q.text), r.q);
+      check('a "no" sends nothing, and the constellation is still listed', !r.ok && /not confirmed/.test(r.e) && pagePosts.length === p0 && (await hostGet(H, '/c/alpha-club')).listed === true, r);
+      await sleep(noWait);
+      r = await asked('host.admin.unlist', { host: H.host, name: ' Alpha-Club ' }, true);
+      check('a "yes" takes it off (the name read as a name: capitals and spaces ignored): exactly { host, name, listed: false, delisted: true }', r.ok && eq(r.r, { host: H.host, name: 'alpha-club', listed: false, delisted: true }), r);
+      const sentU = pagePosts.slice(p0).filter((x) => /\/admin$/.test(x.url)).map((x) => JSON.parse(x.body).msg.hello);
+      check('...ONE statement was sent: op unlist, the constellation, signed by this identity and naming no other', sentU.length === 1 && sentU[0].op === 'unlist' && sentU[0].name === 'alpha-club' && sentU[0].did === DID1 && !('target' in sentU[0]), sentU);
+      check('...the host itself now says it is not listed', (await hostGet(H, '/c/alpha-club')).listed === false && (await hostGet(H, '/listing')).entries.length === 0);
+      const l2 = await nodeList(people.carol, 'alpha-club', true);
+      check('...and its owner is refused when they list it again, in the host\'s words', l2.status === 403 && /took this constellation off the list/.test(l2.body.error), l2);
+      r = await silent('host.admin.constellations', { host: H.host });
+      check('...the list says it was taken off, and not listed', r.ok && eq(r.r.entries[0], row('alpha-club', { delisted: true })), r);
+      await sleep(5);
+      r = await asked('host.admin.unlist', { host: H.host, name: 'no-such-club' }, true);
+      check('taking off one that is not on the host is refused in the host\'s words', !r.ok && /no such constellation/.test(r.e), r);
+
+      // allowing it back
+      await sleep(5);
+      r = await asked('host.admin.relist', { host: H.host, name: 'alpha-club' }, true);
+      check('allowing it back asks first (a green button): it says the owner has to put it back themselves', r.q.title === 'Let the owner of alpha-club list it again on ' + H.host + '?' && r.q.yes === 'Allow it' && r.q.safe === true && /does not put it back: the owner has to do that/.test(r.q.text), r.q);
+      check('...the answer is exactly { host, name, delisted: false }, and nothing is listed by it', r.ok && eq(r.r, { host: H.host, name: 'alpha-club', delisted: false }) && (await hostGet(H, '/c/alpha-club')).listed === false, r);
+      const l3 = await nodeList(people.carol, 'alpha-club', true);
+      check('...and its owner may then list it', l3.status === 200 && (await hostGet(H, '/c/alpha-club')).listed === true, l3);
+
+      // the copies (written into the host's store by this test: a real home host that forks is tests/federation.test.js in the other repository)
+      r = await silent('host.admin.copies', { host: H.host });
+      check('with no copies, the list is empty and says so', r.ok && eq(r.r, { host: H.host, entries: [], stopped: [], stoppedCount: 0, total: 0, next: null }), r);
+      const putCopy = (host, name, seq, count) => { const members = {}; for (let i = 0; i < count; i++) members['did:keo:m' + i] = { role: 'member', seq: 1 }; H.store.saveMirror(host, name, 'keyz32', { cx: 'cx-' + host + name, seq, members }, [], {}); };
+      putCopy('other.example', 'club-a', 4, 2); putCopy('third.example', 'club-c', 1, 1); putCopy('zebra.example', 'club-e', 2, 1);
+      H.store.setMeta(mirrorLib.forkKey('zebra.example', 'club-e'), '{}');
+      const cp = (host, name, seq, members, stopped) => ({ host, name, seq, members, stopped });
+      r = await silent('host.admin.copies', { host: H.host });
+      check('with three copies, one stopped: the stopped one first, then the others in order, each exactly host, name, how far read, people and whether stopped', r.ok && !r.asked && eq(r.r, { host: H.host, entries: [cp('other.example', 'club-a', 4, 2, false), cp('third.example', 'club-c', 1, 1, false)], stopped: [cp('zebra.example', 'club-e', 2, 1, true)], stoppedCount: 1, total: 3, next: null }), r);
+      r = await silent('host.admin.copies', { host: H.host, limit: 1 });
+      const r3 = await silent('host.admin.copies', { host: H.host, limit: 1, after: r.r && r.r.next });
+      check('a page of one says where to go on; the stopped one is on the first page only; the next page is the last', r.ok && r.r.next === 'other.example/club-a' && r.r.stopped.length === 1 && r3.ok && eq(r3.r.entries.map((e) => e.name), ['club-c']) && r3.r.stopped.length === 0 && r3.r.next === null && r3.r.stoppedCount === 1, [r, r3]);
+
+      // the counts
+      r = await silent('host.admin.status', { host: H.host });
+      const cn = H.store.counts();
+      check('the counts are what the host\'s own store counts, and say what this test made (three constellations, three copies, one stopped, one person who runs the host)', r.ok && !r.asked && eq(r.r, { host: H.host, registration: 'open', names: cn.names, admins: cn.admins, waiting: cn.waiting, constellations: cn.constellations, listed: cn.listed, copies: cn.copies, stopped: cn.stopped }) && cn.constellations === 3 && cn.copies === 3 && cn.stopped === 1 && cn.admins === 1 && cn.listed === 1 && cn.names.active >= 3, [r, cn]);
+    }
+
     // ---- an identity that runs nothing on another host ------------------------------------------------------------------------------------------
     phase = 'L';
     {
@@ -390,6 +476,21 @@ async function fakeHost() {
       await sleep(5);
       r = await asked('host.admin.claim', { host: H2.host, code: H2.adminCode }, true);
       check('the host\'s code is no use once it has an owner', !r.ok && /already has an owner/.test(r.e), r);
+      for (const op of ['constellations', 'copies', 'status']) { const x = await silent('host.admin.' + op, { host: H2.host }); check('a read of ' + op + ' there is refused in the host\'s words, with no question', !x.ok && !x.asked && /Only the people who run this host/.test(x.e), x); }
+      await sleep(5);
+      r = await asked('host.admin.unlist', { host: H2.host, name: 'alpha-club' }, true);
+      check('taking a constellation off the list there is asked about, then refused by the host in its words', !r.ok && /Only the people who run this host may do that/.test(r.e), r);
+      await sleep(5);
+      r = await asked('host.admin.relist', { host: H2.host, name: 'alpha-club' }, true);
+      check('...and so is allowing one back', !r.ok && /Only the people who run this host may do that/.test(r.e), r);
+      // the words of each new read, as the person first meets them: the first read for a host asks, and the question says what is asked (a fresh host for each, so each is a first read)
+      for (const [op, words] of [['constellations', 'which constellations it holds'], ['copies', 'which copies of constellations from other hosts it keeps'], ['status', 'how many names, constellations and copies it holds']]) {
+        const Hx = await realHost();
+        await sleep(5);
+        const x = await asked('host.admin.' + op, { host: Hx.host }, true);
+        check('the first read of ' + op + ' for a host asks, in words that say what is asked and that nothing is changed', x.q.title === 'Look at how ' + Hx.host + ' is run?' && x.q.yes === 'Look' && x.q.safe && x.q.text.indexOf('asks, in your name, ' + words + '.') >= 0 && /Nothing is changed/.test(x.q.text), x.q);
+        check('...and a host the person does not run refuses it in its words', !x.ok && /Only the people who run this host/.test(x.e), x);
+      }
       const rr = await silent('host.registration', { host: H2.host });
       check('and a read of how it takes in names needs no admin', rr.ok && rr.r.registration === 'open', rr);
     }
@@ -436,6 +537,9 @@ async function fakeHost() {
       const R = (n) => Array.from({ length: n }, (_, i) => ({ target: D1, name: 'name' + String(i).padStart(3, '0'), status: 'pending', time: ISO }));
       const E = (n) => Array.from({ length: n }, (_, i) => ({ name: 'n' + String(i).padStart(3, '0'), target: D1, status: 'active', time: ISO }));
       const AD = (...rows) => rows.map(([t, role]) => ({ target: t, role, added: ISO }));
+      const CX = (n, o) => Array.from({ length: n }, (_, i) => Object.assign({ name: 'club' + String(i).padStart(3, '0'), members: 2, join: 'open', sealed: false, history: false, listed: false, delisted: false }, o));
+      const CP = (host, names, stopped) => names.map((nm, i) => ({ host, name: nm, seq: i + 1, members: 2, stopped: !!stopped }));
+      const ST = { registration: 'open', names: { active: 3, released: 1, moved: 0 }, admins: 2, waiting: 1, constellations: 4, listed: 2, copies: 5, stopped: 1 };
       const h = S.host;
       const cases = [
         ['me', { host: h }, { host: h, role: 'admin', claimable: false, registration: 'open' }, { host: h, role: 'admin', claimable: false, registration: 'open' }],
@@ -469,7 +573,51 @@ async function fakeHost() {
         ['add', { host: h, name: 'dave' }, { target: D2, role: 'admin' }, { host: h, target: D2, role: 'admin' }], ['add', { host: h, name: 'dave' }, { target: 'x', role: 'admin' }, 0, 'a target that is no identity'],
         ['add', { host: h, target: D2 }, { target: D2, role: null }, 0, 'no role'], ['remove', { host: h, target: D2 }, { target: D2, role: null }, { host: h, target: D2, role: null }],
         ['remove', { host: h, target: D2 }, { target: D2, role: 'admin' }, 0, 'a role still held'], ['remove', { host: h, target: D2 }, { target: D1, role: null }, 0, 'another identity than the one asked']];
-      const writes = { policy: 1, claim: 1, decide: 1, add: 1, remove: 1 };
+      cases.push(
+        ['constellations', { host: h }, { entries: CX(2), next: null, total: 2 }, { host: h, entries: CX(2), next: null, total: 2 }],
+        ['constellations', { host: h, limit: 2 }, { entries: CX(2), next: 'club001', total: 5 }, { host: h, entries: CX(2), next: 'club001', total: 5 }],
+        ['constellations', { host: h }, { entries: CX(1, { sealed: true, history: true, join: 'invite', listed: true }), next: null, total: 1 }, { host: h, entries: CX(1, { sealed: true, history: true, join: 'invite', listed: true }), next: null, total: 1 }],
+        ['constellations', { host: h, limit: 1 }, { entries: CX(2), next: null, total: 2 }, 0, 'more than the page asked for'], ['constellations', { host: h }, { entries: CX(2).reverse(), next: null, total: 2 }, 0, 'constellations out of order'],
+        ['constellations', { host: h, after: 'club005' }, { entries: CX(2), next: null, total: 9 }, 0, 'constellations not after the place asked for'], ['constellations', { host: h }, { entries: CX(2), next: 'club000', total: 5 }, 0, 'a next place that is not the last name'],
+        ['constellations', { host: h }, { entries: [], next: 'club000', total: 5 }, 0, 'a next place with no constellations'], ['constellations', { host: h }, { entries: CX(2), next: 'club001', total: 2 }, 0, 'a next place with nothing left'],
+        ['constellations', { host: h }, { entries: CX(2), next: null, total: 1 }, 0, 'a total smaller than the list'], ['constellations', { host: h }, { entries: CX(1, { join: 'closed' }), next: null, total: 1 }, 0, 'a way to join that is none'],
+        ['constellations', { host: h }, { entries: CX(1, { sealed: 'yes' }), next: null, total: 1 }, 0, 'private as text'], ['constellations', { host: h }, { entries: CX(1, { listed: 'yes' }), next: null, total: 1 }, 0, 'listed as text'], ['constellations', { host: h }, { entries: CX(1, { history: 1 }), next: null, total: 1 }, 0, 'the past shared as a number'],
+        ['constellations', { host: h }, { entries: CX(1, { listed: true, delisted: true }), next: null, total: 1 }, 0, 'one that is both listed and taken off'], ['constellations', { host: h }, { entries: CX(1, { delisted: undefined }), next: null, total: 1 }, 0, 'no word on whether it was taken off'],
+        ['constellations', { host: h }, { entries: CX(1, { members: -1 }), next: null, total: 1 }, 0, 'a negative number of people'], ['constellations', { host: h }, { entries: CX(1, { members: 1.5 }), next: null, total: 1 }, 0, 'a fractional number of people'],
+        ['constellations', { host: h }, { entries: CX(1, { name: 'Admin' }), next: null, total: 1 }, 0, 'a name that could not be one'], ['constellations', { host: h }, { entries: 'x', next: null, total: 0 }, 0, 'entries that are not a list'],
+        ['status', { host: h }, ST, { host: h, registration: 'open', names: { active: 3, released: 1, moved: 0 }, admins: 2, waiting: 1, constellations: 4, listed: 2, copies: 5, stopped: 1 }],
+        ['status', { host: h }, Object.assign({}, ST, { registration: 'whenever' }), 0, 'a policy that is none'], ['status', { host: h }, Object.assign({}, ST, { names: undefined }), 0, 'no counts of names'],
+        ['status', { host: h }, Object.assign({}, ST, { names: { active: -1, released: 0, moved: 0 } }), 0, 'a negative count of names'], ['status', { host: h }, Object.assign({}, ST, { names: { active: 1, released: 0, moved: 'none' } }), 0, 'a count of names that is text'],
+        ['status', { host: h }, Object.assign({}, ST, { listed: 5 }), 0, 'more listed than there are'], ['status', { host: h }, Object.assign({}, ST, { admins: 0 }), 0, 'nobody running the host'],
+        ['status', { host: h }, Object.assign({}, ST, { admins: 21 }), 0, 'more than twenty running it'], ['status', { host: h }, Object.assign({}, ST, { waiting: 1.5 }), 0, 'a fractional count waiting'],
+        ['status', { host: h }, Object.assign({}, ST, { copies: undefined }), 0, 'no count of copies'],
+        ['unlist', { host: h, name: 'club000' }, { name: 'club000', listed: false, delisted: true }, { host: h, name: 'club000', listed: false, delisted: true }], ['unlist', { host: h, name: 'club000' }, { name: 'club001', listed: false, delisted: true }, 0, 'another constellation than the one asked'],
+        ['unlist', { host: h, name: 'club000' }, { name: 'club000', listed: true, delisted: true }, 0, 'still listed'], ['unlist', { host: h, name: 'club000' }, { name: 'club000', listed: false, delisted: false }, 0, 'not kept off the list'],
+        ['relist', { host: h, name: 'club000' }, { name: 'club000', delisted: false }, { host: h, name: 'club000', delisted: false }], ['relist', { host: h, name: 'club000' }, { name: 'club001', delisted: false }, 0, 'another constellation than the one asked'],
+        ['relist', { host: h, name: 'club000' }, { name: 'club000', delisted: true }, 0, 'still kept off the list'],
+        ['copies', { host: h }, { entries: CP('a.example', ['one']), stopped: CP('b.example', ['two'], true), stoppedCount: 1, total: 1, next: null }, { host: h, entries: CP('a.example', ['one']), stopped: CP('b.example', ['two'], true), stoppedCount: 1, total: 1, next: null }],
+        ['copies', { host: h, limit: 1 }, { entries: CP('a.example', ['one']), stopped: [], stoppedCount: 0, total: 3, next: 'a.example/one' }, { host: h, entries: CP('a.example', ['one']), stopped: [], stoppedCount: 0, total: 3, next: 'a.example/one' }],
+        ['copies', { host: h, after: 'a.example/one', limit: 1 }, { entries: CP('b.example', ['two']), stopped: [], stoppedCount: 1, total: 3, next: null }, { host: h, entries: CP('b.example', ['two']), stopped: [], stoppedCount: 1, total: 3, next: null }],
+        ['copies', { host: h, after: 'a.example/one' }, { entries: CP('a.example', ['two']), stopped: [], stoppedCount: 0, total: 2, next: null }, { host: h, entries: [{ host: 'a.example', name: 'two', seq: 1, members: 2, stopped: false }], stopped: [], stoppedCount: 0, total: 2, next: null }],
+        ['copies', { host: h, after: 'a.example/two' }, { entries: [{ host: 'a.example', name: 'one', seq: 1, members: 2, stopped: false }], stopped: [], stoppedCount: 0, total: 2, next: null }, 0, 'an earlier copy of the same host than the place asked for'],
+        ['copies', { host: h }, { entries: CP('localhost:9001', ['one']), stopped: [], stoppedCount: 0, total: 1, next: null }, { host: h, entries: CP('localhost:9001', ['one']), stopped: [], stoppedCount: 0, total: 1, next: null }],
+        ['copies', { host: h, after: 'a.example/one' }, { entries: [], stopped: CP('b.example', ['two'], true), stoppedCount: 1, total: 1, next: null }, 0, 'stopped copies on a later page'],
+        ['copies', { host: h }, { entries: [], stopped: [], stoppedCount: 1, total: 1, next: null }, 0, 'fewer stopped copies than it says'], ['copies', { host: h }, { entries: [], stopped: CP('b.example', ['two', 'three'], true), stoppedCount: 1, total: 1, next: null }, 0, 'more stopped copies than it says'],
+        ['copies', { host: h }, { entries: [], stopped: Array.from({ length: 101 }, (_, i) => ({ host: 'b.example', name: 'copy' + String(i).padStart(3, '0'), seq: 1, members: 1, stopped: true })), stoppedCount: 101, total: 101, next: null }, 0, 'more than a hundred stopped copies on a page'],
+        ['copies', { host: h }, { entries: [Object.assign(CP('a.example', ['one'])[0], { stopped: true })], stopped: [], stoppedCount: 0, total: 1, next: null }, 0, 'a stopped copy among the others'],
+        ['copies', { host: h }, { entries: [], stopped: CP('b.example', ['two']), stoppedCount: 1, total: 1, next: null }, 0, 'a copy that is not stopped among the stopped'],
+        ['copies', { host: h }, { entries: CP('a.example', ['one']), stopped: CP('a.example', ['one'], true), stoppedCount: 1, total: 1, next: null }, 0, 'the same copy twice'],
+        ['copies', { host: h }, { entries: CP('A.example', ['one']), stopped: [], stoppedCount: 0, total: 1, next: null }, 0, 'a host with capitals'], ['copies', { host: h }, { entries: CP('a.example', ['Admin']), stopped: [], stoppedCount: 0, total: 1, next: null }, 0, 'a name that could not be one'],
+        ['copies', { host: h }, { entries: [{ host: 'a.example', name: 'one', seq: -1, members: 1, stopped: false }], stopped: [], stoppedCount: 0, total: 1, next: null }, 0, 'a negative place read to'], ['copies', { host: h }, { entries: [{ host: 'a.example', name: 'one', seq: 1, members: 1.5, stopped: false }], stopped: [], stoppedCount: 0, total: 1, next: null }, 0, 'a fractional number of people'],
+        ['copies', { host: h }, { entries: CP('a.example', ['two', 'one']), stopped: [], stoppedCount: 0, total: 2, next: null }, 0, 'copies out of order'], ['copies', { host: h, after: 'b.example/two' }, { entries: CP('a.example', ['one']), stopped: [], stoppedCount: 0, total: 2, next: null }, 0, 'copies not after the place asked for'],
+        ['copies', { host: h }, { entries: CP('a.example', ['one', 'two']), stopped: [], stoppedCount: 0, total: 2, next: 'a.example/one' }, 0, 'a next place that is not the last copy'], ['copies', { host: h }, { entries: [], stopped: [], stoppedCount: 0, total: 2, next: 'a.example/one' }, 0, 'a next place with no copies'],
+        ['copies', { host: h, limit: 1 }, { entries: CP('a.example', ['one', 'two']), stopped: [], stoppedCount: 0, total: 2, next: null }, 0, 'more than the page asked for'], ['copies', { host: h }, { entries: CP('a.example', ['one', 'two']), stopped: [], stoppedCount: 0, total: 1, next: null }, 0, 'a total smaller than the list'],
+        ['copies', { host: h }, { entries: 'x', stopped: [], stoppedCount: 0, total: 0, next: null }, 0, 'entries that are not a list'], ['copies', { host: h }, { entries: [], stopped: 'x', stoppedCount: 0, total: 0, next: null }, 0, 'stopped copies that are not a list'],
+        ['copies', { host: h }, { entries: [], stopped: [], stoppedCount: 0.5, total: 0, next: null }, 0, 'a fractional count of stopped copies'],
+        ['copies', { host: h }, { entries: [], stopped: [], stoppedCount: 0, total: 'many', next: null }, 0, 'a total that is text'],
+        ['copies', { host: h, after: 'a.example/one' }, { entries: [], stopped: [], stoppedCount: 'many', total: 0, next: null }, 0, 'a count of stopped copies that is text, on a later page'],
+        ['status', { host: h }, Object.assign({}, ST, { names: { active: 1, released: 1.5, moved: 0 } }), 0, 'a fractional count of names left']);
+      const writes = { policy: 1, claim: 1, decide: 1, add: 1, remove: 1, unlist: 1, relist: 1 };
       let n = 0, lastWrite = 0;
       for (const [k, args, body, expect, why] of cases) {
         const op = 'host.admin.' + k, wrote = !!writes[k];
@@ -516,7 +664,8 @@ async function fakeHost() {
     phase = 'P';
     {
       // answers to the world from the real host, read again and scanned: no key, certificate, signature or statement, and an identity only as a `target`
-      const answers = [(await silent('host.admin.me', { host: H.host })).r, (await silent('host.admin.names', { host: H.host })).r, (await silent('host.admin.admins', { host: H.host })).r, (await silent('host.admin.requests', { host: H.host })).r, (await silent('host.registration', { host: H.host })).r, (await silent('host.known', {})).r];
+      const answers = [(await silent('host.admin.me', { host: H.host })).r, (await silent('host.admin.names', { host: H.host })).r, (await silent('host.admin.admins', { host: H.host })).r, (await silent('host.admin.requests', { host: H.host })).r, (await silent('host.registration', { host: H.host })).r, (await silent('host.known', {})).r,
+        (await silent('host.admin.constellations', { host: H.host })).r, (await silent('host.admin.copies', { host: H.host })).r, (await silent('host.admin.status', { host: H.host })).r];
       const text = JSON.stringify(answers);
       check('no answer to the world holds a key, a certificate, a signature, a statement or a log', !/"(bundle|cert|sig|inception|assertion|devicePubKeyJwk|msg|hello|hostKey|key|jwk|secret|events)"/.test(text), text.slice(0, 200));
       const stray = [];
