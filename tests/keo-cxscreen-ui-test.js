@@ -275,7 +275,7 @@ const purple = /rgb\(103, ?58, ?183\)/, pink = /rgb\(204, ?0, ?87\)/;
     const registrar = await claimNameElsewhere({ start, work: WORK, page, frame, keoCall }); toClose.push(registrar); regHost = registrar.host;
     // the registrar's address is known only now, after its claim was made, so its requests were taken for outside ones: moved here
     for (let i = outside.length - 1; i >= 0; i--) { let h = null; try { h = new URL(outside[i].replace(/^[A-Z]+ /, '')).host; } catch (e) { /* not a url */ } if (h === regHost) regReqs.unshift(outside.splice(i, 1)[0]); }
-    check('(setup) a name is claimed on a second host; that host saw one POST, the claim, and nothing else', regReqs.filter((x) => /^POST /.test(x)).length === 1 && regReqs.every((x) => /\/handles\b|\.well-known/.test(x)), regReqs);
+    check('(setup) a name is claimed on a second host; that host saw one POST, the claim, and otherwise only the reads of its key and of how it takes in names', regReqs.filter((x) => /^POST /.test(x)).length === 1 && regReqs.every((x) => /\/handles\b|\.well-known|\/registration$/.test(x)), regReqs);
     await clickSel(page, frame, L('tab-list'));
     w = await until(async () => { const r = await readWin(frame); return r && r.registered === true ? r : null; }, 15000);
     check('"My constellations" reads the names again: the card is gone, Create and Join are lit up (no longer dimmed), the list says it is empty, and Host knows the second host', !!w && !w.banner && !w.tabs.create.disabled && !w.tabs.join.disabled && +w.tabs.create.opacity === 1 && w.hosts.join() === regHost && /No constellations on your list yet/.test(w.emptyText || ''), w && [w.banner, w.tabs, w.hosts, w.emptyText]);
