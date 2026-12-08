@@ -497,8 +497,46 @@
     return { address: host + '/c/' + name, host: host, name: name, members: b.members, join: p.join, sealed: p.sealed === true, history: p.sealed === true && p.history === true };
   }
 
+  // Searching a host's listing (keo-server GET /listing): the constellations whose owners chose to be found there, by a part of the name. The same kind of read as
+  // `lookup`: one plain GET of a public page, no certificate, no statement, no passkey, nothing kept, the host's key not checked or pinned, signed in only. The answer
+  // is the host's own word, so it is read strictly (below) and is for a person to look at before a click; a constellation found this way is joined or added
+  // through the same steps as one typed in, which read the host's log themselves.
+  // args: { host, q (text; at most 64 characters, may be empty = everything listed), after? (the `next` of the page before) }
+  //   -> { host, q, entries: [{ address, name, members, join, sealed, history }], next (a name to pass as `after`, or null) }, or rejects with a sentence.
+  var SEARCH_MAX = 64, PAGE_MAX = 50, AFTER_RE = /^[a-z0-9-]{0,32}$/;
+  async function search(args) {
+    await signedIn();
+    args = args || {};
+    var host = typeof args.host === 'string' ? args.host.trim().toLowerCase() : args.host;
+    var q = args.q === undefined || args.q === null ? '' : typeof args.q === 'string' ? args.q.trim().toLowerCase() : null;
+    var after = args.after !== undefined && args.after !== null ? args.after : '';
+    var e = hostError(host);
+    if (e) throw fail(e);
+    if (q === null) throw fail('A search is text.');
+    if (q.length > SEARCH_MAX) throw fail('That search is too long (at most ' + SEARCH_MAX + ' characters).');
+    if (typeof after !== 'string' || !AFTER_RE.test(after)) throw fail('That is not a place in the list.');
+    var r = await request(originOf(host) + '/listing?q=' + encodeURIComponent(q) + (after ? '&after=' + encodeURIComponent(after) : ''));
+    var b = r.body, bad = fail('That host did not answer a search as a keo host does.');
+    if (!r.ok || !b || typeof b !== 'object' || b.ok !== true || b.host !== host || !Array.isArray(b.entries) || b.entries.length > PAGE_MAX) throw bad;
+    var out = [], last = after;
+    for (var i = 0; i < b.entries.length; i++) {
+      var x = b.entries[i];
+      // (`members` is checked as a whole number by strict equality with its own floor, which a string, a boolean or a list is never)
+      if (!x || typeof x !== 'object' || Object.keys(x).sort().join() !== 'history,join,members,name,sealed' || nameError(x.name) ||
+          (x.join !== 'open' && x.join !== 'invite') || typeof x.sealed !== 'boolean' || typeof x.history !== 'boolean' || (x.history && !x.sealed) ||
+          !(x.members >= 0) || x.members !== Math.floor(x.members) || x.members > 1e9) throw bad;
+      // in name order, after the place asked for, and each one holds what was searched for: a host that sends more than it was asked for is not believed
+      if (!(x.name > last) || x.name.indexOf(q) < 0) throw bad;
+      last = x.name;
+      out.push({ address: host + '/c/' + x.name, name: x.name, members: x.members, join: x.join, sealed: x.sealed, history: x.history });
+    }
+    var next = b.next;
+    if (next !== null && !(typeof next === 'string' && out.length > 0 && next === last)) throw bad;
+    return { host: host, q: q, entries: out, next: next };
+  }
+
   root.keoHostClient = {
-    claim: claim, release: release, move: move, records: records, readConstellation: readConstellation, sendEvent: sendEvent, lookup: lookup,
+    claim: claim, release: release, move: move, records: records, readConstellation: readConstellation, sendEvent: sendEvent, lookup: lookup, search: search,
     nameError: nameError, canonicalName: canonicalName, hostError: hostError, originOf: originOf,
     // Removes what this device kept for an identity (it needs no key). Not a way to leave a name: the host still holds it for them.
     purge: function (did) {

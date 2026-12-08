@@ -151,7 +151,7 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       const r = await keoCall(frame, 'cx.lookup', { address: H.host + '/c/' + n });
       const mine = seen.slice(n1);
       check(n + ': the answer is exactly the seven fields with the values the host holds', r.ok && eq(Object.keys(r.r).sort(), ['address', 'history', 'host', 'join', 'members', 'name', 'sealed']) && eq(r.r, want[n]), r);
-      check(n + ': the host saw ONE request, a GET of /c/' + n + ', with no cookie, no authorization and no origin; no question, no passkey', mine.length === 1 && mine[0].method === 'GET' && mine[0].url === '/c/' + n && !mine[0].cookie && !mine[0].auth && !(await questionUp()) && (await signCount()) === p1, mine);
+      check(n + ': the host saw ONE request, a GET of /c/' + n + ', with no cookie and no authorization (the browser does send the page origin on a read from another address, which is not checked here); no question, no passkey', mine.length === 1 && mine[0].method === 'GET' && mine[0].url === '/c/' + n && !mine[0].cookie && !mine[0].auth && !(await questionUp()) && (await signCount()) === p1, mine);
       const text = JSON.stringify(r);
       check(n + ': nothing in the answer is the constellation\'s id, a key or a DID', !text.includes(cxOf[n]) && !/did:keo/.test(text) && !/key/i.test(Object.keys(r.r || {}).join()), text);
     }

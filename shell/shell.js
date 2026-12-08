@@ -315,6 +315,12 @@
       if (!p.ok) return Promise.reject(new Error(p.error));
       return window.keoHostClient.lookup({ host: p.host, name: p.name });
     },
+    // Searching a host's listing by a part of a name, to find a constellation to join: the same kind of read as cx.lookup (one plain GET of a public page, no
+    // question, nothing signed, kept or changed; the host sees this device's network address). The answer is the host's word and is read strictly.
+    'cx.search': function (a) {
+      a = a || {};
+      return window.keoHostClient.search({ host: a.host, q: a.q, after: a.after });
+    },
     // Taking one off the list: nothing is sent anywhere and the keys already held stay on this device, so there is no question.
     'cx.remove': function (a) { return window.keoCxView.remove(a && a.address); },
     // Opening the keys that wait for the person's passkey. The question comes first (it is also the click the passkey prompt needs); the passkey is
