@@ -1,5 +1,7 @@
 // keo landing page, WORLD side: what a signed-out person sees. A plain HTML layer (landing/landing.css, a fixed 1920 x 1080 composition
-// scaled to fit the window) laid over the blank world. It is not a saved world and holds no morphs of its own, but it cannot do without
+// scaled to fit the window) laid over the blank world, on a moving water background (landing/water.js, night or day, switched by a button
+// and remembered on this device) with a pixel-block title the pointer breaks up (landing/title.js). Both are optional: if either file does
+// not load, the page is drawn without it. It is not a saved world and holds no morphs of its own, but it cannot do without
 // the world: the sign-in and create dialogs are the kernel's morphic dialogs (they ask the shell for the identity ceremonies, never this
 // page), and three things on it are the kernel's own and are only given a place here:
 //   the map (lively.identity.LocalMap) and the sky widget (lively.identity.SkyWidget): plain elements the kernel fills; they are mounted in
@@ -18,20 +20,56 @@
   // Where the Musicpod sits on the stage, and the size it is drawn at (the design's 0.62 of the player's 320 x 600), in stage pixels.
   var POD = { x: 1667, y: 502, scale: 0.62 };
 
+  // The Webputer mark's tape: a torn strip of pink paper with two creases (a picture only; the name is printed over it as text)
+  var TAPE =
+    '<svg viewBox="0 0 360 114" preserveAspectRatio="none" aria-hidden="true">' +
+      '<defs>' +
+        '<linearGradient id="kl-tape-fill" x1="0%" y1="15%" x2="100%" y2="85%"><stop offset="0%" stop-color="#FCDCEB" stop-opacity="0.95"/><stop offset="28%" stop-color="#F8C8DF" stop-opacity="0.93"/><stop offset="56%" stop-color="#FBD7E8" stop-opacity="0.94"/><stop offset="84%" stop-color="#F5BFD9" stop-opacity="0.92"/><stop offset="100%" stop-color="#FAD2E5" stop-opacity="0.94"/></linearGradient>' +
+        '<linearGradient id="kl-tape-crease-l" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="rgba(182,82,132,0)"/><stop offset="40%" stop-color="rgba(182,82,132,0.4)"/><stop offset="56%" stop-color="rgba(255,246,251,0.78)"/><stop offset="100%" stop-color="rgba(255,246,251,0)"/></linearGradient>' +
+        '<linearGradient id="kl-tape-crease-r" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="rgba(255,246,251,0)"/><stop offset="38%" stop-color="rgba(255,246,251,0.72)"/><stop offset="58%" stop-color="rgba(176,76,126,0.42)"/><stop offset="100%" stop-color="rgba(176,76,126,0)"/></linearGradient>' +
+        '<filter id="kl-tape-grain" x="0%" y="0%" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.72" numOctaves="3" seed="14" result="noise"/><feColorMatrix type="matrix" values="0 0 0 0 0.85  0 0 0 0 0.45  0 0 0 0 0.65  0 0 0 0.14 0" in="noise" result="pinkNoise"/><feComposite in="pinkNoise" in2="SourceGraphic" operator="atop"/></filter>' +
+        '<clipPath id="kl-tape-clip"><path d="M 16 14 C 48 13, 76 15, 102 18 C 142 16, 224 14, 276 14 C 304 12, 328 9, 344 10 L 342 15 L 347 19 L 343 24 L 349 30 L 344 36 L 351 42 L 345 48 L 352 54 L 346 61 L 350 67 L 344 74 L 348 80 L 343 87 L 346 94 L 341 98 C 324 99, 314 98, 304 102 C 292 104, 240 100, 192 102 C 160 103, 140 106, 126 105 C 112 103, 92 100, 62 99 C 38 99, 22 98, 12 97 L 15 91 L 10 85 L 16 79 L 9 73 L 15 66 L 11 59 L 17 53 L 12 46 L 18 40 L 13 33 L 19 27 L 13 21 Z"/></clipPath>' +
+      '</defs>' +
+      '<g clip-path="url(#kl-tape-clip)">' +
+        '<path d="M 0 0 H 360 V 114 H 0 Z" fill="url(#kl-tape-fill)" filter="url(#kl-tape-grain)"/>' +
+        '<path d="M 12 15 Q 180 18 346 11" fill="none" stroke="rgba(255,248,252,0.55)" stroke-width="2"/>' +
+        '<path d="M 12 96 Q 134 105 344 97" fill="none" stroke="rgba(196,102,148,0.35)" stroke-width="1.8"/>' +
+        '<path d="M 96 14 C 104 38, 112 68, 128 106" fill="none" stroke="url(#kl-tape-crease-l)" stroke-width="12" stroke-linecap="round"/>' +
+        '<path d="M 98 15 C 106 39, 114 69, 129 105" fill="none" stroke="rgba(164,64,114,0.44)" stroke-width="1.7"/>' +
+        '<path d="M 101 15 C 109 39, 117 69, 132 105" fill="none" stroke="rgba(255,247,252,0.72)" stroke-width="1.4"/>' +
+        '<path d="M 278 13 C 286 41, 294 70, 305 102" fill="none" stroke="url(#kl-tape-crease-r)" stroke-width="12" stroke-linecap="round"/>' +
+        '<path d="M 276 13 C 284 41, 292 70, 303 101" fill="none" stroke="rgba(255,247,252,0.74)" stroke-width="1.5"/>' +
+        '<path d="M 279 13 C 287 41, 295 70, 306 102" fill="none" stroke="rgba(164,64,114,0.42)" stroke-width="1.7"/>' +
+        '<path d="M 38 64 Q 145 60 250 66" fill="none" stroke="rgba(255,245,250,0.3)" stroke-width="1"/>' +
+      '</g>' +
+    '</svg>';
+  var STAR = '<svg class="kl-star" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.6l3.1 6.8 7.4.9-5.5 5.1 1.5 7.3L12 18.1l-6.5 3.6 1.5-7.3L1.5 9.3l7.4-.9z" fill="#facc15" stroke="#f59e0b" stroke-width="1.1" stroke-linejoin="round"/></svg>';
+  var SUN = '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.6" fill="currentColor" stroke="none"/><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg>';
+  var MOON = '<svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.6 14.6A8.8 8.8 0 0 1 9.4 3.4a9 9 0 1 0 11.2 11.2z"/></svg>';
+  var DOOR = '<svg width="22" height="28" viewBox="0 0 22 28" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M 7.5 21.0 H 4.55 A 3.1 3.1 0 0 1 1.45 17.9 V 4.75 A 3.1 3.1 0 0 1 4.55 1.65 H 18.2 A 1.45 1.45 0 0 1 19.65 3.1"/><path d="M 9.08 6.88 L 18.02 2.62 Q 19.65 1.85 19.65 3.65 L 19.65 19.2 Q 19.65 21.0 18.02 21.77 L 9.08 26.03 Q 7.45 26.8 7.45 25.0 L 7.45 9.45 Q 7.45 7.65 9.08 6.88 Z"/><path d="M 11.4 13.85 V 16.15" stroke-width="2.35"/></svg>';
+
+  var TITLE_TEXT = 'travel back to the future again';
+  var THEME_KEY = 'keo-landing-theme';
+
   var TEMPLATE =
     '<div class="kl-stage">' +
       '<header class="kl-top">' +
-        '<div class="kl-banner-wrap"><h1 class="kl-banner">Travel back to the future again</h1></div>' +
-        '<button class="kl-door" type="button" data-kl="login"><span>Get started</span><img src="landing/img/door.png" alt=""></button>' +
+        '<div class="kl-tape" role="img" aria-label="Webputer">' + TAPE + '<span aria-hidden="true">Webputer</span></div>' +
+        '<div class="kl-tools">' +
+          '<button class="kl-tool kl-theme" type="button" data-kl-act="theme" aria-pressed="false"></button>' +
+          '<button class="kl-tool kl-door" type="button" data-kl="login">' + DOOR + '<span>Get started</span></button>' +
+        '</div>' +
       '</header>' +
+      '<div class="kl-titlerow"><div class="kl-title-wrap"><canvas class="kl-title-canvas" aria-hidden="true" data-total-blocks="0"></canvas>' +
+        '<h1 class="kl-title" data-text="' + TITLE_TEXT + '">' + TITLE_TEXT.slice(0, -1) + '<span class="kl-last">' + TITLE_TEXT.slice(-1) + STAR + '</span></h1></div></div>' +
       '<div class="kl-map-slot"></div>' +
       '<main class="kl-main">' +
         '<section class="kl-left">' +
           '<div class="kl-postcard"><img src="landing/img/postcard.png" alt="A postcard from @pika: a collage of Y2K outfits under a flea market sign"></div>' +
-          '<div class="kl-block"><h2 class="kl-h-small">Leave a postcard</h2><p class="kl-body">Pin one to the map for people nearby, and find the ones they left.</p></div>' +
+          '<div class="kl-block kl-panel"><h2 class="kl-h-small">Leave a postcard</h2><p class="kl-body">Pin one to the map for people nearby, and find the ones they left.</p></div>' +
         '</section>' +
         '<section class="kl-centre">' +
-          '<div class="kl-welcome">' +
+          '<div class="kl-welcome kl-panel">' +
             '<h2 class="kl-headline">Your own tiny computer, inside the browser.</h2>' +
             '<p class="kl-sub">Build tiny lil worlds, keep up with friends, start a niche social club, collect and keep your media libraries in one place; playlists, watchlists, gamelists. Your data stays locally on your device protected by a passkey.</p>' +
             '<div class="kl-actions">' +
@@ -40,15 +78,15 @@
             '</div>' +
           '</div>' +
           '<div class="kl-row">' +
-            '<article class="kl-card"><img src="landing/img/collectibles.png" alt="A fan of poster and book cover art"><h3 class="kl-h-card">Curate a library</h3><p class="kl-body-s">Books, films, games and albums, kept in lists and worlds.</p></article>' +
+            '<article class="kl-card"><img src="landing/img/collectibles.png" alt="A fan of poster and book cover art"><div class="kl-cap kl-panel"><h3 class="kl-h-card">Curate a library</h3><p class="kl-body-s">Books, films, games and albums, kept in lists and worlds.</p></div></article>' +
             '<article class="kl-cart-card" data-stage="idle">' +
               '<button class="kl-cart" type="button" data-kl-act="cart" aria-pressed="false" aria-label="Cartridge. Click to load femtoBoy."><img src="landing/img/cartridge.png" alt=""></button>' +
-              '<div class="kl-cart-idle"><h3 class="kl-h-card">Load a cartridge</h3><p class="kl-body-s">Click it to play in femtoBoy, a tiny emulator.</p></div>' +
-              '<div class="kl-cart-busy" hidden><h3 class="kl-h-card kl-cart-title" role="status">Loading femtoBoy</h3><div class="kl-bar"><div></div></div>' +
+              '<div class="kl-cart-idle kl-cap kl-panel"><h3 class="kl-h-card">Load a cartridge</h3><p class="kl-body-s">Click it to play in femtoBoy, a tiny emulator.</p></div>' +
+              '<div class="kl-cart-busy kl-cap kl-panel" hidden><h3 class="kl-h-card kl-cart-title" role="status">Loading femtoBoy</h3><div class="kl-bar"><div></div></div>' +
                 '<button class="kl-quiet kl-eject" type="button" data-kl-act="eject">Take it out</button></div>' +
             '</article>' +
             '<img class="kl-polaroid" src="landing/img/polaroid.webp" alt="A polaroid">' +
-            '<article class="kl-mark-card"><div class="kl-mark" role="img" aria-label="Webputer"><span aria-hidden="true">Webputer</span></div><p class="kl-body-s">modify and customize your webputer to your hearts desire</p></article>' +
+            '<article class="kl-note kl-panel"><p class="kl-body-s">modify and customize your webputer to your hearts desire</p></article>' +
           '</div>' +
         '</section>' +
         '<section class="kl-right"></section>' +
@@ -56,7 +94,28 @@
       '<div class="kl-console" hidden></div>' +
     '</div>';
 
-  var state = { root: null, stage: null, scale: 1, left: 0, top: 0, pod: null, sky: null, map: null, fb: null, fbLoading: null };
+  var state = { root: null, stage: null, scale: 1, left: 0, top: 0, pod: null, sky: null, map: null, fb: null, fbLoading: null,
+    theme: 'night', water: null, title: null, titleTimer: 0 };
+
+  // ---- night or day: the water's colouring and the page's colours (data-theme), remembered on this device
+  function readTheme() {
+    try { var t = window.localStorage.getItem(THEME_KEY); if (t === 'day' || t === 'night') return t; } catch (e) { /* no storage: the default */ }
+    return 'night';
+  }
+  function showTheme() {
+    var day = state.theme === 'day', b = state.root.querySelector('.kl-theme');
+    state.root.setAttribute('data-theme', state.theme);
+    b.innerHTML = (day ? SUN : MOON) + '<span>' + (day ? 'Day' : 'Night') + '</span>';
+    b.setAttribute('aria-pressed', day ? 'true' : 'false');
+    b.setAttribute('aria-label', day ? 'Switch to night' : 'Switch to day');
+  }
+  function toggleTheme() {
+    state.theme = state.theme === 'day' ? 'night' : 'day';
+    try { window.localStorage.setItem(THEME_KEY, state.theme); } catch (e) { /* the choice is not kept */ }
+    showTheme();
+    if (state.water) { state.water.setTheme(state.theme); state.water.pulse(0.85, 0.08); }
+    if (state.title) state.title.redraw();
+  }
 
   // The game the cartridge holds, a file of the package beside the emulator (relative to landing/femtoboy/).
   var CARTRIDGE = { name: 'HimesQuest', file: 'games/HimesQuest.gb' };
@@ -81,6 +140,8 @@
     state.stage.style.top = state.top + 'px';
     state.stage.style.transform = 'scale(' + s + ')';
     placePod();
+    // the title's blocks are made for one scale: once the window has stopped changing, they are made again for the new one
+    if (state.title) { clearTimeout(state.titleTimer); state.titleTimer = setTimeout(function () { if (state.title) state.title.rebuild(); }, 150); }
   }
 
   // The player is a morph, so it is placed in page pixels: the stage's corner plus the stage's pixels times the scale. Its own drawing is
@@ -160,13 +221,13 @@
     });
   }
 
-  // The map sets its own position, width and margin from the window (a full-width band); here the band is the slot, so those are put back.
+  // The map sets its own position, width, height and margin from the window (a full-width band, 360 px high); here the band is the slot, so those are put back.
   function mountMap() {
     lively.require('lively.identity.LocalMap').toRun(function () {
       var el = document.createElement('div');
       state.root.querySelector('.kl-map-slot').appendChild(el);
       state.map = lively.identity.LocalMap.open(el);
-      el.style.top = '0px'; el.style.margin = '0px'; el.style.width = '100%';
+      el.style.top = '0px'; el.style.margin = '0px'; el.style.width = '100%'; el.style.height = '100%';
     });
   }
 
@@ -204,13 +265,19 @@
   function mount() {
     if (state.root) return Promise.resolve(state);
     hideMenuBar();
-    return loadStyle().then(function () {
+    // The water and the title are extras: a script that does not load is a page without it, never a page that cannot be entered.
+    var extras = Promise.all([loadScript('landing/water.js'), loadScript('landing/title.js')]).catch(function (e) { console.warn('keo: the start page is drawn without its water or title (' + (e && e.message || e) + ')'); });
+    return Promise.all([loadStyle(), extras]).then(function () {
       var root = document.createElement('div');
       root.className = 'kl-root';
-      root.innerHTML = TEMPLATE;
+      root.innerHTML = '<canvas class="kl-water" aria-hidden="true"></canvas>' + TEMPLATE;
       root.addEventListener('click', function (e) {
         var a = e.target.closest && e.target.closest('[data-kl-act]');
-        if (a) { if (a.getAttribute('data-kl-act') === 'eject') ejectCartridge(); else if (!state.fb) insertCartridge(); else ejectCartridge(); return; }
+        if (a) {
+          var act = a.getAttribute('data-kl-act');
+          if (act === 'theme') toggleTheme(); else if (act === 'eject') ejectCartridge(); else if (!state.fb) insertCartridge(); else ejectCartridge();
+          return;
+        }
         var b = e.target.closest && e.target.closest('[data-kl]');
         if (!b) return;
         openDialog(b.getAttribute('data-kl') === 'register' ? 'RegisterDialog' : 'LoginDialog');
@@ -224,10 +291,14 @@
         b.click();
       });
       state.root = root;
-      state.stage = root.firstChild;
+      state.stage = root.querySelector('.kl-stage');
+      state.theme = readTheme();
+      showTheme();
       $world.renderContext().originNode.appendChild(root);
       layout();
       window.addEventListener('resize', layout);
+      if (window.keoLandingWater) state.water = keoLandingWater.create(root.querySelector('.kl-water'), { theme: state.theme });
+      if (window.keoLandingTitle) state.title = keoLandingTitle.create(root.querySelector('.kl-title'), root.querySelector('.kl-title-canvas'), { theme: function () { return state.theme; }, scale: function () { return state.scale; } });
       mountSky();
       mountMap();
       mountPod();
