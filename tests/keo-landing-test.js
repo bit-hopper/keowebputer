@@ -75,12 +75,12 @@ const closeDialogs = (frame) => frame.evaluate(() => { const all = []; (function
     // ---- 1. the page at 1280 x 860: one scale for the whole 1920 x 1080 composition, centred
     const m = await frame.evaluate(() => {
       const s = keoLanding.state, q = (c) => s.root.querySelector(c), r = (el) => { const b = el.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height)]; };
-      return { scale: s.scale, stage: r(s.stage), pod: r(s.pod.renderContext().shapeNode), sky: r(q('.lively-skywidget')), map: r(q('.kl-map-slot > div')), title: r(q('.kl-title')), headline: r(q('.kl-headline')),
+      return { scale: s.scale, stage: r(s.stage), pod: r(s.pod.renderContext().shapeNode), sky: r(q('.lively-skywidget')), theme: r(q('.kl-theme')), map: r(q('.kl-map-slot > div')), title: r(q('.kl-title')), headline: r(q('.kl-headline')),
         menubar: !!$world.get(/^MenuBar/), hidden: $world._MenuBarHidden === true, scrollSize: [document.documentElement.scrollWidth, document.documentElement.scrollHeight], doors: s.root.querySelectorAll('[data-kl]').length };
     });
     check('1280 x 860: the stage is scaled by 2/3 and centred (1280 x 720, 70 px down)', Math.abs(m.scale - 2 / 3) < 0.001 && near(m.stage, [0, 70, 1280, 720], 1), m);
     check('1280 x 860: the player sits at its place on the design (1111, 405, 132 x 248)', near(m.pod, [1111, 405, 132, 248], 3), m.pod);
-    check('1280 x 860: the sky widget (520, 81, 240 x 35: centred in the top row) and the map (16, 197, 1248 x 195) sit at their places', near(m.sky, [520, 81, 240, 35], 2) && near(m.map, [16, 197, 1248, 195], 2), { sky: m.sky, map: m.map });
+    check('1280 x 860: the map (16, 197, 1248 x 195) sits at its place and the sky widget is centred in the top row, as high and as tall as the switch beside it', near(m.map, [16, 197, 1248, 195], 2) && Math.abs(m.sky[0] + m.sky[2] / 2 - 640) <= 2 && Math.abs(m.sky[1] - m.theme[1]) <= 1 && Math.abs(m.sky[3] - m.theme[3]) <= 1 && m.sky[2] > 120 && m.sky[2] < 400, { sky: m.sky, theme: m.theme, map: m.map });
     check('the title and the headline are each on one line', m.title[3] < 90 && m.headline[3] < 60, { title: m.title, headline: m.headline });
     check('no menu bar over the page, and nothing scrolls', !m.menubar && m.hidden && m.scrollSize[0] <= 1280 && m.scrollSize[1] <= 860, m);
     check('the three buttons are there (the door, Sign in, Create a passkey)', m.doors === 3, m.doors);
@@ -116,14 +116,15 @@ const closeDialogs = (frame) => frame.evaluate(() => { const all = []; (function
 
 
     // ---- 3b. the colours of the text, measured against what is drawn under it: in the night colouring (the page starts in it) and then in the day one
-    const TEXT = ['.kl-h-small', '.kl-h-card', '.kl-body', '.kl-body-s', '.kl-sub', '.kl-create', '.kl-door span', '.kl-theme span'];
+    const TEXT = ['.kl-h-small', '.kl-h-card', '.kl-body', '.kl-body-s', '.kl-sub', '.kl-create', '.kl-door span', '.kl-theme span', '.lively-skywidget'];
     const measure = async () => {
       const boxes = await frame.evaluate((sels) => sels.map((s) => Array.from(document.querySelectorAll(s)).map((e) => {
         const b = e.getBoundingClientRect(), c = getComputedStyle(e);
-        return { s, text: e.textContent.slice(0, 20), box: [b.left, b.top, b.width, b.height].map(Math.round), color: c.color, visible: b.width > 2 && b.height > 2 };
+        const icon = s === '.lively-skywidget' ? 44 : 0;   // the kernel's moon, sun or planet sign is a picture at the start of the line: only the words are measured
+        return { s, text: e.textContent.slice(0, 20), box: [b.left + icon, b.top, b.width - icon, b.height].map(Math.round), color: c.color, visible: b.width > 2 && b.height > 2 };
       })).flat().filter((x) => x.visible), TEXT);
       const head = await frame.evaluate(() => { const e = document.querySelector('.kl-headline'), b = e.getBoundingClientRect(); return { box: [b.left, b.top, b.width, b.height].map(Math.round), stops: (getComputedStyle(e).backgroundImage.match(/rgb\([^)]*\)/g) || []) }; });
-      await frame.evaluate(() => { const s = document.createElement('style'); s.id = 'kl-test-hide'; s.textContent = '.kl-root h1,.kl-root h2,.kl-root h3,.kl-root p,.kl-root button span,.kl-root .kl-quiet{color:transparent !important;-webkit-text-fill-color:transparent !important;-webkit-text-stroke:0 !important;text-shadow:none !important;text-decoration-color:transparent !important}.kl-root .kl-headline{background:none !important}'; document.head.appendChild(s); });
+      await frame.evaluate(() => { const s = document.createElement('style'); s.id = 'kl-test-hide'; s.textContent = '.kl-root h1,.kl-root h2,.kl-root h3,.kl-root p,.kl-root button span,.kl-root .kl-quiet{color:transparent !important;-webkit-text-fill-color:transparent !important;-webkit-text-stroke:0 !important;text-shadow:none !important;text-decoration-color:transparent !important}.kl-root .kl-headline{background:none !important}.kl-root .lively-skywidget{color:transparent !important;-webkit-text-fill-color:transparent !important}'; document.head.appendChild(s); });
       await sleep(300);
       const shots = [];
       for (let i = 0; i < 3; i++) { shots.push((await page.screenshot({ type: 'png' })).toString('base64')); await sleep(500); }   // the water moves: three moments
@@ -150,12 +151,16 @@ const closeDialogs = (frame) => frame.evaluate(() => { const all = []; (function
     const reportContrast = (name, contrast) => {
       const lowest = contrast.worst.reduce((a, b) => (b.min < a.min ? b : a), { min: 99 });
       console.log('INFO ' + name + ': lowest text contrast ' + lowest.min.toFixed(2) + ' (' + lowest.s + ' "' + lowest.text + '"), over ' + contrast.worst.length + ' lines of text; headline stops: ' + contrast.stops.map((s) => s.min.toFixed(2)).join(', '));
-      check(name + ': every line of text is 4.5:1 or better against the darkest and the lightest pixel drawn under it, over three moments of the water', contrast.worst.length >= 9 && contrast.worst.every((w) => w.min >= 4.5), contrast.worst.filter((w) => w.min < 4.5));
+      check(name + ': every line of text is 4.5:1 or better against the darkest and the lightest pixel drawn under it, over three moments of the water', contrast.worst.length >= 10 && contrast.worst.every((w) => w.min >= 4.5), contrast.worst.filter((w) => w.min < 4.5));
       check(name + ': the headline\'s gradient stops are each 3:1 or better against the pixels under it (large type)', contrast.stops.length === 3 && contrast.stops.every((s) => s.min >= 3), contrast.stops);
     };
     const themeNow = () => frame.evaluate(() => ({ attr: keoLanding.state.root.getAttribute('data-theme'), stored: localStorage.getItem('keo-landing-theme'), label: document.querySelector('.kl-theme').textContent.trim(), pressed: document.querySelector('.kl-theme').getAttribute('aria-pressed') }));
+    const skyNow = () => frame.evaluate(() => { const e = document.querySelector('.lively-skywidget'), c = getComputedStyle(e), n = (v) => (v.match(/[\d.]+/g) || []).slice(0, 3).map(Number), l = (a) => 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2];
+      return { text: e.textContent.trim().slice(0, 40), bg: c.backgroundColor, color: c.color, bgLum: l(n(c.backgroundColor)), textLum: l(n(c.color)) }; });
     const start = await themeNow();
     check('the page starts in the night colouring, with no choice kept yet', start.attr === 'night' && start.stored === null && start.label === 'Night' && start.pressed === 'false', start);
+    const skyNight = await skyNow();
+    check('night: the sky widget is a dark pill with light words, and has something to say', skyNight.text.length > 5 && skyNight.bgLum < 60 && skyNight.textLum > 180, skyNight);
     reportContrast('night', await measure());
     await page.screenshot({ path: path.join(WORK, 'landing-night.png') });
 
@@ -176,9 +181,26 @@ const closeDialogs = (frame) => frame.evaluate(() => { const all = []; (function
     console.log('INFO water: mean change of the 60 x 60 patch the pointer crossed ' + changeP.toFixed(1) + ', of a patch far away ' + changeC.toFixed(1));
     check('the pointer moving over the water stirs it where it passes (the patch under it changes at least three times as much as one far away)', changeP > 3 * changeC && changeP > 10, { changeP, changeC });
 
+    // the trail: a real sweep of the mouse leaves sparkles on a canvas that takes no clicks; the colours are read back from the canvas
+    const trailStats = () => frame.evaluate(() => { const c = document.querySelector('.kl-trail'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let pink = 0, blue = 0, lit = 0;
+      for (let i = 0; i < d.length; i += 4) { if (d[i + 3] < 120) continue; lit++; const r = d[i], g = d[i + 1], b = d[i + 2]; if (r > 200 && r - g > 70 && b > 120 && b < 235) pink++; else if (b > 200 && r < 150 && b - r > 90) blue++; }
+      const q = getComputedStyle(c), r = c.getBoundingClientRect(), k = Math.min(window.devicePixelRatio || 1, 2); return { pink, blue, lit, sparkles: +c.getAttribute('data-active-sparkles'), w: Math.round(r.width), h: Math.round(r.height), pixelsOk: c.width === Math.floor(window.innerWidth * k) && c.height === Math.floor(window.innerHeight * k), events: q.pointerEvents, z: q.zIndex }; });   // the canvas is drawn at the screen's pixel density (up to 2), so its size in pixels is the window's times that
+    const sweep = async () => { await page.mouse.move(200, 300); let best = null; for (let i = 1; i <= 26; i++) { await page.mouse.move(200 + i * 34, 300 + Math.sin(i / 3) * 60); await sleep(12); if (i > 16 && i % 3 === 0) { const t = await trailStats(); if (!best || t.lit > best.lit) best = t; } } return best; };
+    const night1 = await sweep();
+    console.log('INFO trail, night: ' + JSON.stringify(night1));
+    check('the trail is a canvas the size of the window over the stage that takes no clicks, and a real sweep of the mouse leaves sparkles on it', night1.w === 1280 && night1.h === 860 && night1.pixelsOk && night1.events === 'none' && night1.z === '2' && night1.sparkles > 5 && night1.lit > 200, night1);
+    check('night: the sparkles are white and blue (azure and ice with a blue glow), none of them pink', night1.blue > 20 && night1.pink === 0, night1);
+    await page.mouse.move(5, 5);
+
     // the title: blocks, then the pointer breaks them and they come back
     const ttl = await frame.evaluate(() => { const h = document.querySelector('.kl-title'), c = document.querySelector('.kl-title-canvas'); return { text: h.textContent, drawn: h.classList.contains('kl-title-drawn'), color: getComputedStyle(h).color, blocks: +c.getAttribute('data-total-blocks'), star: !!h.querySelector('.kl-star'), name: h.tagName }; });
-    check('the title says "travel back to the future again", is drawn as thousands of pixel blocks (the heading itself transparent), and has its star', ttl.name === 'H1' && ttl.text === 'travel back to the future again' && ttl.drawn && ttl.color === 'rgba(0, 0, 0, 0)' && ttl.blocks > 2000 && ttl.star, ttl);
+    check('the title says "travel back to the future", is drawn as thousands of pixel blocks (the heading itself transparent), and has its star', ttl.name === 'H1' && ttl.text === 'travel back to the future' && ttl.drawn && ttl.color === 'rgba(0, 0, 0, 0)' && ttl.blocks > 2000 && ttl.star, ttl);
+    // the star: over the last letter (the e), tipped, with its points rounded off by a round-joined stroke; it must not drift off the word
+    const starAt = await frame.evaluate(() => { const l = document.querySelector('.kl-last'), st = document.querySelector('.kl-star'), a = l.getBoundingClientRect(), b = st.getBoundingClientRect(), p = st.querySelector('path'), k = keoLanding.state.scale;
+      return { letter: l.textContent, star: [b.left, b.top, b.right, b.bottom].map(Math.round), last: [a.left, a.top, a.right, a.bottom].map(Math.round), k, join: getComputedStyle(p).strokeLinejoin, tip: getComputedStyle(st).transform, centre: (b.left + b.right) / 2 }; });
+    check('the star sits just above the last letter ("e"), not off to the side: its centre is over that letter\'s box (give or take half a star) and its bottom is above the letter\'s middle',
+      starAt.letter === 'e' && starAt.centre >= starAt.last[0] - 0.5 * (starAt.star[2] - starAt.star[0]) && starAt.centre <= starAt.last[2] + 0.5 * (starAt.star[2] - starAt.star[0]) && starAt.star[3] <= (starAt.last[1] + starAt.last[3]) / 2 && starAt.star[3] >= starAt.last[1] - 40 * starAt.k, starAt);
+    check('the star is tipped and its edges are soft (a round-joined stroke, not a sharp point)', starAt.join === 'round' && starAt.tip !== 'none' && starAt.tip !== 'matrix(1, 0, 0, 1, 0, 0)', starAt);
     const active = () => frame.evaluate(() => +document.querySelector('.kl-title-canvas').getAttribute('data-active-blocks'));
     let calm = false; for (let i = 0; i < 60 && !calm; i++) { calm = (await active()) === 0; if (!calm) await sleep(100); }
     const tb = await frame.evaluate(() => { const b = document.querySelector('.kl-title').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; });
@@ -198,6 +220,13 @@ const closeDialogs = (frame) => frame.evaluate(() => { const all = []; (function
     check('a click on the switch makes the page day: the colours, the label, the pressed state, and the choice is kept', day.attr === 'day' && day.stored === 'day' && day.label === 'Day' && day.pressed === 'true', day);
     console.log('INFO water brightness: night ' + nightWater.mean.toFixed(1) + ', day ' + dayWater.mean.toFixed(1));
     check('the water turns light (day is at least twice as bright as night)', dayWater.mean > 2 * nightWater.mean, { night: nightWater.mean, day: dayWater.mean });
+    await sleep(1200);   // the sparkles of the night sweep have all faded
+    const day1 = await sweep();
+    console.log('INFO trail, day: ' + JSON.stringify(day1));
+    check('day: the same sweep leaves pink and sky-blue sparkles (so they show on pale water; the night sweep left no pink)', day1.pink > 20 && day1.blue > 20 && day1.sparkles > 5, day1);
+    await page.mouse.move(5, 5);
+    const skyDay = await skyNow();
+    check('day: the same sky widget is a light pill with dark words (it follows the switch, not the real sun), the words unchanged', skyDay.bgLum > 180 && skyDay.textLum < 60 && skyDay.text.length > 5, skyDay);
     reportContrast('day', await measure());
     await page.screenshot({ path: path.join(WORK, 'landing-day.png') });
     await frame.locator('.kl-theme').focus();
@@ -317,6 +346,10 @@ const closeDialogs = (frame) => frame.evaluate(() => { const all = []; (function
       for (let i = 1; i <= 14; i++) { await r.page.mouse.move(tb[0] + 30 + (tb[2] - 60) * i / 14, tb[1] + tb[3] / 2); peak = Math.max(peak, await f.evaluate(() => +document.querySelector('.kl-title-canvas').getAttribute('data-active-blocks'))); await sleep(30); }
       const blocks = await f.evaluate(() => +document.querySelector('.kl-title-canvas').getAttribute('data-total-blocks'));
       check('the title is still drawn (blocks) but the pointer across it breaks none', blocks > 2000 && peak === 0, { blocks, peak });
+      await r.page.mouse.move(200, 300);
+      for (let i = 1; i <= 20; i++) { await r.page.mouse.move(200 + i * 34, 300 + Math.sin(i / 3) * 60); await sleep(12); }
+      const spark = await f.evaluate(() => +document.querySelector('.kl-trail').getAttribute('data-active-sparkles'));
+      check('and the mouse across the page leaves no sparkle trail', spark === 0, spark);
       await f.locator('.kl-theme').click();
       await sleep(600);
       const b = await stats();
@@ -332,12 +365,13 @@ const closeDialogs = (frame) => frame.evaluate(() => { const all = []; (function
     fs.cpSync(EXT, bare, { recursive: true });
     fs.rmSync(path.join(bare, 'landing', 'water.js'));
     fs.rmSync(path.join(bare, 'landing', 'title.js'));
+    fs.rmSync(path.join(bare, 'landing', 'trail.js'));
     const b = await launch(bare, 'profile-landing-bare', { width: 1280, height: 860 });
     try {
-      const f = await waitFor(b.page, ready, 'the landing page without its water and title scripts');
+      const f = await waitFor(b.page, ready, 'the landing page without its water, title and trail scripts');
       await sleep(1500);
-      const got = await f.evaluate(() => { const h = document.querySelector('.kl-title'); return { water: typeof window.keoLandingWater, title: typeof window.keoLandingTitle, drawn: h.classList.contains('kl-title-drawn'), colour: getComputedStyle(h).color, text: h.textContent, root: !!document.querySelector('.kl-root') }; });
-      check('without the two scripts the page is drawn, the title is plain type (white, outlined) and nothing is drawn as blocks', got.root && got.water === 'undefined' && got.title === 'undefined' && !got.drawn && got.colour === 'rgb(255, 255, 255)' && got.text === 'travel back to the future again', got);
+      const got = await f.evaluate(() => { const h = document.querySelector('.kl-title'); return { water: typeof window.keoLandingWater, title: typeof window.keoLandingTitle, trail: typeof window.keoLandingTrail, drawn: h.classList.contains('kl-title-drawn'), colour: getComputedStyle(h).color, text: h.textContent, root: !!document.querySelector('.kl-root') }; });
+      check('without the three scripts the page is drawn, the title is plain type (white, outlined) and nothing is drawn as blocks', got.root && got.water === 'undefined' && got.title === 'undefined' && got.trail === 'undefined' && !got.drawn && got.colour === 'rgb(255, 255, 255)' && got.text === 'travel back to the future', got);
       await f.locator('.kl-go').click();
       let n = [];
       for (let i = 0; i < 40 && !n.includes('IdentityLoginDialog'); i++) { n = await dialogs(f); if (!n.includes('IdentityLoginDialog')) await sleep(300); }

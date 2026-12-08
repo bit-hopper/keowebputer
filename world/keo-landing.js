@@ -1,7 +1,7 @@
 // keo landing page, WORLD side: what a signed-out person sees. A plain HTML layer (landing/landing.css, a fixed 1920 x 1080 composition
 // scaled to fit the window) laid over the blank world, on a moving water background (landing/water.js, night or day, switched by a button
-// and remembered on this device) with a pixel-block title the pointer breaks up (landing/title.js). Both are optional: if either file does
-// not load, the page is drawn without it. It is not a saved world and holds no morphs of its own, but it cannot do without
+// and remembered on this device), a pixel-block title the pointer breaks up (landing/title.js) and a sparkle trail behind the pointer
+// (landing/trail.js). All three are optional: if a file does not load, the page is drawn without it. It is not a saved world and holds no morphs of its own, but it cannot do without
 // the world: the sign-in and create dialogs are the kernel's morphic dialogs (they ask the shell for the identity ceremonies, never this
 // page), and three things on it are the kernel's own and are only given a place here:
 //   the map (lively.identity.LocalMap) and the sky widget (lively.identity.SkyWidget): plain elements the kernel fills; they are mounted in
@@ -43,12 +43,20 @@
         '<path d="M 38 64 Q 145 60 250 66" fill="none" stroke="rgba(255,245,250,0.3)" stroke-width="1"/>' +
       '</g>' +
     '</svg>';
-  var STAR = '<svg class="kl-star" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.6l3.1 6.8 7.4.9-5.5 5.1 1.5 7.3L12 18.1l-6.5 3.6 1.5-7.3L1.5 9.3l7.4-.9z" fill="#facc15" stroke="#f59e0b" stroke-width="1.1" stroke-linejoin="round"/></svg>';
+  // The golden star over the last letter of the title: a fat five-pointed star whose points and dips are rounded off by a wide stroke with round
+  // joins (the soft look of the design's star), a light middle and an amber rim.
+  function starPath() {
+    var pts = [];
+    for (var i = 0; i < 10; i++) { var a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 5.7 : 9.8; pts.push((12 + Math.cos(a) * r).toFixed(2) + ' ' + (12.7 + Math.sin(a) * r).toFixed(2)); }
+    return 'M' + pts.join('L') + 'Z';
+  }
+  var STAR = '<svg class="kl-star" viewBox="0 0 24 24" aria-hidden="true"><defs><radialGradient id="kl-star-fill" cx="42%" cy="38%" r="68%"><stop offset="0%" stop-color="#ffe98a"/><stop offset="50%" stop-color="#fbc93a"/><stop offset="100%" stop-color="#f1a21c"/></radialGradient></defs>' +
+    '<path d="' + starPath() + '" fill="url(#kl-star-fill)" stroke="#f2a71f" stroke-width="3" stroke-linejoin="round"/></svg>';
   var SUN = '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.6" fill="currentColor" stroke="none"/><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></svg>';
   var MOON = '<svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.6 14.6A8.8 8.8 0 0 1 9.4 3.4a9 9 0 1 0 11.2 11.2z"/></svg>';
   var DOOR = '<svg width="22" height="28" viewBox="0 0 22 28" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M 7.5 21.0 H 4.55 A 3.1 3.1 0 0 1 1.45 17.9 V 4.75 A 3.1 3.1 0 0 1 4.55 1.65 H 18.2 A 1.45 1.45 0 0 1 19.65 3.1"/><path d="M 9.08 6.88 L 18.02 2.62 Q 19.65 1.85 19.65 3.65 L 19.65 19.2 Q 19.65 21.0 18.02 21.77 L 9.08 26.03 Q 7.45 26.8 7.45 25.0 L 7.45 9.45 Q 7.45 7.65 9.08 6.88 Z"/><path d="M 11.4 13.85 V 16.15" stroke-width="2.35"/></svg>';
 
-  var TITLE_TEXT = 'travel back to the future again';
+  var TITLE_TEXT = 'travel back to the future';
   var THEME_KEY = 'keo-landing-theme';
 
   var TEMPLATE =
@@ -95,7 +103,7 @@
     '</div>';
 
   var state = { root: null, stage: null, scale: 1, left: 0, top: 0, pod: null, sky: null, map: null, fb: null, fbLoading: null,
-    theme: 'night', water: null, title: null, titleTimer: 0 };
+    theme: 'night', water: null, title: null, trail: null, titleTimer: 0 };
 
   // ---- night or day: the water's colouring and the page's colours (data-theme), remembered on this device
   function readTheme() {
@@ -266,11 +274,11 @@
     if (state.root) return Promise.resolve(state);
     hideMenuBar();
     // The water and the title are extras: a script that does not load is a page without it, never a page that cannot be entered.
-    var extras = Promise.all([loadScript('landing/water.js'), loadScript('landing/title.js')]).catch(function (e) { console.warn('keo: the start page is drawn without its water or title (' + (e && e.message || e) + ')'); });
+    var extras = Promise.all([loadScript('landing/water.js'), loadScript('landing/title.js'), loadScript('landing/trail.js')]).catch(function (e) { console.warn('keo: the start page is drawn without its water, title or trail (' + (e && e.message || e) + ')'); });
     return Promise.all([loadStyle(), extras]).then(function () {
       var root = document.createElement('div');
       root.className = 'kl-root';
-      root.innerHTML = '<canvas class="kl-water" aria-hidden="true"></canvas>' + TEMPLATE;
+      root.innerHTML = '<canvas class="kl-water" aria-hidden="true"></canvas>' + TEMPLATE + '<canvas class="kl-trail" aria-hidden="true" data-active-sparkles="0"></canvas>';
       root.addEventListener('click', function (e) {
         var a = e.target.closest && e.target.closest('[data-kl-act]');
         if (a) {
@@ -299,6 +307,7 @@
       window.addEventListener('resize', layout);
       if (window.keoLandingWater) state.water = keoLandingWater.create(root.querySelector('.kl-water'), { theme: state.theme });
       if (window.keoLandingTitle) state.title = keoLandingTitle.create(root.querySelector('.kl-title'), root.querySelector('.kl-title-canvas'), { theme: function () { return state.theme; }, scale: function () { return state.scale; } });
+      if (window.keoLandingTrail) state.trail = keoLandingTrail.create(root.querySelector('.kl-trail'), { theme: function () { return state.theme; } });
       mountSky();
       mountMap();
       mountPod();

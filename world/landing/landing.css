@@ -77,10 +77,16 @@
 .kl-theme svg { color: #facc15; }
 .kl-root[data-theme="night"] .kl-theme svg { color: #ffe08a; }
 
-/* The sky widget is the kernel's own element, which places itself in the corner with its own inline style; this puts it in the middle of
-   the row as a slim pill (the rules are !important only because the inline style would win otherwise) */
-.kl-root .lively-skywidget { left: 50% !important; top: 16px !important; width: 360px !important; height: 52px !important; margin-left: -180px !important; padding: 6px 14px !important;
-  border-radius: 14px !important; font: 600 15px/1.25 'Jost', system-ui, sans-serif !important; border: 1px solid var(--kl-tool-edge); box-shadow: 0 10px 24px -14px var(--kl-panel-shadow); }
+/* The sky widget is the kernel's own element, which places itself in the corner and paints itself from the real sun (dark at night,
+   blue by day, whatever this page's switch says); here it is a pill in the middle of the top row, painted like the switch beside it, so it
+   is light in the day colouring and dark in the night one. The rules are !important only because the element's inline style would win
+   otherwise. The words and the moon, sun and planet signs are the kernel's. */
+.kl-root .lively-skywidget { left: 50% !important; top: 18px !important; width: auto !important; height: 46px !important; margin: 0 !important; padding: 0 20px !important; transform: translateX(-50%);
+  display: flex !important; align-items: center !important; justify-content: center !important; white-space: nowrap; border-radius: 12px !important;
+  font: 500 16px/1 'Jost', system-ui, sans-serif !important; font-variant-numeric: tabular-nums; letter-spacing: 0.005em;
+  background-color: var(--kl-tool) !important; color: var(--kl-tool-text) !important; border: 1px solid var(--kl-tool-edge);
+  -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); box-shadow: 0 10px 24px -14px var(--kl-panel-shadow); transition: border-color .2s ease, background-color .2s ease, color .2s ease; }
+.kl-root .lively-skywidget:hover { border-color: var(--kl-door); }
 
 /* The Webputer mark: slanted pink paper tape with the name printed on it, over the water at the top left */
 .kl-tape { position: absolute; z-index: 5; left: 34px; top: 62px; display: inline-flex; align-items: center; justify-content: center; padding: 14px 40px; transform: rotate(-17deg); transform-origin: center; pointer-events: none; }
@@ -98,7 +104,11 @@
 .kl-root[data-theme="day"] .kl-title { -webkit-text-stroke-color: #db2777; }
 .kl-title.kl-title-drawn { color: transparent; -webkit-text-stroke: 0 transparent; }
 .kl-last { position: relative; display: inline-block; }
-.kl-star { position: absolute; top: -0.55em; left: 0.1em; width: 0.62em; height: 0.62em; transform: rotate(18deg); pointer-events: none; filter: drop-shadow(0 2px 3px rgba(2, 8, 22, 0.35)); }
+/* the star sits above the last letter, a little to the right, and is tipped (the design has it over the e of "future") */
+.kl-star { position: absolute; top: -0.36em; left: 0.12em; width: 0.62em; height: 0.62em; transform: rotate(38deg); pointer-events: none; filter: drop-shadow(0 2px 3px rgba(2, 8, 22, 0.35)); }
+
+/* The sparkle trail: the whole window, over the stage, never in the way of a click (landing/trail.js) */
+.kl-trail { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; pointer-events: none; z-index: 2; }
 
 /* The map band: the kernel's own element is placed inside this slot */
 .kl-map-slot { position: relative; z-index: 1; flex: none; margin: 0 24px; height: 292px; }
