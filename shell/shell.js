@@ -61,6 +61,67 @@
     });
   }
 
+  // How a host takes in new names, read BEFORE a person is asked to claim there (keo-hostclient.js registration: one plain GET, no passkey), so that a host which is
+  // closed is said in words before any question or passkey, and a host that decides by approval is said in the question. -> 'open' | 'approval' | 'closed', or
+  // null when the host does not say (an older host, one that is down, or one that answers wrongly: the claim itself then tells what happened). A name this device
+  // already holds at that address is a refresh, which the host never holds up, so it gets 'refresh' whatever the host says.
+  // It must not be used to decide whether a host WILL take a claim: the host's own rules do that when the claim arrives.
+  function admissionOf(host, address) {
+    var hc = window.keoHostClient;
+    return hc.records().then(function (list) { return list.some(function (x) { return x.address === address && x.status === 'active'; }); }, function () { return false; }).then(function (held) {
+      if (held) return 'refresh';
+      return hc.registration({ host: host }).then(function (r) { return r.registration; }, function () { return null; });
+    });
+  }
+  var APPROVAL_NOTE = ' This host asks the hosts who run it before it gives out a name, so your request waits for their answer.';
+  var shortOf = function (did) { return did.length > 26 ? did.slice(0, 16) + '...' + did.slice(-6) : did; };
+
+  // Running a host (keo-hostclient.js admin; keo-server lib/admin.js). The world can only ASK: this page checks every field as the host does, puts the question to
+  // the person, worded from what it checked itself, and only then sends one signed request. A READ is asked about only when the passkey would be asked for it (no
+  // certificate for that host held yet in this session): later reads are silent, as they send nothing new. A WRITE and the claim of a host always ask. Nobody needs a
+  // name on a host to run it, so there is no gate on names here; the host says no, in its words, to anybody who is not one of the people who run it. The world is
+  // given the host's answer as plain data (names, states, other people's identities where an admin needs them) and never a key, a certificate or a statement.
+  var ADMIN_WORLD_OPS = { 'host.admin.me': 'me', 'host.admin.claim': 'claim', 'host.admin.policy': 'set-policy', 'host.admin.requests': 'requests', 'host.admin.decide': 'decide',
+    'host.admin.names': 'names', 'host.admin.admins': 'admins', 'host.admin.add': 'add-admin', 'host.admin.remove': 'remove-admin' };
+  var POLICY_WORDS = { open: 'Anybody may be given a name there.', approval: 'New people wait until the hosts who run it say yes.', closed: 'Nobody new is given a name.' };
+  var READ_WORDS = { me: 'whether you run it', requests: 'who is asking for a name', names: 'which names it has given out', admins: 'who runs it' };
+  function adminQuestion(op, host, f, holds) {
+    var tail = ' Your passkey is asked once to vouch for this device to that host.', sure = 'The world you are in asked for this. If you did not just ask for it yourself, choose Cancel. ';
+    if (READ_WORDS[op]) {
+      if (holds) return null;
+      return { title: 'Look at how ' + host + ' is run?', yes: 'Look', no: 'Cancel', safe: true,
+        text: sure + 'keo sends the host ' + host + ' a signed request that asks, in your name, ' + READ_WORDS[op] + '.' + tail + ' The host learns which identity is asking, and answers only the people who run it. Nothing is changed.' };
+    }
+    if (op === 'claim') return { title: 'Become the owner of ' + host + '?', yes: 'Become the owner', no: 'Cancel', safe: true,
+      text: sure + 'keo sends the host ' + host + ' a signed request with the one-time code you typed, to make this identity the owner of the host. The owner decides who is let in and who else helps run it.' + tail };
+    if (op === 'set-policy') return { title: 'Change how ' + host + ' takes in new names?', yes: 'Change it', no: 'Cancel', safe: true,
+      text: sure + 'keo sends the host ' + host + ' a signed request to set it to "' + f.policy + '". ' + POLICY_WORDS[f.policy] + ' Names already given are not touched. You can change it back.' + tail };
+    if (op === 'decide') return { title: (f.accept ? 'Say yes to' : 'Turn down') + ' the request for the name ' + f.name + ' on ' + host + '?', yes: f.accept ? 'Say yes' : 'Turn it down', no: 'Cancel', safe: f.accept,
+      text: sure + 'keo sends the host ' + host + ' a signed request that ' + (f.accept ? 'accepts' : 'turns down') + ' the request of ' + shortOf(f.target) + ' for the name ' + f.name + '. ' +
+        (f.accept ? 'They are then able to claim it, by asking again.' : 'They are told so if they ask again.') + tail };
+    if (op === 'add-admin') return { title: 'Let ' + (f.name !== undefined ? f.name : shortOf(f.target)) + ' help run ' + host + '?', yes: 'Add', no: 'Cancel', safe: true,
+      text: sure + 'keo sends the host ' + host + ' a signed request that makes ' + (f.name !== undefined ? 'the identity holding the name ' + f.name + ' there' : 'the identity ' + shortOf(f.target)) + ' one of the people who run it. They can then decide who is let in. Only you, as the owner, can take them off again.' + tail };
+    return { title: 'Stop ' + (f.name !== undefined ? f.name : shortOf(f.target)) + ' helping run ' + host + '?', yes: 'Take off', no: 'Cancel',
+      text: sure + 'keo sends the host ' + host + ' a signed request that takes ' + (f.name !== undefined ? 'the identity holding the name ' + f.name + ' there' : 'the identity ' + shortOf(f.target)) + ' off the people who run it. Their names and the constellations they made stay as they are.' + tail };
+  }
+  function hostAdmin(op, a) {
+    var hc = window.keoHostClient;
+    a = a || {};
+    var host = typeof a.host === 'string' ? a.host.trim().toLowerCase() : a.host;
+    var bad = hc.hostError(host), inp = bad ? null : hc.adminInput(op, a);
+    if (bad || inp.error) return Promise.reject(new Error(bad || inp.error));
+    return window.keoIdentity.current().then(function (s) {
+      if (!s) throw new Error('Sign in first.');
+      var q = adminQuestion(op, host, inp.fields, hc.holdsCertificate(host));
+      if (!q) return true;
+      q.did = s.did; q.label = s.label;
+      return window.keoConfirm.ask(q);
+    }).then(function (yes) {
+      if (!yes) throw new Error('Not done: it was not confirmed.');
+      return hc.admin(Object.assign({ op: op, host: host }, inp.fields));
+    });
+  }
+
   var OPS = {
     init: function () {
       // The overlay is read-only for the world: this is the only way it gets one, and no op writes it. If it cannot be read the
@@ -226,16 +287,24 @@
       var hc = window.keoHostClient, name = hc.canonicalName(a.name), host = typeof a.host === 'string' ? a.host.trim().toLowerCase() : a.host;
       var bad = hc.nameError(name) || hc.hostError(host);
       if (bad) return Promise.reject(new Error(bad));
-      return window.keoIdentity.current().then(function (s) {
-        if (!s) throw new Error('Sign in first.');
-        return window.keoConfirm.ask({
-          title: 'Claim the webID ' + name + '@' + host + '?', did: s.did, label: s.label, yes: 'Claim', no: 'Cancel', safe: true,
-          // The shell cannot tell a person's press from a world acting alone, so it says who asked and what to do when that was not the person.
-          text: 'The world you are in asked for this. If you did not just press Claim, press Cancel. The host ' + host + ' is sent the public record of your identity and a signed request for the webID ' + name + '@' + host + ', and your passkey is asked once to vouch for this device to that host. The host may refuse it. Nothing else is sent.'
+      // What the host says about taking new names is read first (a plain GET, no passkey): a closed host is said before any question; an approval host is said in it.
+      return admissionOf(host, name + '@' + host).then(function (policy) {
+        if (policy === 'closed') throw new Error(hc.closedText(host));
+        return window.keoIdentity.current().then(function (s) {
+          if (!s) throw new Error('Sign in first.');
+          return window.keoConfirm.ask({
+            title: 'Claim the webID ' + name + '@' + host + '?', did: s.did, label: s.label, yes: 'Claim', no: 'Cancel', safe: true,
+            // The shell cannot tell a person's press from a world acting alone, so it says who asked and what to do when that was not the person.
+            text: 'The world you are in asked for this. If you did not just press Claim, press Cancel. The host ' + host + ' is sent the public record of your identity and a signed request for the webID ' + name + '@' + host + ', and your passkey is asked once to vouch for this device to that host. The host may refuse it. Nothing else is sent.' + (policy === 'approval' ? APPROVAL_NOTE : '')
+          });
         });
       }).then(function (yes) {
         if (!yes) throw new Error('Not claimed: it was not confirmed.');
         return hc.claim({ name: name, host: host });
+      }).then(function (r) {
+        // A host that decides by approval holds the request and has given nothing yet: said as it is, never as a webID the person now holds.
+        if (r && r.pending) { var e = new Error(hc.pendingText(r.address, host)); e.name = 'HostPending'; throw e; }
+        return r;
       });
     },
     // LEAVING a name (keo-hostclient.js release; the op and the function keep their older name, "release", until the `moved` ending is built and they
@@ -271,13 +340,15 @@
       if (!bad && newHost === oldHost) bad = 'That is the same host. A name moves to another host.';
       if (bad) return Promise.reject(new Error(bad));
       var to = newName + '@' + newHost;
-      return Promise.all([window.keoIdentity.current(), hc.records().catch(function () { return null; })]).then(function (both) {
-        var s = both[0];
+      return Promise.all([window.keoIdentity.current(), hc.records().catch(function () { return null; }), admissionOf(newHost, to)]).then(function (both) {
+        var s = both[0], policy = both[2];
         if (!s) throw new Error('Sign in first.');
         if (both[1] && !both[1].some(function (x) { return x.address === address; })) throw new Error('This device holds no record of ' + address + '.');
+        if (policy === 'closed') throw new Error(hc.closedText(newHost));
         return window.keoConfirm.ask({
           title: 'Move the webID ' + address + ' to ' + to + '?', did: s.did, label: s.label, yes: 'Move', no: 'Cancel',
-          text: 'The world you are in asked for this. If you did not just press Move, press Cancel. The host ' + newHost + ' is sent the public record of your identity and a signed request for the webID ' + to + ', and then the host ' + oldHost + ' is told, with a signed request, that ' + address + ' moved to ' + to + '. Your passkey is asked up to twice, once for each host. After the move ' + address + ' stops working and points to ' + to + '; nobody else is ever given it, and only you may take it again. Either host may refuse. If the second one does, you hold both webIDs until you try again.'
+          text: 'The world you are in asked for this. If you did not just press Move, press Cancel. The host ' + newHost + ' is sent the public record of your identity and a signed request for the webID ' + to + ', and then the host ' + oldHost + ' is told, with a signed request, that ' + address + ' moved to ' + to + '. Your passkey is asked up to twice, once for each host. After the move ' + address + ' stops working and points to ' + to + '; nobody else is ever given it, and only you may take it again. Either host may refuse. If the second one does, you hold both webIDs until you try again.' +
+            (policy === 'approval' ? ' The host ' + newHost + ' asks the hosts who run it before it gives out a name: if they have not said yes yet, your request waits and nothing changes for ' + address + '.' : '')
         });
       }).then(function (yes) {
         if (!yes) throw new Error('Not moved: it was not confirmed.');
@@ -286,6 +357,21 @@
     },
     // The names this identity holds on hosts, as the hosts last said (public data: no key, no log). Signed in only.
     'host.records': function () { return window.keoHostClient.records(); },
+    // How a host takes in new names (open, approval or closed): one plain GET of its public page, no question, no passkey, nothing kept; the host's own word,
+    // read strictly. Signed in only. The host applies its rule itself when a claim arrives.
+    'host.registration': function (a) { return window.keoHostClient.registration({ host: a && a.host }); },
+    // The hosts this device already knows of, for a screen to offer when a person is to pick one: where they hold a name and where they have a constellation.
+    // Names only; no network. A person may type any other host: nobody needs a name on a host to run it. Signed in only.
+    'host.known': function () {
+      return window.keoHostClient.records().then(function (names) {
+        return window.keoCxList.list().then(function (groups) { return groups; }, function () { return []; }).then(function (groups) {
+          var seen = {};
+          names.forEach(function (n) { seen[n.host] = true; });
+          groups.forEach(function (g) { if (g && typeof g.host === 'string') seen[g.host] = true; });
+          return Object.keys(seen).filter(function (h) { return window.keoHostClient.hostError(h) === null; }).sort();
+        });
+      });
+    },
     // The Constellations screen (keo-cxview.js). The world is handed addresses, states and sentences ONLY: never a key, a key change, a copy or the
     // secret. Signed in only. `cx.list` and `cx.notice` read nothing that asks for a passkey; the status is worked out without the account secret.
     'cx.list': function () { return window.keoCxView.survey(0); },
@@ -564,6 +650,8 @@
     // The vault asked to be shown (its "Unlock with passkey" button needs a click inside its own frame), or hidden again.
     'vault.frame': function (a) { vault.classList.toggle('shown', !!a.shown); return true; }
   };
+  // The ops that run a host: one op for each thing the host's admin route does (ADMIN_WORLD_OPS), each naming its fields, none a way to send the host anything else.
+  Object.keys(ADMIN_WORLD_OPS).forEach(function (k) { OPS[k] = function (a) { return hostAdmin(ADMIN_WORLD_OPS[k], a); }; });
 
   // For code in THIS page that reloads it on the person's own click (the link dialog): asks the world to lift its exit warning and
   // resolves when it says it has (op 'exit.ready'), so the reload does not raise the browser's "Leave site?" prompt. The timer is only

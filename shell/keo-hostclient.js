@@ -32,6 +32,12 @@
 // MOVING a name to another host is a claim on the new host followed by a statement to the old one (purpose keo-host-move, carrying `to`,
 // sent to /handles/move) that makes the old name a signed pointer; see `move`. The old host's answer must say `moved` and name that address.
 //
+// A HOST THAT DECIDES BY APPROVAL answers a claim 202 { ok, pending, name, address } and holds the request: `claim` resolves { pending: true, address, host, name } and keeps
+// NOTHING (no record, no pin); the person asks again once the people who run the host have said yes, and that claim gets the record. `move` stops there and leaves the old
+// name as it was. `registration` reads how a host takes in names (open, approval, closed) before a person is asked; the shell uses it so a closed host is said before any prompt.
+//
+// RUNNING A HOST (`admin`): the people who run a host (keo-server lib/admin.js) act by one signed statement per call, made as a claim is; see the section on it below.
+//
 // NOT HERE: a screen, one prompt for a list of hosts (a certificate here names one host), the mailbox.
 (function (root) {
   'use strict';
@@ -336,6 +342,15 @@
     // 3. the claim
     var r = await post(origin + '/handles', st);
 
+    // 3b. A host that takes new names by approval answers 202 { ok, pending, name, address } and holds the request: there is no record yet, so nothing is judged or
+    //     kept, and the host's key is not pinned (nothing signed by it was seen). The person asks again once the admins have said yes (the host then answers with
+    //     the record). Only exactly that answer is a pending one; a 202 of any other shape is not believed.
+    if (r.status === 202) {
+      var pb = r.body;
+      if (pb.pending !== true || pb.name !== name || pb.address !== name + '@' + host || pb.record !== undefined) throw fail('The host\'s answer is not a reply to a claim as a keo host gives it. The host may hold the request all the same.');
+      return { pending: true, address: name + '@' + host, host: host, name: name };
+    }
+
     // 4. judge the answer, then keep it. A host that answered with something that does not check out has still taken the name on its side.
     var att = await judge(r.body.record, { host: host, name: name, did: s.did, hello: hello, hostKey: hostKey });
     // The claim kept is the one THIS device sent, not whatever the host handed back with its record: the record's claim hash was checked against it.
@@ -408,6 +423,8 @@
     await checkedHostKey(s, newHost, newOrigin);
 
     var moved = await claim({ name: newName, host: newHost });          // a refusal here leaves everything as it was
+    // A new host that waits for its admins has not given the name: the old host must NOT be told the name moved (it would point at a name nobody holds).
+    if (moved.pending) throw fail(pendingText(to, newHost) + ' ' + address + ' is as it was.', { name: 'HostPending', pending: true });
 
     var told = 'You now hold ' + to + ', and ' + address + ' is still yours too. ';
     var st, r, att;
@@ -426,6 +443,13 @@
       return { address: address, to: to, status: 'moved', seq: att.seq, moved: moved };
     });
   }
+
+  // The words for a claim that is waiting for the people who run the host, and for a host that is not taking new names. One place, so the shell's question and
+  // the answer a person reads say the same thing.
+  function pendingText(address, host) {
+    return 'Your request for ' + address + ' is waiting. The hosts who run ' + host + ' need to say yes first. We cannot tell you when they have, so please come back later and ask for it again.';
+  }
+  function closedText(host) { return host + ' is not taking new names at the moment. Please try again another time.'; }
 
   // The names this identity holds, as the host last said (public data only). No network.
   function records() {
@@ -570,8 +594,153 @@
     return { address: host + '/c/' + name, listed: args.listed };
   }
 
+  // ---- HOW A HOST TAKES IN NEW NAMES, and RUNNING A HOST (keo-server lib/admin.js)
+  // `registration` is one plain GET of the host's public /registration: no certificate, no statement, no passkey, nothing kept, the host's key not checked. The answer is
+  // the host's own word and is for a person to read before a click; the host's rule is applied by the host when a claim arrives, whatever it said here.
+  // `admin` is ONE signed statement (purpose keo-host-admin, the fields `op` and the op's own) to POST /admin, made as a claim is: this device's key, a certificate that
+  // names THIS host (one passkey prompt, none while the session already holds one), and only to a host whose key is the pinned one. The host decides who may do what
+  // (nobody needs a name there to be an admin); the answer carries no signature, so it is read strictly, each op's answer rebuilt field by field and compared with what
+  // was asked, and nothing is pinned from it. The target of an op is `target` (an identity) or `name`, never `did`: `did` in a statement is the one who signs.
+  // The answers hold other people's identities (public, and an admin needs them to say whom a request is from); never a key, a certificate or a statement.
+  var ADMIN_PURPOSE = 'keo-host-admin', POLICIES = ['open', 'approval', 'closed'];
+  var CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ', CODE_LEN = 20, REQUESTS_MAX = 200, NAMES_MAX = 100, ADMINS_MAX = 20;
+  var NAME_STATUSES = ['active', 'released', 'moved'], REQUEST_STATUSES = ['pending', 'approved', 'declined'];
+  // A one-time code as the host reads it (admin.js normalizeCode: capitals, dashes and spaces dropped, O read as 0, I and L as 1): the normal form, or null.
+  function normalizeCode(s) {
+    if (typeof s !== 'string' || s.length > 64) return null;
+    var t = s.toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+    return t.length === CODE_LEN && t.split('').every(function (c) { return CODE_ALPHABET.indexOf(c) >= 0; }) ? t : null;
+  }
+  var isDid = function (x) { return typeof x === 'string' && x.length <= 200 && !!kd.parseDid(x); };
+  var isIso = function (x) { return typeof x === 'string' && x.length <= 40 && Date.parse(x) > 0; };
+  var whole = function (n, max) { return typeof n === 'number' && n >= 0 && n === Math.floor(n) && n <= max; };
+  var ADMIN_OPS = { me: false, claim: true, 'set-policy': true, requests: false, decide: true, names: false, admins: false, 'add-admin': true, 'remove-admin': true };   // op -> writes?
+
+  // What an op is given, checked the way the host checks it: { fields } (what goes into the statement) or { error } (a sentence). Used by `admin` and by the shell
+  // before it puts a question, so nobody is asked about something the host would refuse for its shape.
+  function adminInput(op, a) {
+    a = a || {};
+    if (!Object.prototype.hasOwnProperty.call(ADMIN_OPS, op)) return { error: 'That is not something an admin can ask.' };
+    if (op === 'me' || op === 'requests' || op === 'admins') return { fields: {} };
+    if (op === 'claim') {
+      var code = normalizeCode(a.code);
+      return code ? { fields: { code: code } } : { error: 'That is not a code of the kind a host prints: twenty letters and digits, such as ABCDE-12345-FGHJK-MNPQR.' };
+    }
+    if (op === 'set-policy') return POLICIES.indexOf(a.policy) >= 0 ? { fields: { policy: a.policy } } : { error: 'Say open, approval or closed.' };
+    if (op === 'decide') {
+      var name = canonicalName(a.name);
+      if (!isDid(a.target) || typeof name !== 'string' || nameError(name) || typeof a.accept !== 'boolean') return { error: 'Say whose request, which name, and accept true or false.' };
+      return { fields: { target: a.target, name: name, accept: a.accept } };
+    }
+    if (op === 'names') {
+      var f = {};
+      if (a.after !== undefined && a.after !== null && a.after !== '') { if (typeof a.after !== 'string' || !/^[a-z0-9-]{1,32}$/.test(a.after)) return { error: 'That is not a place in the list.' }; f.after = a.after; }
+      if (a.limit !== undefined && a.limit !== null) { if (!Number.isInteger(a.limit) || a.limit < 1 || a.limit > NAMES_MAX) return { error: 'A page of names holds 1 to ' + NAMES_MAX + '.' }; f.limit = a.limit; }
+      return { fields: f };
+    }
+    // add-admin, remove-admin: one of `target` and `name`
+    var has = a.target !== undefined && a.target !== null, hasName = a.name !== undefined && a.name !== null;
+    if (has === hasName) return { error: 'Say who: a name there, or an identity, not both.' };
+    if (has) return isDid(a.target) ? { fields: { target: a.target } } : { error: 'That is not an identity.' };
+    var n = canonicalName(a.name);
+    return typeof n === 'string' && !nameError(n) ? { fields: { name: n } } : { error: typeof n === 'string' ? nameError(n) : 'A name is text.' };
+  }
+
+  // The host's answer to each op, rebuilt from checked parts (never the host's own object) and compared with what was asked. Each returns the plain data the world gets.
+  var ADMIN_OUT = {
+    me: function (b, host) {
+      var role = b.role;
+      if (b.host !== host || typeof b.claimable !== 'boolean' || (role !== null && role !== 'admin' && role !== 'owner')) return null;
+      if (role === null ? b.registration !== undefined : POLICIES.indexOf(b.registration) < 0) return null;
+      if (role === 'owner' && b.claimable) return null;
+      var out = { host: host, role: role, claimable: b.claimable };
+      if (role !== null) out.registration = b.registration;
+      return out;
+    },
+    claim: function (b, host) { return b.role === 'owner' ? { host: host, role: 'owner' } : null; },
+    'set-policy': function (b, host, f) { return b.registration === f.policy ? { host: host, registration: f.policy } : null; },
+    requests: function (b, host) {
+      if (POLICIES.indexOf(b.registration) < 0 || !Array.isArray(b.requests) || b.requests.length > REQUESTS_MAX || !whole(b.total, 1e9) || b.total < b.requests.length) return null;
+      var rows = [];
+      for (var i = 0; i < b.requests.length; i++) {
+        var x = b.requests[i];
+        if (!x || typeof x !== 'object' || !isDid(x.target) || typeof x.name !== 'string' || nameError(x.name) || REQUEST_STATUSES.indexOf(x.status) < 0 || !isIso(x.time)) return null;
+        rows.push({ target: x.target, name: x.name, status: x.status, time: x.time });
+      }
+      return { host: host, registration: b.registration, total: b.total, requests: rows };
+    },
+    decide: function (b, host, f) { return b.target === f.target && b.name === f.name && b.status === (f.accept ? 'approved' : 'declined') ? { host: host, target: f.target, name: f.name, status: b.status } : null; },
+    names: function (b, host, f) {
+      if (!Array.isArray(b.entries) || b.entries.length > (f.limit || NAMES_MAX)) return null;
+      var rows = [], last = f.after || '';
+      for (var i = 0; i < b.entries.length; i++) {
+        var x = b.entries[i];
+        // in name order and after the place asked for: a host that sends more than it was asked for is not believed
+        if (!x || typeof x !== 'object' || typeof x.name !== 'string' || nameError(x.name) || !(x.name > last) || !isDid(x.target) || NAME_STATUSES.indexOf(x.status) < 0 || !isIso(x.time)) return null;
+        last = x.name;
+        rows.push({ name: x.name, target: x.target, status: x.status, time: x.time });
+      }
+      if (b.next !== null && !(typeof b.next === 'string' && rows.length > 0 && b.next === last)) return null;
+      return { host: host, entries: rows, next: b.next };
+    },
+    admins: function (b, host) {
+      if (!Array.isArray(b.admins) || b.admins.length > ADMINS_MAX || b.admins.length < 1) return null;
+      var rows = [], owners = 0, seen = {};
+      for (var i = 0; i < b.admins.length; i++) {
+        var x = b.admins[i];
+        if (!x || typeof x !== 'object' || !isDid(x.target) || (x.role !== 'admin' && x.role !== 'owner') || !isIso(x.added) || seen[x.target]) return null;
+        seen[x.target] = true; if (x.role === 'owner') owners++;
+        rows.push({ target: x.target, role: x.role, added: x.added });
+      }
+      return owners === 1 ? { host: host, admins: rows } : null;
+    },
+    'add-admin': function (b, host, f) { return (f.target ? b.target === f.target : isDid(b.target)) && (b.role === 'admin' || b.role === 'owner') ? { host: host, target: b.target, role: b.role } : null; },
+    'remove-admin': function (b, host, f) { return (f.target ? b.target === f.target : isDid(b.target)) && b.role === null ? { host: host, target: b.target, role: null } : null; }
+  };
+
+  async function registration(args) {
+    await signedIn();
+    var host = typeof (args && args.host) === 'string' ? args.host.trim().toLowerCase() : args && args.host;
+    var e = hostError(host);
+    if (e) throw fail(e);
+    var r = await request(originOf(host) + '/registration');
+    var b = r.body;
+    if (!r.ok || !b || typeof b !== 'object' || b.ok !== true || b.host !== host || POLICIES.indexOf(b.registration) < 0) throw fail('That host did not say how it takes in new names as a keo host does.');
+    return { host: host, registration: b.registration };
+  }
+
+  // args: { op, host, ...the op's fields (see adminInput), via? (for code in this page only, as for claim) } -> the op's answer (ADMIN_OUT), or rejects with a sentence
+  // (`e.status` is the host's HTTP status when it answered: 403 for somebody who is not an admin, and so on). A WRITE whose answer does not check out may still have been taken.
+  async function admin(args) {
+    var s = await signedIn();
+    args = args || {};
+    var op = args.op, host = typeof args.host === 'string' ? args.host.trim().toLowerCase() : args.host;
+    if (typeof op !== 'string' || !Object.prototype.hasOwnProperty.call(ADMIN_OPS, op)) throw fail('That is not something an admin can ask.');
+    var e = hostError(host);
+    if (e) throw fail(e);
+    var inp = adminInput(op, args);
+    if (inp.error) throw fail(inp.error);
+    if (args.via !== undefined && args.via !== 'inception') throw fail('That kind of certificate is not known.');
+    var origin = originOf(host);
+    await checkedHostKey(s, host, origin);      // nothing is sent to a host whose key is not the one pinned
+    var st = await statementWith(s, origin, ADMIN_PURPOSE, Object.assign({ op: op }, inp.fields), args.via);
+    var r = await post(origin + '/admin', st);
+    var out = r.body && typeof r.body === 'object' ? ADMIN_OUT[op](r.body, host, inp.fields) : null;
+    if (!out) throw fail('That host did not answer as a keo host does.' + (ADMIN_OPS[op] ? ' The host may have done it all the same.' : ''));
+    return out;
+  }
+
+  // Whether this session already holds a certificate for the host, so that an admin call would not ask the passkey. No network.
+  function holdsCertificate(host) {
+    var s = root.keoIdentity.sessionWorldKey();
+    if (!s || hostError(host) !== null) return false;
+    var have = certs[s.did + '|' + originOf(host)];
+    return !!have && Date.parse(have.exp) - Date.now() > REUSE_MS;
+  }
+
   root.keoHostClient = {
     claim: claim, release: release, move: move, records: records, readConstellation: readConstellation, sendEvent: sendEvent, lookup: lookup, search: search, listed: listed, setListing: setListing,
+    registration: registration, admin: admin, adminInput: adminInput, holdsCertificate: holdsCertificate, pendingText: pendingText, closedText: closedText,
     nameError: nameError, canonicalName: canonicalName, hostError: hostError, originOf: originOf,
     // Removes what this device kept for an identity (it needs no key). Not a way to leave a name: the host still holds it for them.
     purge: function (did) {
