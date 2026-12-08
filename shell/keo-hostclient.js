@@ -535,8 +535,43 @@
     return { host: host, q: q, entries: out, next: next };
   }
 
+  // ---- WHETHER A CONSTELLATION IS LISTED on its host, and putting it in the host's list or taking it out (keo-server GET /c/<name> says `listed`; POST /c/<name>/listing
+  //      takes the owner's statement). `listed` is one plain GET of the public summary, like `lookup`: nothing signed, kept or asked of the person. `setListing` is
+  //      a statement made as a claim is (this device's key, a certificate that names THIS host: one passkey prompt, none while the session holds one), sent only to a
+  //      host whose key is the one pinned; the host answers { ok, name, listed } with no signature of its own, so the answer is checked against what was asked and
+  //      nothing is pinned from it (a constellation's owner has already had the host's signed receipt, which pins it). The host decides who may: an owner only.
+  var LISTING_PURPOSE = 'keo-cx-listing';
+  async function listed(args) {
+    await signedIn();
+    var name = canonicalName(args && args.name), host = typeof (args && args.host) === 'string' ? args.host.trim().toLowerCase() : args && args.host;
+    var e = hostError(host) || nameError(name);
+    if (e) throw fail(e);
+    var r = await request(originOf(host) + '/c/' + encodeURIComponent(name));
+    if (r.status === 404) throw fail('There is no such constellation on that host.', { notFound: true });
+    var b = r.body;
+    if (!r.ok || !b || typeof b !== 'object' || b.ok !== true || b.name !== name) throw fail('That host did not describe the constellation as a keo host does.');
+    if (typeof b.listed !== 'boolean') throw fail('That host does not say whether it lists constellations.');
+    return b.listed;
+  }
+  // args: { host, name, listed (true or false), via? (for code in this page only, as for claim) } -> { address, listed }
+  async function setListing(args) {
+    var s = await signedIn();
+    args = args || {};
+    var name = canonicalName(args.name), host = typeof args.host === 'string' ? args.host.trim().toLowerCase() : args.host;
+    var e = nameError(name) || hostError(host);
+    if (e) throw fail(e);
+    if (args.listed !== true && args.listed !== false) throw fail('Say whether to list it or take it off the list.');
+    if (args.via !== undefined && args.via !== 'inception') throw fail('That kind of certificate is not known.');
+    var origin = originOf(host);
+    await checkedHostKey(s, host, origin);
+    var st = await statementWith(s, origin, LISTING_PURPOSE, { name: name, listed: args.listed }, args.via);
+    var r = await post(origin + '/c/' + encodeURIComponent(name) + '/listing', st);
+    if (r.body.name !== name || r.body.listed !== args.listed) throw fail("The host's answer does not say what was asked. The host may have taken it all the same.");
+    return { address: host + '/c/' + name, listed: args.listed };
+  }
+
   root.keoHostClient = {
-    claim: claim, release: release, move: move, records: records, readConstellation: readConstellation, sendEvent: sendEvent, lookup: lookup, search: search,
+    claim: claim, release: release, move: move, records: records, readConstellation: readConstellation, sendEvent: sendEvent, lookup: lookup, search: search, listed: listed, setListing: setListing,
     nameError: nameError, canonicalName: canonicalName, hostError: hostError, originOf: originOf,
     // Removes what this device kept for an identity (it needs no key). Not a way to leave a name: the host still holds it for them.
     purge: function (did) {

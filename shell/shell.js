@@ -321,6 +321,34 @@
       a = a || {};
       return window.keoHostClient.search({ host: a.host, q: a.q, after: a.after });
     },
+    // Whether a constellation is in its host's list, and putting it there or taking it out (the owner's choice: nothing is listed unless its owner says so).
+    //   { address }            -> { address, listed }   one plain GET of the host's public summary; nothing asked of the person, nothing kept
+    //   { address, listed }    -> { address, listed }   the shell's own question first, then a signed request to the host; refused in words BEFORE the question unless
+    //                                                  the person is an owner of it (the host says no too); the passkey is asked at most once for the host
+    'cx.listing': function (a) {
+      var v = window.keoCxView, hc = window.keoHostClient, p = v.parse(a && a.address), on = a && a.listed;
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      if (on === undefined || on === null) return hc.listed({ host: p.host, name: p.name }).then(function (l) { return { address: p.address, listed: l }; });
+      if (on !== true && on !== false) return Promise.reject(new Error('Say whether to list it or take it off the list.'));
+      return v.survey(0).then(function (view) {
+        var row = (view.rows || []).filter(function (r) { return r.address === p.address; })[0];
+        if (!row) throw new Error(p.address + ' is not on your list.');
+        if (row.role !== 'owner') throw new Error('Only the owner of a constellation can list it or take it off the list.');
+        return window.keoIdentity.current().then(function (s) {
+          if (!s) throw new Error('Sign in first.');
+          return window.keoConfirm.ask({
+            title: (on ? 'List ' : 'Take ') + p.address + (on ? ' on its host?' : ' off the list of its host?'), did: s.did, label: s.label, yes: on ? 'List it' : 'Take it off', no: 'Cancel', safe: true,
+            text: 'The world you are in asked for this. If you did not just press the button, press Cancel. keo sends the host ' + p.host + ' a signed request that ' +
+              (on ? 'puts the constellation ' + p.name + ' in the list of the host. Anyone who searches the list of that host can then see its name, how many people are in it, who may join and whether it is private, and can find its address. You can take it off the list again. '
+                : 'takes the constellation ' + p.name + ' off the list of the host. People who already know its address can still reach it. ') +
+              'Your passkey is asked at most once, to vouch for this device to that host.'
+          });
+        });
+      }).then(function (yes) {
+        if (!yes) throw new Error('Not done: it was not confirmed.');
+        return hc.setListing({ host: p.host, name: p.name, listed: on });
+      });
+    },
     // Taking one off the list: nothing is sent anywhere and the keys already held stay on this device, so there is no question.
     'cx.remove': function (a) { return window.keoCxView.remove(a && a.address); },
     // Opening the keys that wait for the person's passkey. The question comes first (it is also the click the passkey prompt needs); the passkey is

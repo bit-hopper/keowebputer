@@ -589,6 +589,8 @@ const purple = /rgb\(103, ?58, ?183\)/, pink = /rgb\(204, ?0, ?87\)/;
 
       // a friend, and adding them from the card
       await page.evaluate(async (a) => { await window.keoContacts.ensure(); await window.keoContacts.add(a.did, 'Eve'); await window.keoWiki.pin(a.did, a.log); }, { did: E.did, log: E.log });
+      // the presence panel sits over the bottom of the window and a card's buttons can lie under it: bring the card to the top of the list first, so a real click lands on the button
+      await frame.evaluate(([src, addr]) => { const w = (new Function('return ' + src))(); const c = w.targetMorph.renderContext().shapeNode.querySelector('[data-lcx=row][data-address="' + addr + '"]'); if (c) c.scrollIntoView({ block: 'start' }); }, [WIN, A('club')]);
       await clickSel(page, frame, rowSel(A('club'), 'invite'));
       w = await until(async () => { const r = await readWin(frame); return r && r.friendsOpen ? r : null; }, 8000);
       check('"Add a friend" lists the friends the person added in the window, under the card, by the name they gave', !!w && w.friends.join() === 'Eve', w && w.friends);
