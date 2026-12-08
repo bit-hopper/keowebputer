@@ -55,15 +55,61 @@ async function promptCall(n, who, page, fn, arg) {
   return r;
 }
 
+// KEO_LOG=1 turns on logging for a run that has to be understood afterwards (a prompt that failed or never showed the platform authenticator).
+// It changes what is under test a little, and says so: every navigator.credentials call is wrapped by a pass-through that prints when it was
+// called, with what options (algorithms, residentKey, userVerification, whether PRF was asked, how many credentials were allowed), whether the
+// page had focus, how it ended and after how many ms; the page's focus, blur and visibility changes are printed; the page's console warnings
+// and errors are printed; the browser's own log of the passkey code (device/fido and webauthn, written to <profile>/chrome_debug.log) is switched on.
+// Nothing is clicked, typed or changed by it. With KEO_LOG unset nothing here runs.
+const LOG = !!process.env.KEO_LOG;
+const MONITOR = () => {
+  try {
+    if (navigator.credentials && !window.__keomon) {
+      window.__keomon = true;
+      const L = (s) => console.log('[KEOMON] ' + s);
+      ['create', 'get'].forEach((m) => {
+        const orig = navigator.credentials[m].bind(navigator.credentials);
+        navigator.credentials[m] = function (o) {
+          const t0 = Date.now(), pk = o && o.publicKey, sel = pk && pk.authenticatorSelection;
+          L('credentials.' + m + ' CALLED hasFocus=' + document.hasFocus() + ' visibility=' + document.visibilityState + ' timeoutOption=' + (pk && pk.timeout) +
+            ' algs=' + JSON.stringify(pk && pk.pubKeyCredParams && pk.pubKeyCredParams.map((q) => q.alg)) + ' residentKey=' + (sel && sel.residentKey) +
+            ' attachment=' + (sel && sel.authenticatorAttachment) + ' userVerification=' + ((sel && sel.userVerification) || (pk && pk.userVerification)) +
+            ' prf=' + !!(pk && pk.extensions && pk.extensions.prf) + ' rp=' + JSON.stringify((pk && pk.rp && pk.rp.id) || (pk && pk.rpId)) +
+            ' allowCredentials=' + (pk && pk.allowCredentials ? pk.allowCredentials.length : 'none') + ' excludeCredentials=' + (pk && pk.excludeCredentials ? pk.excludeCredentials.length : 'none'));
+          return orig(o).then((r) => {
+            L('credentials.' + m + ' RESOLVED after ' + (Date.now() - t0) + ' ms attachment=' + r.authenticatorAttachment + ' transports=' + JSON.stringify(r.response && r.response.getTransports ? r.response.getTransports() : null));
+            return r;
+          }, (e) => {
+            L('credentials.' + m + ' REJECTED after ' + (Date.now() - t0) + ' ms ' + e.name + ': ' + e.message + ' hasFocus=' + document.hasFocus() + ' visibility=' + document.visibilityState);
+            throw e;
+          });
+        };
+      });
+      if (window === window.top) {
+        window.addEventListener('focus', () => console.log('[KEOMON] window FOCUS'));
+        window.addEventListener('blur', () => console.log('[KEOMON] window BLUR'));
+        document.addEventListener('visibilitychange', () => console.log('[KEOMON] visibility ' + document.visibilityState));
+      }
+    }
+  } catch (e) { console.log('[KEOMON] init failed: ' + e.message); }
+};
+
 async function launch(dir, profile) {
   const p = path.join(WORK, profile);
   fs.rmSync(p, { recursive: true, force: true });
   const ctx = await chromium.launchPersistentContext(p, {
     headless: false, viewport: { width: 1100, height: 760 },
-    args: [`--disable-extensions-except=${dir}`, `--load-extension=${dir}`, '--host-resolver-rules=MAP localhost ~NOTFOUND, MAP 127.0.0.1 ~NOTFOUND'] });
+    args: [`--disable-extensions-except=${dir}`, `--load-extension=${dir}`, '--host-resolver-rules=MAP localhost ~NOTFOUND, MAP 127.0.0.1 ~NOTFOUND']
+      .concat(LOG ? ['--enable-logging', '--v=0', '--vmodule=*/fido/*=2,*/webauthn/*=2,*authenticator*=2'] : []) });
+  if (LOG) await ctx.addInitScript(MONITOR);
   await sleep(2500);
   const page = await ctx.newPage();
   page.on('pageerror', (e) => say('PAGEERROR ' + e.message.slice(0, 200)));
+  if (LOG) {
+    const tag = path.basename(profile);
+    page.on('console', (m) => { const t = m.text(); if (/\[KEOMON\]/.test(t) || m.type() === 'error' || m.type() === 'warning') say('console[' + tag + '] ' + m.type() + ': ' + t.slice(0, 400)); });
+    page.on('framenavigated', (f) => { if (f === page.mainFrame()) say('navigated[' + tag + '] ' + f.url().slice(0, 120)); });
+  }
   return { ctx, page };
 }
 
