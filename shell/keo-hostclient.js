@@ -460,12 +460,13 @@
 
   // ---- READING A CONSTELLATION (keo-cxlog.js does the checking; this is only the part that needs the network, the pin and the person's session)
   // args: { host, name }. Reads the constellation's whole log from its HOME host (not a mirror), checking every receipt against the key PINNED for that host
-  // and every author's statement as keo-cxlog.js says, and resolves { reader, copy(epoch) }:
+  // and every author's statement as keo-cxlog.js says, and resolves { reader, copy(epoch), names(dids) }:
   //   reader   keo-cxlog.js's reader (who is in, the plan, each key change's reason and people, authors' logs: see that file). Plain data; nothing is kept
   //            on disk and nothing is sent to the host but plain GETs (the log is public: no certificate, no statement, no passkey prompt).
   //   copy(n)  fetches THIS identity's copy of key change n with the path that leads it to the root the log holds, and resolves { download } (keo-epoch.js
   //            openEpoch opens it, with reader.epoch(n).body and .sealedTo) or rejects with a sentence (`e.notSealed` when the key change was not made for this
   //            identity: it follows from the one before; `e.notFound` when the host holds no copy).
+  //   names(dids)  the name@host the constellation's host has given to those of its people who hold one, each record checked (see below).
   // The host's key is the pinned one; a host seen for the first time is pinned only AFTER at least one of its receipts verified under the key it published, and a
   // different key later is refused with nothing asked of the host. Authors' identity logs go through the log book as `pinFriend` does (kept only for people
   // the person added; a stranger's log is judged as shown, and the book gives no first-seen times, so a removal is dated by its own event). Not for the
@@ -498,6 +499,16 @@
         var r = await root.keoCxLog.fetchCopy({ origin: origin, name: name, get: request, reader: reader, epoch: epoch, did: s.did });
         if (!r.ok) throw fail(r.error, { notSealed: !!r.notSealed, notFound: !!r.notFound });
         return { download: r.download };
+      },
+      // names(dids): the name@host each of those people holds on THIS constellation's host, as the host's records say and keo-cxlog.js fetchNames checks them under the pinned key
+      // (plain GETs again). Resolves { names: { did: 'name@host' }, refused } or rejects with a sentence (`e.notFound` for a host that has no such route). Only people who
+      // are members now and hold a name there are in it; a name on another host is never asked for (see keo-cxlog.js).
+      names: async function (dids) {
+        var c = await signedIn();
+        if (c.did !== s.did) throw fail('The session changed.');
+        var r = await root.keoCxLog.fetchNames({ host: host, origin: origin, hostKey: checked.key, name: name, get: request, dids: dids, pin: root.keoWiki.pinFriend });
+        if (!r.ok) throw fail(r.error, { notFound: !!r.notFound });
+        return { names: r.names, refused: r.refused };
       }
     };
   }

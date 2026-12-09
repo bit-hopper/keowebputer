@@ -22,7 +22,8 @@
 // helps, and it is counted and left out, never thrown.
 //
 // What the world gets (the ops): envelopes for drawing, the number of replies, sentences and counts. Never a key, never a sealed body, never a constellation's id.
-// The author's DID is in each envelope (the card is drawn with its author) and is public in the log. The reader keeps at most keo-cxlog.js MAX_POST_BYTES of
+// The author's DID is in each envelope (the card is drawn with its author) and is public in the log; beside it `authorName`, 'name@host', when the constellation's
+// own host has given that person a name and the record checked (keo-cxlog.js fetchNames; see NAMES below). The reader keeps at most keo-cxlog.js MAX_POST_BYTES of
 // sealed text, so a very long log shows its newest posts and says how many it could not hold.
 //
 // Pure logic first (tested in Node: tests/keo-cxfeed-test.js); the page's own wiring (who is signed in, the list, the cache) is at the end and runs only in the browser.
@@ -157,7 +158,27 @@
     return { postcards: page.map(function (it) { return rowOf(it, th, res, P); }), cursor: list.length > page.length ? String(page[page.length - 1].seq) : null, text: '' };
   }
 
-  var logic = { gather: gather, threads: threads, feedPage: feedPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE };
+  // NAMES. A post's author is a DID; the constellation's host may have given that person a name, and `name@host` is what a person is shown instead of the DID
+  // (the same name on two hosts is two people, which is why the host is part of it). `authorName` goes on the envelope beside `did`, which stays: it is a label for
+  // drawing, put there only for a name keo-cxlog.js fetchNames checked (the host's signature under the pinned key and the person's own claim), and absent for a
+  // person with no name there or when the host could not be asked. Nothing is ever made up for a person who has none.
+  function listOf(page) { return page.postcards || (page.postcard ? [page.postcard] : []); }
+  // the authors (DIDs, once each) of the postcards an answer holds
+  function authorsOf(page) {
+    var seen = Object.create(null), out = [];
+    listOf(page).forEach(function (pc) { var d = pc.envelope && pc.envelope.did; if (typeof d === 'string' && !seen[d]) { seen[d] = true; out.push(d); } });
+    return out;
+  }
+  // puts `authorName` on each envelope whose author has a name in `names` ({ did: 'name@host' }), and takes it off one that has not
+  function nameEnvelopes(page, names) {
+    listOf(page).forEach(function (pc) {
+      var env = pc.envelope, n = env && Object.prototype.hasOwnProperty.call(names, env.did) ? names[env.did] : null;
+      if (n) env.authorName = n; else if (env) delete env.authorName;
+    });
+    return page;
+  }
+
+  var logic = { gather: gather, threads: threads, feedPage: feedPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE };
   if (node) { module.exports = logic; return; }
   root.keoCxFeedLogic = logic;
 
@@ -189,7 +210,11 @@
     }).then(function (x) {
       var sealed = !!(x.got.reader.info().policy && x.got.reader.info().policy.sealed);
       if (sealed && !x.onList) throw new Error(p.address + ' is not on your list. Add it from the Constellations window first.');
-      return gather({ reader: x.got.reader, keys: { get: function (space, n) { return root.keoEpochKeys.get(space, n); } }, post: root.keoCxPost, viewer: mine.sid });
+      return gather({ reader: x.got.reader, keys: { get: function (space, n) { return root.keoEpochKeys.get(space, n); } }, post: root.keoCxPost, viewer: mine.sid }).then(function (res) {
+        // what `named` needs to ask the host for the names of the people on a page: whose session this is, which constellation, and how to ask
+        res.sid = mine.sid; res.address = p.address; res.askNames = x.got.names;
+        return res;
+      });
     }).then(function (res) {
       if (inflight === mine) inflight = null;
       var c = who();
@@ -203,13 +228,37 @@
   function answer(r) { return r.error ? Promise.reject(new Error(r.error)) : r; }
   function withAddress(text, r) { var p = root.keoCxView.parse(text); r.address = p.address; return r; }
   function forget() { cache = null; inflight = null; }
-  if (root.keoIdentity && root.keoIdentity.onEnd) root.keoIdentity.onEnd(forget);
+
+  // The names of the people on a page. What the host said is kept for a while apart from the read above (a post or a join drops that read, not who somebody is): a name
+  // for NAME_TTL_MS, "no name there" for NAME_NONE_MS (a person may take one soon), and a host that could not be asked (an old host with no such route, a refusal, a
+  // network fault) is not asked again for NAME_FAIL_MS, so a feed is never made slower by a host that cannot answer. A failure only means nobody is named: the feed is
+  // answered either way. The memory is per session and constellation and is dropped when the session ends.
+  var NAME_TTL_MS = 5 * 60 * 1000, NAME_NONE_MS = 60 * 1000, NAME_FAIL_MS = 60 * 1000;
+  var nameMemo = {}, nameFail = {};
+  function forgetNames() { nameMemo = {}; nameFail = {}; }
+  function resolveNames(res, dids) {
+    var out = {}, need = [], now = Date.now(), fk = res.sid + '|' + res.address;
+    dids.forEach(function (d) {
+      var m = nameMemo[fk + '|' + d];
+      if (m && now - m.at < (m.text ? NAME_TTL_MS : NAME_NONE_MS)) { if (m.text) out[d] = m.text; } else need.push(d);
+    });
+    if (!need.length || typeof res.askNames !== 'function' || (nameFail[fk] && now - nameFail[fk] < NAME_FAIL_MS)) return Promise.resolve(out);
+    return res.askNames(need).then(function (r) {
+      var c = who();
+      if (!c || c.did !== res.sid) return out;                    // the session ended while the host answered: nothing is kept
+      need.forEach(function (d) { var t = r && r.names && r.names[d]; nameMemo[fk + '|' + d] = { text: t || null, at: Date.now() }; if (t) out[d] = t; });
+      return out;
+    }, function () { nameFail[fk] = Date.now(); return out; });
+  }
+  function named(res, r) { return resolveNames(res, authorsOf(r)).then(function (m) { return nameEnvelopes(r, m); }); }
+  function finish(res, a, r) { return (r.error ? answer(r) : named(res, r)).then(function (x) { return withAddress(a.address, x); }); }
+  if (root.keoIdentity && root.keoIdentity.onEnd) root.keoIdentity.onEnd(function () { forget(); forgetNames(); });
 
   root.keoCxFeed = {
     forget: forget,
     // a: { address, limit?, cursor? }. The first page (no cursor) is a read of the host at most every FRESH_MS; the next ones come from what that read found.
-    feed: function (a) { a = a || {}; return load(a.address, a.cursor == null ? FRESH_MS : KEEP_MS).then(function (res) { return answer(feedPage(res, root.keoCxPost, a)); }).then(function (r) { return withAddress(a.address, r); }); },
-    card: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return answer(cardOf(res, root.keoCxPost, a.id)); }).then(function (r) { return withAddress(a.address, r); }); },
-    replies: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return answer(repliesPage(res, root.keoCxPost, a.id, a)); }).then(function (r) { return withAddress(a.address, r); }); }
+    feed: function (a) { a = a || {}; return load(a.address, a.cursor == null ? FRESH_MS : KEEP_MS).then(function (res) { return finish(res, a, feedPage(res, root.keoCxPost, a)); }); },
+    card: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return finish(res, a, cardOf(res, root.keoCxPost, a.id)); }); },
+    replies: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return finish(res, a, repliesPage(res, root.keoCxPost, a.id, a)); }); }
   };
 })(typeof window !== 'undefined' ? window : globalThis);

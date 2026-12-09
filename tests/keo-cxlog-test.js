@@ -444,6 +444,142 @@ const START = Date.now() - HOUR;                              // the host's cloc
     ok('read with no pinned key is refused in words, not a crash', nokey.ok === false && /pinned key/.test(nokey.error));
   });
 
+  await section('NAMES: the name@host a host gave to its people, believed only when the host\'s record and the person\'s claim both check', async () => {
+    // The host's records are built from the written format: the person's claim is a real statement from a device, the host's signature is made by the hand-written copy.
+    const NAMES = { O: 'olive', A: 'alice', B: 'bobby', C: 'carol' };
+    const nameRec = async (P, name, o) => {
+      o = o || {};
+      const claim = await F.statement(P, o.cert || certs[P.did], Object.assign({ purpose: 'keo-host-claim', aud: ORIGIN, name: o.claimName || name }, o.claimFields), { time: o.claimTime !== undefined ? o.claimTime : START });
+      const att = Object.assign({ v: 2, type: 'handle', host: HOST, name, did: P.did, claim: await F.helloHash(claim.msg.hello), seq: 1, status: 'active', time: F.iso(o.time !== undefined ? o.time : START + 2000) }, o.att);
+      const sig = await F.hostSign((o.key || hostKey).privateKey, 'handle', att);
+      return clone({ attestation: att, sig: o.sig || sig, claim: o.noClaim ? undefined : (o.claim || claim) });
+    };
+    const table = {}; for (const k of Object.keys(NAMES)) table[people[k].did] = await nameRec(people[k], NAMES[k]);
+    // a stand-in for the shell's request(): answers GET /c/<name>/names?dids=a,b,c from `tab`; `edit(body, asked)` may change the answer
+    const namesGet = (tab, o) => {
+      o = o || {}; const calls = [];
+      const get = async (url) => {
+        calls.push(url);
+        const m = /^https:\/\/tinylil\.world\/c\/([^\/?]+)\/names\?dids=(.*)$/.exec(url);
+        if (!m) return { status: 404, ok: false, body: { ok: false, error: 'No such thing.' } };
+        const asked = m[2].split(',').map(decodeURIComponent), names = {};
+        asked.forEach((d) => { if (Object.prototype.hasOwnProperty.call(tab, d)) names[d] = tab[d]; });
+        let r = { status: 200, body: { ok: true, host: HOST, name: decodeURIComponent(m[1]), names } };
+        if (o.edit) { const e = o.edit(r.body, asked, url); if (e) r = { status: e.status !== undefined ? e.status : 200, body: e.body !== undefined ? e.body : r.body }; }
+        return { status: r.status, ok: r.status >= 200 && r.status < 300, body: clone(r.body) };
+      };
+      return { get, calls };
+    };
+    const base = (g, dids, o) => Object.assign({ host: HOST, origin: ORIGIN, hostKey: hostKey.publicZ32, name: 'garden', get: g.get, dids: dids }, o);
+    const addr = (k) => NAMES[k] + '@' + HOST;
+    const everyone = [O, A, B, C, N, M].map((p) => p.did);
+
+    // ---- the good case
+    const g1 = namesGet(table);
+    let r = await cl.fetchNames(base(g1, everyone));
+    ok('the people who hold a name get name@host, the others are left out (not made up)', r.ok === true && eq(Object.keys(r.names).sort(), [O.did, A.did, B.did, C.did].sort()) && r.names[A.did] === addr('A') && r.names[B.did] === addr('B') && r.names[O.did] === addr('O') && !(N.did in r.names) && !(M.did in r.names), r);
+    ok('...in one plain request that names exactly the people asked about, nothing was refused', g1.calls.length === 1 && g1.calls[0].indexOf('https://tinylil.world/c/garden/names?dids=') === 0 && r.refused === 0, g1.calls);
+    ok('the asked DIDs are in the request, each URL-encoded and comma separated', eq(decodeURIComponent(g1.calls[0].split('dids=')[1]).split(',').sort(), everyone.slice().sort()) && g1.calls[0].indexOf(O.did) < 0);
+
+    // ---- what is asked: nobody, repeats, many
+    const g2 = namesGet(table);
+    r = await cl.fetchNames(base(g2, []));
+    ok('asking about nobody sends nothing', r.ok === true && Object.keys(r.names).length === 0 && g2.calls.length === 0);
+    r = await cl.fetchNames(base(g2, [A.did, A.did, 12, null, A.did]));
+    ok('a DID asked twice is asked once, and things that are not text are not asked', r.ok === true && g2.calls.length === 1 && eq(Object.keys(r.names), [A.did]) && decodeURIComponent(g2.calls[0].split('dids=')[1]) === A.did, g2.calls);
+    const lots = []; for (let i = 0; i < 45; i++) lots.push('did:keo:fake' + i);
+    const g3 = namesGet(table);
+    // the two named people sit on either side of the first boundary between requests (the 20th and the 21st asked about)
+    const edge = lots.slice(0, 19).concat([B.did, A.did], lots.slice(19, 40));
+    r = await cl.fetchNames(base(g3, edge));
+    ok('forty-two people are asked about twenty at a time (three requests), the two either side of a boundary both named, and the answers put together', r.ok === true && edge.length === 42 && g3.calls.length === 3 && cl.NAMES_ASK === 20 && g3.calls.every((u) => decodeURIComponent(u.split('dids=')[1]).split(',').length <= 20) && eq(Object.keys(r.names).sort(), [A.did, B.did].sort()), { n: g3.calls.length, got: r.names });
+    const g3b = namesGet(table);
+    r = await cl.fetchNames(base(g3b, ['constructor', 'toString', 'hasOwnProperty', A.did]));
+    ok('a person called constructor or toString has no record: nobody is named from the object\'s own methods, and nothing is counted refused', r.ok === true && eq(Object.keys(r.names), [A.did]) && r.refused === 0, r);
+    const badAsked = await cl.fetchNames(base(g3, [A.did], { name: 'A_B' }));
+    ok('a name that could never be a constellation is refused before any request', badAsked.ok === false && /A name is/.test(badAsked.error) && g3.calls.length === 3);
+
+    // ---- a record that does not check is left out, never half believed: each case on its own, with the reason it gives
+    const alice = (o) => nameRec(A, 'alice', o);
+    const judge = (rec, o) => cl.verifyNameRecord(rec, Object.assign({ host: HOST, origin: ORIGIN, hostKey: hostKey.publicZ32, did: A.did }, o));
+    const good = await judge(await alice());
+    ok('a good record checks on its own: the address, and its sequence number', good.ok === true && good.address === 'alice@tinylil.world' && good.seq === 1, good);
+    const bad = async (label, rec, re, o) => { const v = await judge(rec, o); ok(label, v.ok === false && re.test(v.error), v); };
+    const past = Date.now() - 2 * HOUR, soon = Date.now() + 10 * MIN, c2 = (aud) => F.cert(A, { aud: aud, now: START - 5 * MIN });
+    await bad('a record signed by another key than the host\'s pinned one', await alice({ key: otherKey }), /did not sign/);
+    await bad('...the same under the right key but with a signature copied from another record', await alice({ sig: (await nameRec(B, 'bobby')).sig }), /did not sign/);
+    await bad('a record for another host', await alice({ att: { host: 'elsewhere.example' } }), /another host/);
+    await bad('a name the host\'s rules would not give (too short)', await alice({ att: { name: 'al' } }), /another host or has a name/);
+    await bad('a name the host keeps for itself', await alice({ att: { name: 'admin' } }), /another host or has a name/);
+    await bad('a record about another identity than the one asked about (bob\'s record, checked as alice\'s)', await nameRec(B, 'bobby'), /another identity/);
+    for (const [st, re] of [['released', /not an active/], ['moved', /not an active/], ['gone', /not an active/]]) await bad('a ' + st + ' record is not a name this person holds now', await alice({ att: { status: st } }), re);
+    await bad('an active record that carries a place it moved to', await alice({ att: { to: 'a@b.example' } }), /not an active/);
+    await bad('a sequence number of zero', await alice({ att: { seq: 0 } }), /sequence/);
+    await bad('a sequence number that is not whole', await alice({ att: { seq: 1.5 } }), /sequence/);
+    await bad('an old format (version 1)', await alice({ att: { v: 1 } }), /not a name record/);
+    await bad('another type of record', await alice({ att: { type: 'mail' } }), /not a name record/);
+    await bad('a record dated well into the future', await alice({ time: soon + HOUR, claimTime: soon + HOUR }), /bad date/, { now: Date.now() });
+    await bad('a record with no date', await alice({ att: { time: 'yesterday' } }), /bad date/);
+    await bad('a record with no claim', await alice({ noClaim: true }), /without the claim/);
+    await bad('a claim that is not the one the host signed for (its hash differs)', await alice({ att: { claim: 'x'.repeat(43) } }), /not the one the host recorded/);
+    const other = await F.statement(A, certs[A.did], { purpose: 'keo-host-claim', aud: ORIGIN, name: 'alice' }, { time: START + 500 });
+    await bad('a different claim by the same person (so another hash)', await alice({ claim: other }), /not the one the host recorded/);
+    await bad('a claim by somebody else, the host having signed its hash', await (async () => { const cl2 = await F.statement(B, certs[B.did], { purpose: 'keo-host-claim', aud: ORIGIN, name: 'alice' }, { time: START }); return alice({ claim: cl2, att: { claim: await F.helloHash(cl2.msg.hello) } }); })(), /another identity|claim does not hold/);
+    await bad('a claim for another name than the record gives', await alice({ claimName: 'alicia' }), /another identity or for another name/);
+    await bad('a claim for another purpose', await alice({ claimFields: { purpose: 'keo-cx-event' } }), /claim does not hold.*something else/);
+    await bad('a claim made for another host', await alice({ claimFields: { aud: 'https://elsewhere.example' }, cert: await c2('https://elsewhere.example') }), /claim does not hold.*another host/);
+    await bad('a claim from a device whose certificate names another host', await alice({ cert: await c2('https://elsewhere.example') }), /claim does not hold/);
+    await bad('a claim made more than an hour before the host signed', await alice({ claimTime: START - 2 * HOUR, time: START + 2000 }), /claim does not hold.*too old/);
+    await bad('a claim whose proof of identity was changed after it was signed', await (async () => { const rec = await alice(); rec.claim.bundle.events = rec.claim.bundle.events.concat([{ event: {}, sigs: {} }]); return rec; })(), /claim does not hold/);
+    await bad('a record that is not an object', 'yes', /not a name record/);
+    await bad('a record with the attestation missing', {}, /not a name record/);
+    await bad('a record with the signature missing', await (async () => { const rec = await alice(); delete rec.sig; return rec; })(), /not a name record/);
+    ok('a record that makes the checker itself fail is a sentence, not a crash', await (async () => { const v = await cl.verifyNameRecord(await alice(), { host: HOST, origin: ORIGIN, hostKey: null, did: A.did }); return v.ok === false && typeof v.error === 'string'; })());
+
+    // ---- the same refusals through fetchNames: the bad one is out, counted, and the good ones stay
+    const tab = Object.assign({}, table, { [A.did]: await alice({ key: otherKey }) });
+    r = await cl.fetchNames(base(namesGet(tab), [A.did, B.did, C.did]));
+    ok('one bad record among three: that person has no name, the others do, and one is counted refused', r.ok === true && eq(Object.keys(r.names).sort(), [B.did, C.did].sort()) && r.refused === 1, r);
+    const swapped = Object.assign({}, table, { [A.did]: table[B.did] });
+    r = await cl.fetchNames(base(namesGet(swapped), [A.did, B.did]));
+    ok('a host that gives bob\'s record as alice\'s: refused for alice (it is for another identity), bob\'s own is fine', r.ok === true && eq(Object.keys(r.names), [B.did]) && r.refused === 1, r);
+    const bk = await cl.fetchNames(base(namesGet(table), [A.did, B.did], { hostKey: otherKey.publicZ32 }));
+    ok('read under a host key that is not the host\'s: nobody is named', bk.ok === true && Object.keys(bk.names).length === 0 && bk.refused === 2, bk);
+
+    // ---- what a host may answer wrongly
+    const wrong = async (label, o, re, extra) => { const x = await cl.fetchNames(base(namesGet(table, o), [A.did], extra)); ok(label, x.ok === false && re.test(x.error), x); return x; };
+    const x404 = await wrong('a host with no such route (404) is said so and marked notFound', { edit: () => ({ status: 404, body: { ok: false, error: 'No such page.' } }) }, /does not give the names/);
+    ok('...with the flag the caller reads', x404.notFound === true);
+    await wrong('an error from the host comes through in its own words', { edit: () => ({ status: 503, body: { ok: false, error: 'Busy, try later.' } }) }, /Busy, try later/);
+    await wrong('an answer that is not JSON is a sentence', { edit: () => ({ status: 200, body: null }) }, /did not give those names/);
+    await wrong('an answer with ok false is refused', { edit: (b) => ({ body: Object.assign({}, b, { ok: false }) }) }, /did not give those names/);
+    await wrong('an answer for another host is refused', { edit: (b) => ({ body: Object.assign({}, b, { host: 'else.example' }) }) }, /not a list of names/);
+    await wrong('an answer for another constellation is refused', { edit: (b) => ({ body: Object.assign({}, b, { name: 'else' }) }) }, /not a list of names/);
+    await wrong('an answer whose names are not an object is refused', { edit: (b) => ({ body: Object.assign({}, b, { names: [] }) }) }, /not a list of names/);
+    await wrong('an answer with no names at all is refused', { edit: (b) => ({ body: { ok: true, host: b.host, name: b.name } }) }, /not a list of names/);
+    const thrown = await cl.fetchNames(base({ get: async () => { throw new Error('The host did not answer in time.'); } }, [A.did]));
+    ok('a host that cannot be reached is a sentence', thrown.ok === false && /did not answer in time/.test(thrown.error));
+    r = await cl.fetchNames(base(namesGet(table, { edit: (b) => ({ body: Object.assign({}, b, { names: Object.assign({}, b.names, { [N.did]: table[A.did], 'did:keo:nobody': table[B.did] }) }) }) }), [A.did]));
+    ok('a name the host adds for somebody that was NOT asked about is ignored (it asked about alice only)', r.ok === true && eq(Object.keys(r.names), [A.did]) && r.refused === 0, r);
+    // JSON.parse makes `__proto__` an ordinary own key, as a host's answer would
+    const protoBody = (b) => ({ body: Object.assign({}, b, { names: JSON.parse('{"__proto__":' + JSON.stringify(table[A.did]) + '}') }) });
+    ok('(the answer built for the next check really has an own key called __proto__)', Object.prototype.hasOwnProperty.call(protoBody({}).body.names, '__proto__'));
+    r = await cl.fetchNames(base(namesGet(table, { edit: protoBody }), ['__proto__', A.did]));
+    ok('a key called __proto__ is no way in: it is read as a record for a DID of that name, refused, and nobody is named', r.ok === true && Object.keys(r.names).length === 0 && r.refused === 1 && Object.getPrototypeOf(r.names) === Object.prototype && ({}).kind === undefined, r);
+
+    // ---- the log book is consulted for the identity in a claim, as for an author's statement
+    let seen = []; const spy = async (did, log) => { seen.push(did); return { status: 'new' }; };
+    r = await cl.fetchNames(base(namesGet(table), [A.did, B.did], { pin: spy }));
+    ok('the pin is asked about each person whose claim is checked', r.ok === true && eq(seen.slice().sort(), [A.did, B.did].sort()) && Object.keys(r.names).length === 2, { seen: seen.length });
+    r = await cl.fetchNames(base(namesGet(table), [A.did, B.did], { pin: async () => ({ status: 'fork' }) }));
+    ok('an identity whose history disagrees with what the log book holds is not named', r.ok === true && Object.keys(r.names).length === 0 && r.refused === 2, r);
+    const bk2 = book(); r = await cl.fetchNames(base(namesGet(table), [A.did, B.did, C.did], { pin: bk2.pin }));
+    ok('with the real kind of log book, three people are named and their logs are kept', r.ok === true && Object.keys(r.names).length === 3 && bk2.m.size === 3, r);
+    let n = 0; const orig = kd.verifyLog; kd.verifyLog = function () { n++; return orig.apply(this, arguments); };
+    try { const cache = new Map(); await cl.fetchNames(base(namesGet(table), [A.did, B.did], { cache: cache })); await cl.fetchNames(base(namesGet(table), [A.did, B.did], { cache: cache })); } finally { kd.verifyLog = orig; }
+    ok('with a cache given, an identity\'s log is checked once however often it is asked', n === 2, n);
+  });
+
   await section('two readers comparing what they were shown (compareChains)', async () => {
     const h = await build(), x = (await tryAdd(h)).r.chain();
     ok('nothing kept: new', cl.compareChains(null, x).status === 'new');

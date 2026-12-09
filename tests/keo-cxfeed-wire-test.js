@@ -132,10 +132,19 @@ const textOfEnv = (env) => env.record.payload.doc.content[0].content[0].text;
     const registrar = await claimNameElsewhere({ start, work: WORK, page, frame, keoCall }); toClose.push(registrar); const regOrigin = 'http://' + registrar.host;
     origin = 'http://' + H.host;
     const people = {};
-    for (const [n, k] of [['O', 'inception'], ['E', 'inception']]) people[n] = await F.makePerson(k);
-    const { O, E } = people;
+    for (const [n, k] of [['O', 'inception'], ['E', 'inception'], ['X', 'inception']]) people[n] = await F.makePerson(k);
+    const { O, E, X } = people;       // X takes no name: a person with none is shown as they always were
     const certs = {};
     for (const p of Object.values(people)) certs[p.did] = await F.cert(p, { aud: origin, now: Date.now() - 5 * 60000 });
+    // NAMES. The host gives names to some of the people, and a reader shows name@host instead of a DID: E and O take theirs here, from Node, with real claims; the
+    // page's own identity takes one in phase D by the bridge (its own question and passkey), so a card by the page is named too. A person with no name stays a DID.
+    const claimNode = async (P, name) => {
+      const st = await F.statement(P, certs[P.did], { purpose: 'keo-host-claim', aud: origin, name }, { time: Date.now() });
+      const res = await fetch(origin + '/handles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(st) });
+      const j = await res.json().catch(() => null);
+      if (!(res.ok && j && j.ok)) throw new Error('the host did not give the name ' + name + ': ' + JSON.stringify(j));
+    };
+    await claimNode(E, 'emma'); await claimNode(O, 'olive');
     const cxOf = {};
     const send = async (name, P, type, body, copies) => {
       const st = await F.statement(P, certs[P.did], { purpose: 'keo-cx-event', aud: origin, cx: type === 'genesis' ? null : cxOf[name], type, body }, { time: Date.now() });
@@ -165,6 +174,8 @@ const textOfEnv = (env) => env.record.payload.doc.content[0].content[0].text;
 
     // ---- the page's own constellation, a member, and the first cards ---------------------------------------------------------------------------
     phase = 'D';
+    const nameClaim = keoCall(frame, 'host.claim', { name: 'reader', host: H.host }); await ask(true); r = await nameClaim;
+    check('(setup) the page\'s identity takes the name reader on the host under test, by the bridge', r.ok, r);
     let p1 = keoCall(frame, 'cx.create', { name: 'ring', host: H.host, join: 'open', sealed: true }); await ask(true); r = await p1;
     check('(setup) the page makes a private open constellation with its first key', r.ok && r.r.sealed === true && r.r.keyed === true, r);
     cxOf.ring = (await summary('ring')).cx;
@@ -206,6 +217,7 @@ const textOfEnv = (env) => env.record.payload.doc.content[0].content[0].text;
     const pf = await keoCall(frame, 'cx.feed', { address: addr('openhall') });
     check('a public constellation that is not on the list is read: one card that answers nothing, with its reply count, its author and its title', pf.ok && pf.r.postcards.length === 1 && pf.r.postcards[0].objId === pc1 && pf.r.postcards[0].replies === 1 && pf.r.postcards[0].envelope.did === O.did && pf.r.postcards[0].envelope.state.title === 'Welcome' && pf.r.postcards[0].envelope.constellation === 'openhall', pf);
     check('...and the note says the plain text post is not shown', pf.ok && /1 post here is plain text/.test(pf.r.text), pf);
+    check('the author of a public card is shown by the name the host gave them (olive@host), with the DID still in the envelope', pf.ok && pf.r.postcards[0].envelope.authorName === 'olive@' + H.host && pf.r.postcards[0].envelope.did === O.did, pf);
     const pcard = await keoCall(frame, 'cx.card', { address: addr('openhall'), id: pc1 }), prep = await keoCall(frame, 'cx.replies', { address: addr('openhall'), id: pc1 });
     check('one card and the replies of it are read the same way', pcard.ok && pcard.r.postcard.replies === 1 && prep.ok && prep.r.postcards.length === 1 && prep.r.postcards[0].objId === pc2 && prep.r.postcards[0].envelope.replyTo.objId === pc1, [pcard, prep]);
     check('...with plain GETs of the host only: no POST, no question, no passkey', hostReqs().length > n0 && hostReqs().slice(n0).every((x) => /^GET /.test(x)) && !(await questionUp()) && (await signCount()) === c0, hostReqs().slice(n0));
@@ -233,8 +245,13 @@ const textOfEnv = (env) => env.record.payload.doc.content[0].content[0].text;
     const nodeOpened = await PX.openPost((await logOf('ring')).entries.find((e) => e.receipt.event === first.id).msg.hello.body, eKey2, { space: cxOf.ring, author: DID, epoch: 2 });
     check('what the page shows of the first card is what Node opens with the OTHER member\'s key, to the same document', eq(envFirst.record.payload.doc, nodeOpened.doc) && envFirst.state.title === nodeOpened.title);
     check('the two wrong posts are left out and counted, in words, and the feed says nothing of waiting', /2 posts were left out/.test(r.r.text) && !/does not hold/.test(r.r.text) && r.r.cursor === null, r.r.text);
-    check('the feed asked the host for its public key file and the log only: plain GETs, no copy of a key, no POST, nothing else', feedReqs.length > 0 && feedReqs.some((x) => /\/c\/ring\/log\?/.test(x)) &&
-      feedReqs.every((x) => /^GET \S+(\/\.well-known\/keo\/host\.json|\/c\/ring\/log\?\S*)$/.test(x)) && !feedReqs.some((x) => /epoch|copy/.test(x)), feedReqs);
+    check('the feed asked the host for its public key file, the log and the names of the two people on the page: plain GETs, no copy of a key, no POST, nothing else', feedReqs.length > 0 && feedReqs.some((x) => /\/c\/ring\/log\?/.test(x)) &&
+      feedReqs.every((x) => /^GET \S+(\/\.well-known\/keo\/host\.json|\/c\/ring\/log\?\S*|\/c\/ring\/names\?dids=\S+)$/.test(x)) && !feedReqs.some((x) => /epoch|copy/.test(x)), feedReqs);
+    const nameReqs = feedReqs.filter((x) => /\/names\?/.test(x));
+    check('...the names were asked for ONCE, for exactly the people who wrote the cards on the page (the page\'s identity and the member), each written out in full and not the owner twice', nameReqs.length === 1 &&
+      eq(decodeURIComponent(nameReqs[0].split('dids=')[1]).split(',').sort(), [DID, E.did].sort()), nameReqs);
+    check('the page\'s own card is named reader@host and the member\'s emma@host, and both envelopes still carry the DID that wrote them', envFirst.authorName === 'reader@' + H.host && envFirst.did === DID && envE2.authorName === 'emma@' + H.host && envE2.did === E.did, [envFirst.authorName, envE2.authorName]);
+    check('the name is a label put beside the DID: the rest of the envelope is what it was (nothing else was added to it)', !Object.keys(envE2).some((k) => /name|handle/i.test(k) && k !== 'authorName'), Object.keys(envE2));
     check('and no question was put and the authenticator was not asked', !(await questionUp()) && (await signCount()) === c0);
 
     // one card, replies, pages
@@ -242,6 +259,7 @@ const textOfEnv = (env) => env.record.payload.doc.content[0].content[0].text;
     check('cx.card gives one post, even one that is itself an answer, with what it answers', card1.ok && card1.r.postcard.objId === e1 && card1.r.postcard.replies === 0 && card1.r.postcard.envelope.replyTo.objId === first.id && card1.r.postcard.envelope.did === E.did && textOfEnv(card1.r.postcard.envelope) === 'The member answers the first card', card1);
     const reps = await keoCall(frame, 'cx.replies', { address: addr('ring'), id: first.id }); answers.push(reps);
     check('cx.replies gives the two answers to the first card, oldest first (the member\'s, then the owner\'s)', reps.ok && eq(reps.r.postcards.map((x) => x.objId), [e1, second.id]) && reps.r.cursor === null, reps);
+    check('one card and its replies carry the names too (emma@host wrote the first answer, reader@host the second)', card1.ok && card1.r.postcard.envelope.authorName === 'emma@' + H.host && reps.ok && reps.r.postcards[0].envelope.authorName === 'emma@' + H.host && reps.r.postcards[1].envelope.authorName === 'reader@' + H.host, [card1.ok && card1.r.postcard.envelope.authorName, reps.ok && reps.r.postcards.map((x) => x.envelope.authorName)]);
     const rep1 = await keoCall(frame, 'cx.replies', { address: addr('ring'), id: first.id, limit: 1 }); answers.push(rep1);
     const rep2 = rep1.ok ? await keoCall(frame, 'cx.replies', { address: addr('ring'), id: first.id, limit: 1, cursor: rep1.r.cursor }) : null; answers.push(rep2);
     check('with a limit of one the replies come in two pages, by the cursor of the first', rep1.ok && rep1.r.postcards.length === 1 && rep1.r.postcards[0].objId === e1 && !!rep1.r.cursor && rep2 && rep2.ok && rep2.r.postcards[0].objId === second.id && rep2.r.cursor === null, [rep1, rep2]);
@@ -326,11 +344,46 @@ const textOfEnv = (env) => env.record.payload.doc.content[0].content[0].text;
     const cl1 = await keoCall(frame, 'cx.card', { address: addr('late'), id: l1 });
     check('the post under the key not held is not given, and the sentence says why', cl1.ok === false && /does not hold/.test(cl1.e), cl1);
 
+    // ---- names: a person with none, a host that cannot give them, and the names coming back ----------------------------------------------------------
+    phase = 'K';
+    await send('mixed', O, 'genesis', { name: 'mixed', host: H.host, policy: { join: 'open' } });
+    await send('mixed', E, 'member-join', {}); await send('mixed', X, 'member-join', {});
+    const kPost = (P, text) => send('mixed', P, 'post', { kind: 'card', card: card(text) });
+    const k1 = await kPost(O, 'from olive'), k2 = await kPost(X, 'from somebody with no name'), k3 = await kPost(E, 'from emma');
+    const namesOf = () => hostReqs().filter((x) => /\/c\/mixed\/names\?/.test(x));
+    const authorNames = (rr) => rr.ok ? rr.r.postcards.map((x) => x.envelope.authorName) : null;
+    const cycle = async () => {
+      await page.evaluate(() => window.keoIdentity.signOut());
+      const o = await inPage(page, (d) => window.keoIdentity.signIn({ did: d }).then((x) => ({ session: !!x.session })), DID);
+      await inPage(page, () => window.keoIdentity.whenGroupKeys());
+      return o.ok && o.r.session === true;
+    };
+    c0 = await signCount();
+    r = await keoCall(frame, 'cx.feed', { address: addr('mixed') }); answers.push(r);
+    check('a constellation with three authors, one of whom holds no name: the cards come newest first, and each is named as its author is (emma, nobody, olive)', r.ok && eq(r.r.postcards.map((x) => x.objId), [k3, k2, k1]) && eq(authorNames(r), ['emma@' + H.host, undefined, 'olive@' + H.host]), r);
+    check('the author with no name has NO field at all (not an empty one, not a DID or a made-up name), and their DID is still the author', r.ok && !('authorName' in r.r.postcards[1].envelope) && r.r.postcards[1].envelope.did === X.did, r.ok && r.r.postcards[1].envelope);
+    check('one request for the three authors\' names, all in it, and it is a plain GET (no question, no passkey)', namesOf().length === 1 && eq(decodeURIComponent(namesOf()[0].split('dids=')[1]).split(',').sort(), [O.did, E.did, X.did].sort()) && /^GET /.test(namesOf()[0]) && !(await questionUp()) && (await signCount()) === c0, namesOf());
+    // a host that has no such route (an older one) or cannot answer: the feed still comes, nobody is named, and the host is not pestered
+    let namesGone = false;
+    await ctx.route((u) => /\/c\/mixed\/names$/.test(u.pathname), (rt) => namesGone ? rt.fulfill({ status: 404, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ ok: false, error: 'No such page.' }) }) : rt.continue());
+    namesGone = true;
+    check('(setup) signed out and in again, so that what was learned about names is dropped', await cycle());
+    n0 = namesOf().length;
+    r = await keoCall(frame, 'cx.feed', { address: addr('mixed') }); answers.push(r);
+    check('a host that answers 404 to the names (as an older host does): the feed still comes with all three cards, nobody is named, and nothing is said as an error', r.ok && r.r.postcards.length === 3 && authorNames(r).every((x) => x === undefined) && namesOf().length === n0 + 1, [authorNames(r), namesOf().length - n0]);
+    await sleep(5600);   // the memory of a feed lasts five seconds
+    r = await keoCall(frame, 'cx.feed', { address: addr('mixed') }); answers.push(r);
+    check('the same feed read again after that: the log is read again, but the host that could not give names is not asked again for a while', r.ok && r.r.postcards.length === 3 && namesOf().length === n0 + 1, [namesOf().length - n0]);
+    namesGone = false;
+    check('(setup) signed out and in again with the host able to answer', await cycle());
+    r = await keoCall(frame, 'cx.feed', { address: addr('mixed') }); answers.push(r);
+    check('then the names are there again', r.ok && eq(authorNames(r), ['emma@' + H.host, undefined, 'olive@' + H.host]) && namesOf().length === n0 + 2, [authorNames(r), namesOf().length - n0]);
+
     // ---- what the page did to the host, and what the world was told ----------------------------------------------------------------------------
     phase = 'J';
     const own = hostReqs();
-    const okReq = (x) => /^GET /.test(x) || /^POST \S+\/c\/[a-z0-9-]+\/events$/.test(x);
-    check('the page made only GETs and POSTs of events to the host (the POSTs are those of cx.create, cx.keychange and cx.post)', own.length > 0 && own.every(okReq), own.filter((x) => !okReq(x)));
+    const okReq = (x) => /^GET /.test(x) || /^POST \S+\/c\/[a-z0-9-]+\/events$/.test(x) || /^POST \S+\/handles$/.test(x);
+    check('the page made only GETs and POSTs to the host: of events (cx.create, cx.keychange, cx.post) and one claim of the name reader', own.length > 0 && own.every(okReq) && own.filter((x) => /\/handles$/.test(x)).length === 1, own.filter((x) => !okReq(x)));
     const regReqs = outside.filter((x) => x.indexOf(regOrigin) >= 0);
     check('nothing went anywhere but the host (no request from the shell page to another origin), except the one claim on the registrar host: a POST of the claim and nothing more', outside.every((x) => x.indexOf(origin) >= 0 || x.indexOf(regOrigin) >= 0) && regReqs.filter((x) => /^POST /.test(x)).length === 1 && regReqs.every((x) => /\/handles\b|\.well-known|^GET [^ ]*\/registration$/.test(x)), [outside.filter((x) => x.indexOf(origin) < 0 && x.indexOf(regOrigin) < 0), regReqs]);
     check('the world frame itself asked the host for nothing', worldSide.filter((x) => x.indexOf(origin) >= 0).length === 0, worldSide.filter((x) => x.indexOf(origin) >= 0));
@@ -339,7 +392,7 @@ const textOfEnv = (env) => env.record.payload.doc.content[0].content[0].text;
     const dids = txt.match(/did:keo:[A-Za-z0-9_-]+/g) || [], asAuthor = txt.match(/"did":"did:keo:/g) || [];
     check('a DID is in the answers only as the author of an envelope', dids.length > 0 && dids.length === asAuthor.length, [dids.length, asAuthor.length]);
     const bad2 = [];
-    for (const n of ['ring', 'late', 'stranger']) { const rr = await readNode(n); if (rr.info().disputed.length || rr.fault) bad2.push(n); }
+    for (const n of ['ring', 'late', 'stranger', 'mixed']) { const rr = await readNode(n); if (rr.info().disputed.length || rr.fault) bad2.push(n); }
     check('every constellation the page took part in reads to the end with no entry disputed', bad2.length === 0, bad2);
     check('no page error was raised in the whole run', errors.filter((e) => !world(e)).length === 0, errors);
   } finally {

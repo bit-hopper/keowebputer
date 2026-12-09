@@ -327,6 +327,33 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     ok('and what they cannot read is not in what they are handed (no later card\'s words)', !/After B left|late answer|C arrives/.test(wire));
   });
 
+  await section('the names of the people on a page: the authors collected once each, a name put on an envelope only where there is one', async () => {
+    const { res } = await gatherFor(A, [1, 2, 3]), ids = S.ids;
+    const page = FD.feedPage(res, PX, { limit: 50 });
+    const dids = page.postcards.map((p) => p.envelope.did), distinct = dids.filter((d, i) => dids.indexOf(d) === i);
+    ok('the page has more than one post and more than one author, so the checks below mean something', page.postcards.length >= 3 && distinct.length >= 2, { posts: page.postcards.length, authors: distinct.length });
+    ok('authorsOf gives each author once, in the order of the page', eq(FD.authorsOf(page), distinct));
+    ok('...of one card (cardOf) and of the replies (repliesPage) as well', eq(FD.authorsOf(FD.cardOf(res, PX, ids.p1)), [FD.cardOf(res, PX, ids.p1).postcard.envelope.did]) && eq(FD.authorsOf(FD.repliesPage(res, PX, ids.p1, {})), FD.repliesPage(res, PX, ids.p1, {}).postcards.map((p) => p.envelope.did).filter((d, i, a) => a.indexOf(d) === i)));
+    ok('...and nothing for an answer that is only an error', eq(FD.authorsOf({ error: 'x' }), []));
+    ok('before any name is put on, no envelope has the field', page.postcards.every((p) => !('authorName' in p.envelope)));
+    const who = distinct[0], named = { [who]: 'someone@tinylil.world' };
+    FD.nameEnvelopes(page, named);
+    ok('a post whose author has a name carries it as authorName, beside the DID that stays', page.postcards.filter((p) => p.envelope.did === who).every((p) => p.envelope.authorName === 'someone@tinylil.world'));
+    ok('a post whose author has none carries no field at all (no empty text, nothing made up)', page.postcards.filter((p) => p.envelope.did !== who).every((p) => !('authorName' in p.envelope)));
+    ok('the DID of every envelope is what it was', eq(page.postcards.map((p) => p.envelope.did), dids));
+    ok('the next page built from the same read is not marked: the names live on the answer, not in what was read', FD.feedPage(res, PX, { limit: 50 }).postcards.every((p) => !('authorName' in p.envelope)));
+    FD.nameEnvelopes(page, {});
+    ok('given no names, a name put on before is taken off', page.postcards.every((p) => !('authorName' in p.envelope)));
+    const one = FD.cardOf(res, PX, ids.p1); FD.nameEnvelopes(one, { [one.postcard.envelope.did]: 'x@tinylil.world' });
+    ok('a single card is named the same way', one.postcard.envelope.authorName === 'x@tinylil.world');
+    const rp = FD.repliesPage(res, PX, ids.p1, {}); FD.nameEnvelopes(rp, { [rp.postcards[0].envelope.did]: 'y@tinylil.world' });
+    ok('and so are replies', rp.postcards[0].envelope.authorName === 'y@tinylil.world');
+    const odd = { postcards: [{ envelope: { did: 'constructor' } }, { envelope: { did: '__proto__' } }, { envelope: { did: 'toString' } }] };
+    FD.nameEnvelopes(odd, {});
+    ok('a name table that is an ordinary object gives nobody a name through its inherited keys (an author called constructor or toString)', odd.postcards.every((p) => !('authorName' in p.envelope)), odd);
+    ok('an answer with an error and no postcards is left alone', eq(FD.nameEnvelopes({ error: 'x' }, { a: 'b' }), { error: 'x' }));
+  });
+
   console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error('the test stopped: ' + (e && e.stack)); process.exit(1); });

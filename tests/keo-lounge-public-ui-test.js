@@ -141,6 +141,13 @@ const readWin = (frame) => frame.evaluate((src) => {
     origin = 'http://' + H.host;
     const E = await F.makePerson('inception'), O = await F.makePerson('inception');
     const certs = {}; for (const p of [E, O]) certs[p.did] = await F.cert(p, { aud: origin, now: Date.now() - 5 * 60000 });
+    // the host gives both a name (a real claim from Node): the lounge shows them as name@host, not as a short DID
+    for (const [P, nm] of [[E, 'emma'], [O, 'olive']]) {
+      const st = await F.statement(P, certs[P.did], { purpose: 'keo-host-claim', aud: origin, name: nm }, { time: Date.now() });
+      const rr = await fetch(origin + '/handles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(st) });
+      const jj = await rr.json().catch(() => null);
+      if (!(rr.ok && jj && jj.ok)) throw new Error('the host did not give the name ' + nm + ': ' + JSON.stringify(jj));
+    }
     const cxOf = {};
     const send = async (name, P, type, body) => {
       const st = await F.statement(P, certs[P.did], { purpose: 'keo-cx-event', aud: origin, cx: type === 'genesis' ? null : cxOf[name], type, body }, { time: Date.now() });
@@ -198,6 +205,8 @@ const readWin = (frame) => frame.evaluate((src) => {
     if (!L) { note('lounge: ' + JSON.stringify(await lng().catch((e) => String(e))).slice(0, 1500)); note('errors: ' + JSON.stringify(errors).slice(0, 1500)); await page.screenshot({ path: path.join(WORK, 'lpb-fail.png') }); }
     check('a real click on Open on a found card moves the world to the lounge of an address that is not on the list', !!L && L.startup === 'lounge ' + addr('plaza'), L && L.startup);
     check('the lounge opens on the newest top-level card, "1 / 2" (the plain text post is not a card and the reply is a comment)', !!L && /Second card/.test(L.title || '') && /The second card of the plaza/.test(L.cardText || '') && L.texts.indexOf('1 / 2') >= 0, L && [L.title, L.cardText, L.texts.filter((t) => /^\d+ \/ \d+$/.test(t))]);
+    // the author line is the first line of the card; the card's info panel further down legitimately shows the DID it was sent from
+    check('the card is drawn with its author as emma@host, as the host named them (no second @ in front, and no short DID on the author line)', !!L && (L.cardAll || '').split('\n')[0] === 'emma@' + H.host, L && L.cardAll);
     const when = await frame.evaluate((iso) => new Date(iso).toLocaleDateString(), plazaFirstAt);
     check('the quick info panel names the constellation and its host, and says "public · 2 members" and the created date (the host\'s time of its first entry)', !!L && L.texts.indexOf('c/plaza') >= 0 && L.texts.indexOf('on ' + H.host) >= 0 && L.texts.indexOf('public · 2 members') >= 0 && L.texts.indexOf('Created ' + when) >= 0 && !L.texts.some((t) => /^Private\./.test(t)), L && L.texts);
     check('it says a person who is not a member cannot post, and offers Join', !!L && L.texts.some((t) => /^You are not a member, so you cannot post here yet\. Join to post/.test(t)), L && L.texts);
@@ -211,6 +220,14 @@ const readWin = (frame) => frame.evaluate((src) => {
     const l1 = await listNow();
     check('and nothing was added to the person\'s list by looking', Array.isArray(l1) && l1.length === 0, l1);
     await page.screenshot({ path: path.join(WORK, 'lpb-2-lounge.png') });
+    // the other card is the owner's, with a comment by emma: both are named, and nobody is shown by a short DID
+    await page.keyboard.press('ArrowRight');
+    const L2 = await until(async () => { const x = await lng(); return x.cardText && /Welcome to the plaza/.test(x.cardText) && x.thread && /Glad to be here/.test(x.thread) ? x : null; }, 15000);
+    check('the owner\'s card is drawn as olive@host', !!L2 && (L2.cardAll || '').split('\n')[0] === 'olive@' + H.host, L2 && L2.cardAll);
+    check('the comment under it, which emma wrote, is drawn as emma@host as well (no second @ in front, no short DID)', !!L2 && (L2.thread || '').indexOf('emma@' + H.host) >= 0 && !/@emma@/.test(L2.thread || '') && !/keo:/.test(L2.thread || ''), L2 && L2.thread);
+    await page.screenshot({ path: path.join(WORK, 'lpb-2b-welcome.png') });
+    await page.keyboard.press('ArrowLeft');
+    await until(async () => { const x = await lng(); return x.cardText && /The second card of the plaza/.test(x.cardText) ? x : null; }, 15000);
 
     phase = 'F';
     // Join in the lounge: "No" first

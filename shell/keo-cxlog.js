@@ -392,9 +392,75 @@
     }
   }
 
+  // ---- NAMES: which name@host a member holds on the constellation's own host.
+  // The log holds only DIDs. A host gives each person one name (keo-server lib/handles.js), signs a record that binds it to the DID, and keeps the person's own signed
+  // claim that record rests on. A record is believed here only when ALL of it checks, as handles.js verifyRecord checks it: the host's signature under the PINNED key,
+  // the address (this host, a name the host's rules allow), the DID asked about, 'active', the claim by that DID for that name and addressed to this host, and the
+  // claim's hash equal to the one the host signed. Without the claim a host could put any name on any DID; without the signature anybody could. A record that
+  // fails any step is left out, never half believed: the person is then shown by their short DID.
+  // What this proves: that the host, when it signed, gave this name to this identity with the identity's consent. It does not prove the host still does (a record has no
+  // expiry; a name given back is a newer record), so a name is a LABEL for the person on screen and the DID stays who they are. Only the constellation's own host is
+  // asked: a name on another host would need that host's key and would tell that host who is in this constellation, so it is not looked up here.
+  var CLAIM_PURPOSE = 'keo-host-claim', HANDLE_PURPOSE = 'handle', HANDLE_VERSION = 2, CLAIM_QUEUE_MS = 60 * 60 * 1000, NAMES_ASK = 20;
+
+  // rec = { attestation, sig, claim: { msg, bundle } }. o: { host, origin, hostKey (pinned, z-base-32), did (whom the record must be about), pin, cache?, now? }.
+  // -> { ok: true, address: 'name@host', seq } or { ok: false, error }
+  async function verifyNameRecord(rec, o) {
+    var fail = function (m) { return { ok: false, error: m }; };
+    try {
+      var a = isObj(rec) ? rec.attestation : null, c = isObj(rec) ? rec.claim : null;
+      if (!isObj(a) || a.v !== HANDLE_VERSION || a.type !== 'handle' || typeof rec.sig !== 'string') return fail('That is not a name record.');
+      if (a.host !== o.host || cs.nameError(a.name)) return fail('That name record is for another host or has a name this host could not give.');
+      if (a.did !== o.did) return fail('That name record is for another identity.');
+      if (a.status !== 'active' || a.to !== undefined) return fail('That name record is not an active one.');
+      if (!Number.isInteger(a.seq) || a.seq < 1) return fail('That name record has a bad sequence number.');
+      if (!(await verifyHost(o.hostKey, HANDLE_PURPOSE, a, rec.sig))) return fail('The host did not sign that name record.');
+      var t = Date.parse(a.time), now = o.now === undefined ? Date.now() : o.now;
+      if (!(t > 0) || t > now + SKEW_MS) return fail('That name record has a bad date.');
+      if (!isObj(c) || !isObj(c.msg) || !isObj(c.bundle) || !isObj(c.msg.hello)) return fail('That name record comes without the claim it rests on.');
+      if (a.claim !== (await helloHash(c.msg.hello))) return fail('The claim is not the one the host recorded.');
+      var v = await verifyStatement(c.msg, c.bundle, { audience: o.origin, purposes: [CLAIM_PURPOSE], now: t, received: t, maxQueue: CLAIM_QUEUE_MS, pin: o.pin, cache: o.cache });
+      if (!v.ok) return fail('The person\'s claim does not hold: ' + v.error);
+      if (v.did !== a.did || v.hello.name !== a.name) return fail('The claim is by another identity or for another name than the record says.');
+      return { ok: true, address: a.name + '@' + a.host, seq: a.seq };
+    } catch (e) {
+      return fail('That name record could not be checked.');
+    }
+  }
+
+  // Asks the constellation's host (GET /c/<name>/names) for the names of some of its people and keeps those whose record checks. o: { host, origin, hostKey, name, get,
+  // dids (DIDs, any number; asked NAMES_ASK at a time), pin, cache? }. -> { ok: true, names: { did: 'name@host' }, refused (records that did not check) } or
+  // { ok: false, error, notFound? } (a host that has no such route answers 404: `notFound`, and nobody is named). It decides nothing about who is a member: that is the log.
+  async function fetchNames(o) {
+    try {
+      var nameWhy = cs.nameError(o.name);
+      if (nameWhy) return fetchFail(nameWhy);
+      var want = [], seen = Object.create(null);
+      (o.dids || []).forEach(function (d) { if (typeof d === 'string' && !seen[d]) { seen[d] = true; want.push(d); } });
+      var out = {}, refused = 0, cache = o.cache || new Map();
+      for (var at = 0; at < want.length; at += NAMES_ASK) {
+        var chunk = want.slice(at, at + NAMES_ASK);
+        var res = await o.get(o.origin + '/c/' + encodeURIComponent(o.name) + '/names?dids=' + chunk.map(encodeURIComponent).join(','));
+        if (res && res.status === 404) return fetchFail('That host does not give the names of a constellation\'s people.', { notFound: true });
+        var b = res && res.body;
+        if (!res || !res.ok || !isObj(b) || b.ok !== true) return fetchFail((isObj(b) && typeof b.error === 'string' && b.error) || 'The host did not give those names.');
+        if (b.host !== o.host || b.name !== o.name || !isObj(b.names)) return fetchFail('The host\'s answer is not a list of names for this constellation.');
+        for (var i = 0; i < chunk.length; i++) {
+          var rec = Object.prototype.hasOwnProperty.call(b.names, chunk[i]) ? b.names[chunk[i]] : undefined;
+          if (rec === undefined) continue;
+          var v = await verifyNameRecord(rec, { host: o.host, origin: o.origin, hostKey: o.hostKey, did: chunk[i], pin: o.pin, cache: cache, now: o.now });
+          if (v.ok) out[chunk[i]] = v.address; else refused++;
+        }
+      }
+      return { ok: true, names: out, refused: refused };
+    } catch (err) {
+      return fetchFail(err && err.message ? err.message : 'The names could not be fetched.');
+    }
+  }
+
   return {
-    EVENT_PURPOSE: EVENT_PURPOSE, RECEIPT_PURPOSE: RECEIPT_PURPOSE, EVENT_QUEUE_MS: EVENT_QUEUE_MS, PAGE: PAGE, MAX_ENTRIES: MAX_ENTRIES, MAX_POST_BYTES: MAX_POST_BYTES,
-    createReader: createReader, read: read, fetchCopy: fetchCopy, verifyStatement: verifyStatement, verifyHost: verifyHost, compareChains: compareChains,
+    EVENT_PURPOSE: EVENT_PURPOSE, RECEIPT_PURPOSE: RECEIPT_PURPOSE, EVENT_QUEUE_MS: EVENT_QUEUE_MS, PAGE: PAGE, MAX_ENTRIES: MAX_ENTRIES, MAX_POST_BYTES: MAX_POST_BYTES, NAMES_ASK: NAMES_ASK,
+    createReader: createReader, read: read, fetchCopy: fetchCopy, fetchNames: fetchNames, verifyNameRecord: verifyNameRecord, verifyStatement: verifyStatement, verifyHost: verifyHost, compareChains: compareChains,
     receiptHash: receiptHash, helloHash: helloHash, bundleRef: bundleRef
   };
 });
