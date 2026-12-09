@@ -3,7 +3,7 @@
 // assertion is imitated), the host is a SCRIPT (tests/cxlog-fixtures.js) whose receipts are signed by a hand-written copy of the written format, the key changes
 // and the posts are made by the real libraries (keo-epoch.js, keo-cxpost.js), and the keys a device "holds" are in the real store (keo-epochkeys.js, memory).
 // What is checked: which posts the reader keeps and what it keeps of each (the author from the verified statement, never from what the host says; the host's
-// time; the sealed body rebuilt), what it does NOT keep (a disputed entry, a post by somebody not in, a post under another key, a post in a plain constellation),
+// time; the sealed body rebuilt), what it does NOT keep (a disputed entry, a post by somebody not in, a post under another key, a plain text post), what it keeps of a public postcard (in a list of its own),
 // its memory bound; then, for three devices (one holding every key, one that came later and holds two, one that holds none) and a store that fails: which posts
 // open, which wait for a key and which are broken, the threads (a reply to a later post, to nothing, to a post that cannot be read here), the pages and cursors,
 // one card, the replies of one post, the keys overwritten after use and asked for once per epoch, and that nothing a key or a seal reaches the answers.
@@ -122,13 +122,13 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
 
   await section('what the reader does not keep, and its bound', async () => {
     const h = S.h;
-    // a plain constellation: its posts are text, kept by nobody
+    // a plain constellation: a text post is only counted
     const hp = newHost('plain-one');
     await take(hp, O, 'genesis', { name: 'plain-one', host: HOST, policy: { join: 'open' } });
     await take(hp, A, 'member-join', {});
     await take(hp, A, 'post', { kind: 'text', text: 'hello' });
     const gp = await readHost(hp, 'plain-one');
-    ok('a post of a constellation that is not private is plain text and is not kept', gp.ok && gp.reader.info().seq === 3 && gp.reader.posts().length === 0 && gp.reader.postsDropped === 0, gp.ok ? gp.reader.posts() : gp);
+    ok('a plain text post of a constellation that is not private is counted and is not kept, as a card or as a sealed post', gp.ok && gp.reader.info().seq === 3 && gp.reader.posts().length === 0 && gp.reader.postsDropped === 0 && gp.reader.cards().length === 0 && gp.reader.textPosts === 1, gp.ok ? gp.reader.posts() : gp);
     // a bound
     const all = S.reader.posts(), last3 = all.slice(-3).reduce((n, p) => n + p.sealed.ct.length, 0);
     const small = cl.createReader({ host: HOST, origin: ORIGIN, hostKey: hostKey.publicZ32, maxPostBytes: last3, pin: book().pin });
@@ -199,8 +199,58 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     ok('a store that cannot be read is a wait with its own sentence, not a throw', fail.waiting === 15 && fail.items.every((i) => i.state === 'wait' && i.why === FD.WORDS.keyless));
     const wrong = await FD.gather({ reader: S.reader, keys: { get: async () => randomKey() }, post: PX });
     ok('a held key that is the wrong key for every epoch makes every post broken, not a throw (a device is never made to fail by a bad key)', wrong.broken === 15 && wrong.waiting === 0 && wrong.items.every((i) => i.state === 'broken' && i.why === FD.WORDS.damaged));
-    const shape = await FD.gather({ reader: { info: () => ({ name: 'x', cx: S.cx, policy: { join: 'open' } }), posts: () => [], postsDropped: 0 }, keys: {}, post: PX });
-    ok('a constellation that is not private is said so and has no items', shape.sealed === false && FD.feedPage(shape, PX, {}).text === FD.WORDS.plain && FD.cardOf(shape, PX, S.ids.p1).error === FD.WORDS.plain && FD.repliesPage(shape, PX, S.ids.p1, {}).error === FD.WORDS.plain);
+    const shape = await FD.gather({ reader: { info: () => ({ name: 'x', cx: S.cx, policy: { join: 'open' } }), posts: () => [], cards: () => [], cardsDropped: 0, textPosts: 0 }, keys: {}, post: PX });
+    ok('a constellation that is not private and holds no card has no items, and nothing to say', shape.sealed === false && shape.items.length === 0 && FD.feedPage(shape, PX, {}).postcards.length === 0 && FD.feedPage(shape, PX, {}).text === '' && /no such post/.test(FD.cardOf(shape, PX, S.ids.p1).error));
+  });
+
+  // ------------------------------------------------------------------------------------------------------------------------------------------------
+  await section('public postcards: kept by the reader in a list of their own, read with no key, threaded, and never taken on trust', async () => {
+    const hp = newHost('pub-one');
+    await take(hp, O, 'genesis', { name: 'pub-one', host: HOST, policy: { join: 'open' } });
+    await take(hp, A, 'member-join', {}); await take(hp, B, 'member-join', {});
+    const ids = {}, put = async (label, P, body) => { const r = await take(hp, P, 'post', body); ids[label] = r.id; return r; };
+    await put('c1', A, { kind: 'card', card: card('Hello public', { title: 'First' }) });
+    await put('c2', B, { kind: 'card', card: card('Hello back', { replyTo: { id: ids.c1 } }) });
+    await put('t1', A, { kind: 'text', text: 'an old plain text post' });
+    await put('c3', A, { kind: 'card', card: card('Answering nothing in this log', { replyTo: { id: 'z'.repeat(43) } }) });
+    // entries that do not count: each takes its number and has no effect
+    await put('d1', N, { kind: 'card', card: card('a stranger') });                                                                  // not a member
+    await put('d2', A, { kind: 'card', card: card('') });                                                                            // a card with no words
+    await put('d3', A, { kind: 'card', card: card('with a picture', { doc: { type: 'doc', content: [para('look'), { type: 'image', attrs: { src: 'https://x.test/a.png' } }] } }) });
+    await put('d4', A, { kind: 'card', card: card('x'.repeat(19000), { doc: { type: 'doc', content: [para('x'.repeat(19000)), para('y'.repeat(19000))] } }) });   // over the host's size
+    const g = await readHost(hp, 'pub-one');
+    ok('(setup) the whole public log is read to the end by the real reader', g.ok === true && g.reader.info().seq === 3 + 7 + 1, g.ok ? g.reader.info().seq : g);
+    const r = g.reader, kept = r.cards();
+    ok('the three cards that counted are kept, oldest first, with the author of the checked statement and the host\'s time', eq(kept.map((c) => c.id), [ids.c1, ids.c2, ids.c3]) && kept[0].author === A.did && kept[1].author === B.did && kept.every((c) => typeof c.seq === 'number' && !isNaN(Date.parse(c.receivedAt))), kept.map((c) => c.id));
+    ok('the cards are the cards that were posted', kept[0].card.title === 'First' && textOf(kept[0].card) === 'Hello public' && kept[1].card.replyTo.id === ids.c1);
+    ok('the text post is counted and not kept; the four that did not count are disputed and kept nowhere', r.textPosts === 1 && r.posts().length === 0 && r.info().disputed.length === 4 && ['d1', 'd2', 'd3', 'd4'].every((k) => !kept.some((c) => c.id === ids[k])), r.info().disputed);
+    ok('they were refused in the rule\'s own words', /Only a member may post/.test(r.info().disputed[0].error) && /text that is not valid/.test(r.info().disputed[1].error) && /picture/.test(r.info().disputed[2].error) && /too long/.test(r.info().disputed[3].error), r.info().disputed);
+    ok('what is handed out is fresh every time: changing it changes nothing inside', (() => { const a = r.cards(); a[0].card.title = 'changed'; a[0].author = 'x'; a.length = 0; const b = r.cards(); return b.length === 3 && b[0].card.title === 'First' && b[0].author === A.did; })());
+    const small = (await readHost(hp, 'pub-one', { maxPostBytes: 1 })).reader;
+    ok('with a bound too small for any card the newest one is held and the two older are counted as let go; the log is still read in full', eq(small.cards().map((c) => c.id), [ids.c3]) && small.cardsDropped === 2 && small.seq === r.seq && small.head === r.head);
+    ok('a sealed constellation\'s posts do not drop public cards and the other way round (the counters are separate)', r.postsDropped === 0 && r.cardsDropped === 0);
+    {
+      const live = clone(hp.entries), rd = cl.createReader({ host: HOST, origin: ORIGIN, hostKey: hostKey.publicZ32 }), x = await rd.add(live, clone(hp.bundles));
+      live.find((e) => e.receipt.event === ids.c1).msg.hello.body.card.title = 'tampered';
+      ok('and a kept card is not the object the host sent (a change made to the entries after reading changes nothing kept)', x.ok && rd.cards().length === 3 && rd.cards().every((c) => c.card.title !== 'tampered') && rd.cards()[0].card.title === 'First');
+    }
+    // what the feed layer makes of it
+    let asked = 0;
+    const res = await FD.gather({ reader: r, keys: { get: async () => { asked++; return randomKey(); } }, post: PX });
+    ok('a public constellation is read with no key: nothing was asked of the store', asked === 0 && res.sealed === false);
+    ok('all three are open, none waits or is broken, and the epoch is none', res.items.length === 3 && res.items.every((i) => i.state === 'open' && i.epoch === null) && res.waiting === 0 && res.broken === 0 && res.dropped === 0 && res.texts === 1);
+    const th = FD.threads(res);
+    ok('the reply to a readable earlier card is its child; the card that answers nothing in the log is on top, newest first', eq(th.top.map((i) => i.id), [ids.c3, ids.c1]) && eq((th.kids[ids.c1] || []).map((i) => i.id), [ids.c2]));
+    const page = safe(() => FD.feedPage(res, PX, {}));
+    ok('the feed page: two posts, the number of replies, the envelope with the author, the name and the title, nothing of a key', page.postcards.length === 2 && page.postcards[1].objId === ids.c1 && page.postcards[1].replies === 1 && page.postcards[1].envelope.did === A.did && page.postcards[1].envelope.constellation === 'pub-one' && page.postcards[1].envelope.state.title === 'First' && page.cursor === null, page);
+    ok('the note says how many plain text posts are not shown', /1 post here is plain text/.test(page.text) && page.text === FD.noteOf(res));
+    ok('one card, whole, with its reply count; and the replies of a post', safe(() => FD.cardOf(res, PX, ids.c1)).postcard.replies === 1 && safe(() => FD.repliesPage(res, PX, ids.c1, {})).postcards.map((p) => p.objId).join() === ids.c2);
+    ok('the answers hold no key, no sealed body and no constellation id', !JSON.stringify(page).includes(r.cx) && !/"(ct|salt|sealed)"/.test(JSON.stringify(page)));
+    // a card the reader holds that the checker refuses (a reader that went wrong, or a rule that changed): broken, counted, left out, never thrown
+    const bad = { info: () => r.info(), cards: () => r.cards().concat([{ id: 'Q'.repeat(43), seq: 99, author: A.did, receivedAt: new Date(START).toISOString(), card: { v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: [{ type: 'paragraph' }] } } }]), cardsDropped: 2, textPosts: 0 };
+    const rb = await FD.gather({ reader: bad, keys: {}, post: PX });
+    ok('a held card the checker refuses is broken with its sentence, counted and left out of the feed, and the dropped count is told', rb.broken === 1 && rb.items[3].state === 'broken' && /some words/.test(rb.items[3].why) && FD.feedPage(rb, PX, {}).postcards.length === 2 && /left out/.test(FD.noteOf(rb)) && /2 older posts are not shown/.test(FD.noteOf(rb)), FD.noteOf(rb));
+    ok('and that post asked for by its id says why', /some words/.test(FD.cardOf(rb, PX, 'Q'.repeat(43)).error));
   });
 
   await section('the answers the lounge gets: envelopes, pages and cursors, one card, the replies of one post', async () => {

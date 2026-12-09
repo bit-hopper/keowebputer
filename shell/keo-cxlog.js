@@ -36,9 +36,12 @@
 // `receivedAt` is the host's own claim about the time (signed by the host, only held to be no earlier than the receipt before it), so it orders nothing: `seq`
 // does. `epoch` is the key change the post was sealed under, which the rule above has already made equal to the log's current one when the post was taken.
 // `sealed` is REBUILT from the five members a sealed body has, never the object the host sent. This file opens nothing: it holds no key, and what a sealed
-// post says is for keo-cxfeed.js (with keo-cxpost.js and the keys this device holds). A post of a constellation that is not private is plain text and is not
-// kept (the postcard lounge draws none). The memory is bounded: past MAX_POST_BYTES of sealed text the OLDEST posts are let go and counted (`postsDropped`),
-// so a long log is read in full for its numbering and chain but only its newest posts are held.
+// post says is for keo-cxfeed.js (with keo-cxpost.js and the keys this device holds). The memory is bounded: past MAX_POST_BYTES of sealed text the OLDEST
+// posts are let go and counted (`postsDropped`), so a long log is read in full for its numbering and chain but only its newest posts are held.
+// A PUBLIC post (a constellation that is not private) is a postcard in the clear, { kind: 'card', card }, kept in a list of its own, `cards()`, as
+// { id, seq, author, receivedAt, card } under the same rules (taken, author from the checked statement, the card a CLONE of the body, never the host's object)
+// and the same bound (`cardsDropped`). The rule has already judged the card (keo-cxstate.js: the card checker and the size), and keo-cxfeed.js checks it again
+// and rebuilds it before anything is drawn. A plain TEXT post is not a card: it is only counted (`textPosts`), the lounge draws none.
 (function (root, factory) {
   var node = typeof module === 'object' && module.exports;
   var api = factory(node ? require('./keo-did.js') : root.keoDid, node ? require('./keo-epoch.js') : root.keoEpoch, node ? require('./keo-cxstate.js') : root.keoCxState);
@@ -198,7 +201,7 @@
   //      maxPostBytes (how much sealed text of posts to hold; default MAX_POST_BYTES) }
   function createReader(o) {
     if (!o || typeof o.host !== 'string' || typeof o.origin !== 'string' || typeof o.hostKey !== 'string') throw new Error('A reader needs the host, its origin and its pinned key.');
-    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0, posts: [], postBytes: 0, postsDropped: 0 };
+    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0, posts: [], postBytes: 0, postsDropped: 0, cards: [], cardBytes: 0, cardsDropped: 0, textPosts: 0 };
     var queue = Promise.resolve();
     var postCap = o.maxPostBytes > 0 ? o.maxPostBytes : MAX_POST_BYTES;   // `maxPostBytes` is for tests and callers that want less
     var clock = function () { return typeof o.now === 'function' ? o.now() : o.now === undefined ? Date.now() : o.now; };
@@ -217,6 +220,14 @@
       R.posts.push({ id: id, seq: rc.seq, author: author, receivedAt: rc.receivedAt, epoch: s.epoch, sealed: s });
       R.postBytes += s.ct.length;
       while (R.postBytes > postCap && R.posts.length > 1) { R.postBytes -= R.posts.shift().sealed.ct.length; R.postsDropped++; }
+    }
+
+    // Keeps a public post that was taken. The card is copied through JSON, so what is kept is plain data and not an object the host's answer holds.
+    function keepCard(id, rc, author, card) {
+      var copy = JSON.parse(JSON.stringify(card)), size = JSON.stringify(copy).length;
+      R.cards.push({ id: id, seq: rc.seq, author: author, receivedAt: rc.receivedAt, card: copy, size: size });
+      R.cardBytes += size;
+      while (R.cardBytes > postCap && R.cards.length > 1) { R.cardBytes -= R.cards.shift().size; R.cardsDropped++; }
     }
 
     // One entry. -> { ok: true, applied, error? } or { ok: false, error } (structural: nothing was changed).
@@ -255,7 +266,11 @@
         noteLog(bundle);
         if (res.applied) {
           R.applied++;
-          if (ev.type === 'post' && S.policy && S.policy.sealed && isObj(h.body) && h.body.kind === 'sealed' && isObj(h.body.sealed)) keepPost(id, rc, v.did, h.body.sealed);
+          if (ev.type === 'post' && S.policy && isObj(h.body)) {
+            if (S.policy.sealed) { if (h.body.kind === 'sealed' && isObj(h.body.sealed)) keepPost(id, rc, v.did, h.body.sealed); }
+            else if (h.body.kind === 'card' && isObj(h.body.card)) keepCard(id, rc, v.did, h.body.card);
+            else R.textPosts++;
+          }
           if (due) R.epochs[h.body.epoch] = { n: h.body.epoch, id: id, seq: rc.seq, receivedAt: rc.receivedAt, reason: h.body.reason, history: !!h.body.history, sealedTo: due, body: JSON.parse(JSON.stringify(h.body)) };
         }
         return { ok: true, applied: res.applied, error: res.error };
@@ -309,6 +324,11 @@
       posts: function () { return R.posts.map(function (p) { return { id: p.id, seq: p.seq, author: p.author, receivedAt: p.receivedAt, epoch: p.epoch, sealed: { v: p.sealed.v, suite: p.sealed.suite, epoch: p.sealed.epoch, salt: p.sealed.salt, ct: p.sealed.ct } }; }); },
       // how many taken posts were let go because the reader holds only so much (the oldest first)
       get postsDropped() { return R.postsDropped; },
+      // the public postcards that were taken and are still held, oldest first: { id, seq, author, receivedAt, card } (see POSTS above). Fresh copies every time.
+      cards: function () { return R.cards.map(function (c) { return { id: c.id, seq: c.seq, author: c.author, receivedAt: c.receivedAt, card: JSON.parse(JSON.stringify(c.card)) }; }); },
+      get cardsDropped() { return R.cardsDropped; },
+      // how many plain text posts were taken (a constellation that is not private; they are not cards and nothing here holds them)
+      get textPosts() { return R.textPosts; },
       // the identity log an author of this constellation showed in a statement that checked out (the longest seen), or null; for keo-cxready.js `logOf`
       logOf: function (did) { return R.logs[did] ? clone(R.logs[did]) : null; }
     };

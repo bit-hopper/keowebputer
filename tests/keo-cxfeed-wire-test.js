@@ -5,8 +5,9 @@
 // tests/cxlog-fixtures.js) join it and post cards with the key THEIR copy opens to, including cards that are wrong inside the seal; a second private constellation
 // is made in Node and the page is added to it AFTER its first post, so that the page holds the second key and not the first.
 //
-// What it shows: the files are in the package and loaded in order; nobody signed in is refused with no request to any host; a constellation that is not on the
-// person's list is refused in words with NO request to its host; the feed of the page's own constellation lists the posts that answer nothing readable, newest first,
+// What it shows: the files are in the package and loaded in order; nobody signed in is refused with no request to any host; a PRIVATE constellation that is not on the
+// person's list is refused in words after plain GETs of its log (the shell has to read it to know it is private; no question, no passkey, no key) and a PUBLIC one
+// that is not on the list is read: its cards, replies and counts, with no key asked for; the feed of the page's own constellation lists the posts that answer nothing readable, newest first,
 // with the number of replies of each, an envelope for drawing (author, the host's time, the constellation's name, the card) that equals what Node opens with another
 // member's key; a post sealed under the wrong key and one that opens to words and not to a card are left out and counted; cards, replies and pages (a cursor, a
 // limit) come back as asked and a cursor that is not a place is refused; none of it asks the person anything or the authenticator for anything, and the host is sent
@@ -194,7 +195,22 @@ const textOfEnv = (env) => env.record.payload.doc.content[0].content[0].text;
     const off = [];
     for (const [op, a] of [['cx.feed', {}], ['cx.card', { id: 'a'.repeat(43) }], ['cx.replies', { id: 'a'.repeat(43) }]]) off.push(await keoCall(frame, op, Object.assign({ address: addr('stranger') }, a)));
     check('a constellation that is not on the list is refused in words by each of the three ops', off.every((x) => x.ok === false && /not on your list/.test(x.e) && /Constellations window/.test(x.e)), off);
-    check('...with no request to the host at all, no question and no passkey', hostReqs().length === n0 && !(await questionUp()) && (await signCount()) === c0, hostReqs().slice(n0));
+    check('...after plain GETs of the log and nothing else: no POST, no question, no passkey', hostReqs().length > n0 && hostReqs().slice(n0).every((x) => /^GET /.test(x)) && !(await questionUp()) && (await signCount()) === c0, hostReqs().slice(n0));
+    // a PUBLIC constellation the person has not added: its cards are read from the log, with no key
+    phase = 'E2';
+    await send('openhall', O, 'genesis', { name: 'openhall', host: H.host, policy: { join: 'open' } });
+    const pc1 = await send('openhall', O, 'post', { kind: 'card', card: card('Hello everyone', { title: 'Welcome' }) });
+    const pc2 = await send('openhall', O, 'post', { kind: 'card', card: card('A reply to the welcome', { replyTo: { id: pc1 } }) });
+    await send('openhall', O, 'post', { kind: 'text', text: 'an old plain text post' });
+    n0 = hostReqs().length; c0 = await signCount();
+    const pf = await keoCall(frame, 'cx.feed', { address: addr('openhall') });
+    check('a public constellation that is not on the list is read: one card that answers nothing, with its reply count, its author and its title', pf.ok && pf.r.postcards.length === 1 && pf.r.postcards[0].objId === pc1 && pf.r.postcards[0].replies === 1 && pf.r.postcards[0].envelope.did === O.did && pf.r.postcards[0].envelope.state.title === 'Welcome' && pf.r.postcards[0].envelope.constellation === 'openhall', pf);
+    check('...and the note says the plain text post is not shown', pf.ok && /1 post here is plain text/.test(pf.r.text), pf);
+    const pcard = await keoCall(frame, 'cx.card', { address: addr('openhall'), id: pc1 }), prep = await keoCall(frame, 'cx.replies', { address: addr('openhall'), id: pc1 });
+    check('one card and the replies of it are read the same way', pcard.ok && pcard.r.postcard.replies === 1 && prep.ok && prep.r.postcards.length === 1 && prep.r.postcards[0].objId === pc2 && prep.r.postcards[0].envelope.replyTo.objId === pc1, [pcard, prep]);
+    check('...with plain GETs of the host only: no POST, no question, no passkey', hostReqs().length > n0 && hostReqs().slice(n0).every((x) => /^GET /.test(x)) && !(await questionUp()) && (await signCount()) === c0, hostReqs().slice(n0));
+    check('...and nothing in the answers holds a key, a sealed body or the id of the constellation', !JSON.stringify([pf, pcard, prep]).includes(cxOf.openhall) && !/"(ct|salt|sealed)"/.test(JSON.stringify([pf, pcard, prep])));
+    n0 = hostReqs().length; c0 = await signCount(); phase = 'E';
     for (const [what, a, re] of [['an address that is a webID', { address: 'maya@example.com' }, /webID/], ['no address', {}, /Type or paste/], ['an address with a host that is not allowed', { address: 'bad host/c/ring' }, /./]]) {
       const x = await keoCall(frame, 'cx.feed', a);
       check('cx.feed with ' + what + ' is refused with the screen\'s own words and nothing is asked of any host', x.ok === false && re.test(x.e) && hostReqs().length === n0, x);
@@ -295,7 +311,7 @@ const textOfEnv = (env) => env.record.payload.doc.content[0].content[0].text;
     const l3 = await lpost(lm2.key, 2, card('An answer to what was said before', { replyTo: { id: l1 } }));
     n0 = hostReqs().length;
     r = await keoCall(frame, 'cx.feed', { address: addr('late') });
-    check('(setup) the page was added by Node but has not put the constellation on its list: the feed says so, and asks nothing of the host', r.ok === false && /not on your list/.test(r.e) && hostReqs().length === n0, r);
+    check('(setup) the page was added by Node but has not put the constellation on its list: the feed says so (after plain GETs of its log, as for any private constellation not on the list)', r.ok === false && /not on your list/.test(r.e) && hostReqs().slice(n0).every((x) => /^GET /.test(x)), r);
     p1 = keoCall(frame, 'cx.add', { address: addr('late') }); await ask(true); r = await p1;
     check('(setup) the person adds it to the list', r.ok, r);
     await sleep(500);
@@ -316,7 +332,7 @@ const textOfEnv = (env) => env.record.payload.doc.content[0].content[0].text;
     const okReq = (x) => /^GET /.test(x) || /^POST \S+\/c\/[a-z0-9-]+\/events$/.test(x);
     check('the page made only GETs and POSTs of events to the host (the POSTs are those of cx.create, cx.keychange and cx.post)', own.length > 0 && own.every(okReq), own.filter((x) => !okReq(x)));
     const regReqs = outside.filter((x) => x.indexOf(regOrigin) >= 0);
-    check('nothing went anywhere but the host (no request from the shell page to another origin), except the one claim on the registrar host: a POST of the claim and nothing more', outside.every((x) => x.indexOf(origin) >= 0 || x.indexOf(regOrigin) >= 0) && regReqs.filter((x) => /^POST /.test(x)).length === 1 && regReqs.every((x) => /\/handles\b|\.well-known/.test(x)), [outside.filter((x) => x.indexOf(origin) < 0 && x.indexOf(regOrigin) < 0), regReqs]);
+    check('nothing went anywhere but the host (no request from the shell page to another origin), except the one claim on the registrar host: a POST of the claim and nothing more', outside.every((x) => x.indexOf(origin) >= 0 || x.indexOf(regOrigin) >= 0) && regReqs.filter((x) => /^POST /.test(x)).length === 1 && regReqs.every((x) => /\/handles\b|\.well-known|^GET [^ ]*\/registration$/.test(x)), [outside.filter((x) => x.indexOf(origin) < 0 && x.indexOf(regOrigin) < 0), regReqs]);
     check('the world frame itself asked the host for nothing', worldSide.filter((x) => x.indexOf(origin) >= 0).length === 0, worldSide.filter((x) => x.indexOf(origin) >= 0));
     const txt = JSON.stringify(answers.filter(Boolean));
     check('the answers the world was handed hold no key, no sealed body and no constellation id', answers.filter((a) => a && a.ok).length >= 10 && !Object.values(cxOf).some((c) => txt.indexOf(c) >= 0) && !/"(ct|salt|suite|sealed|key|copies|cx)"/.test(txt) && Object.values(pageKeys).every((k) => !txt.includes(k)) && !txt.includes(hex(lm2.key)), txt.slice(0, 200));

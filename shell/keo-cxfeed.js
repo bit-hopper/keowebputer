@@ -1,5 +1,6 @@
-// The postcards of a private constellation, read: the sealed posts a reader (keo-cxlog.js) kept, opened with the group keys THIS device holds, checked as
-// keo-cxpost.js `openPost` checks them, and put into the shapes the lounge draws from. Loaded as a plain script in the shell page (window.keoCxFeed) and
+// The postcards of a constellation, read: for a private one the sealed posts a reader (keo-cxlog.js) kept, opened with the group keys THIS device holds, checked as
+// keo-cxpost.js `openPost` checks them; for one that is not private the cards in the clear the reader kept (`cards()`), checked again with keo-cxpost.js `cardError`
+// (the reader's rule has judged them already, this file never takes that on trust); and either way put into the shapes the lounge draws from. Loaded as a plain script in the shell page (window.keoCxFeed) and
 // require()d by the tests that run without a browser. The bridge ops cx.feed, cx.card and cx.replies (shell.js) are the only callers.
 //
 // What this file will believe, and from where.
@@ -7,6 +8,8 @@
 //     field the host adds. It is also the author in the sealed header, so a post sealed under one name and signed as another does not open.
 //   WHAT IT SAYS: only what opens under the group key of the epoch the post names, with the constellation and that author in the sealed header, and then
 //     passes keo-cxpost.js's own rules for a card (which rebuilds it: nothing the author wrote outside those rules reaches the world).
+//   A PUBLIC post needs no key: whoever reads the log reads it, so nothing here is opened and no key is asked for. Its author is the DID of the checked statement
+//     just the same, and what is drawn is the card REBUILT by keo-cxpost.js viewEnvelope.
 //   WHEN: the host's `receivedAt`. It is a claim of the host's clock, held only to be no earlier than the entry before it, so it is shown but orders nothing:
 //     the host's numbering (`seq`) does. The envelope for drawing says `created` from it and is not a proof of anything (see keo-cxpost.js viewEnvelope).
 //   WHICH POST A REPLY ANSWERS: the id inside the sealed card, and only when it names a post that is READABLE here and was taken EARLIER in the log. A card
@@ -33,20 +36,27 @@
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
 
   var WORDS = {
-    plain: 'This constellation is not private. What is posted in it is plain text, which the lounge does not show yet.',
     keyless: 'The keys this device holds could not be read, so these posts cannot be opened right now.',
     damaged: 'This post could not be opened with the group\'s key, so its author did not seal it properly.',
     other: 'This post could not be read.'
   };
 
   // Opens every post the reader holds. o: { reader, keys: { get(space, epoch) -> a key (a Uint8Array to overwrite) or null }, post: keo-cxpost.js }.
-  // -> { name, sealed: false } for a constellation that is not private, else
-  //    { name, sealed: true, items, dropped, waiting, broken }
+  // -> { name, sealed, items, dropped, waiting, broken, texts? }, and for a constellation that is not private (sealed false) the items are its cards in the clear, every one
+  //    state 'open' or 'broken' (never 'wait': there is no key to wait for), epoch null, and `texts` is how many plain text posts there are (not cards: not shown)
   //    items    every post the reader holds, oldest first: { id, seq, author, at (ms), epoch, state: 'open' | 'wait' | 'broken', card? (state open), why? (the others) }
   //    waiting  how many are under a key this device does not hold; broken how many are held but do not open to a card; dropped how many older ones the reader let go
   async function gather(o) {
     var reader = o.reader, P = o.post, info = reader.info();
-    if (!info.policy || !info.policy.sealed) return { name: info.name, sealed: false };
+    if (!info.policy || !info.policy.sealed) {
+      var open = [], bad = 0;
+      reader.cards().forEach(function (c) {
+        var it = { id: c.id, seq: c.seq, author: c.author, at: Date.parse(c.receivedAt), epoch: null }, why = P.cardError(c.card);
+        if (why) { it.state = 'broken'; it.why = why; bad++; } else { it.card = c.card; it.state = 'open'; }
+        open.push(it);
+      });
+      return { name: info.name, sealed: false, items: open, dropped: reader.cardsDropped, waiting: 0, broken: bad, texts: reader.textPosts };
+    }
     var posts = reader.posts(), byEpoch = {}, items = [], waiting = 0, broken = 0, i;
     posts.forEach(function (p) { (byEpoch[p.epoch] = byEpoch[p.epoch] || []).push(p); });
     var opened = {};
@@ -95,6 +105,7 @@
     if (res.waiting) parts.push(plural(res.waiting, 'post is', 'posts are') + ' under a key this device does not hold. If a key is waiting for you, Approve in the Constellations window opens it; ' +
       'posts made before you came or after you left cannot be read here.');
     if (res.broken) parts.push(plural(res.broken, 'post was', 'posts were') + ' left out because ' + (res.broken === 1 ? 'it does' : 'they do') + ' not open to a card this device can show.');
+    if (res.texts) parts.push(plural(res.texts, 'post here is', 'posts here are') + ' plain text, which is not a postcard and is not shown.');
     if (res.dropped) parts.push('This device holds only the newest posts of a very long log: ' + plural(res.dropped, 'older post is', 'older posts are') + ' not shown.');
     return parts.join(' ');
   }
@@ -111,7 +122,6 @@
   // -> { postcards: [{ objId, replies, envelope }], cursor (null when no more), text } or { error }
   function feedPage(res, P, a) {
     a = a || {};
-    if (!res.sealed) return { postcards: [], cursor: null, text: WORDS.plain };
     var cur = cursorOf(a.cursor), limit = limitOf(a.limit);
     if (!cur.ok) return { error: BAD_CURSOR };
     var th = threads(res), list = th.top.filter(function (it) { return cur.at === null || it.seq < cur.at; });
@@ -121,7 +131,6 @@
   // One post, whole. -> { postcard: { objId, replies, envelope } } or { error } (a sentence that says whether the post is under a key not held, or does not open)
   function cardOf(res, P, id) {
     if (badId(id)) return { error: 'That is not the id of a post.' };
-    if (!res.sealed) return { error: WORDS.plain };
     var it = res.items.filter(function (x) { return x.id === id; })[0];
     if (!it) return { error: 'There is no such post in this constellation, or this device no longer holds it.' };
     if (it.state === 'wait') return { error: it.why || 'This post is under a key this device does not hold yet. If a key is waiting for you, Approve in the Constellations window opens it.' };
@@ -132,7 +141,6 @@
   function repliesPage(res, P, id, a) {
     a = a || {};
     if (badId(id)) return { error: 'That is not the id of a post.' };
-    if (!res.sealed) return { error: WORDS.plain };
     var cur = cursorOf(a.cursor), limit = limitOf(a.limit);
     if (!cur.ok) return { error: BAD_CURSOR };
     var th = threads(res);
@@ -147,8 +155,11 @@
 
   // ---- the page's own wiring: who is signed in, which constellations may be read, and for how long what was read is kept ---------------------------------------
   // Reading a constellation is its whole log from its host, so the opened result of the LAST constellation asked about is kept for a short while (a second
-  // card or a second page of the same feed is answered from it) and cleared when the session ends or something is posted. Only constellations ON THE PERSON'S
-  // LIST are read: the world cannot make the shell contact a host the person has not added.
+  // card or a second page of the same feed is answered from it) and cleared when the session ends or something is posted. A PRIVATE constellation is read only
+  // when it is ON THE PERSON'S LIST (the keys this device holds are the only way into it, and the world must not make the shell work on one the person has not
+  // added). A constellation that is NOT private may be read from its address without being on the list: its log is public, the shell sends plain GETs only and asks
+  // for no key, and that is what lets a person look at a listed constellation before joining it. What that lets a world do is make the shell read a public
+  // log at any host address it names (the same reach `cx.lookup` has); the host's key is pinned only after its receipts verify (keo-hostclient.js).
   var FRESH_MS = 5 * 1000, KEEP_MS = 60 * 1000;
   var cache = null, inflight = null;       // { sid, address, at, res }  /  { sid, address, promise }
 
@@ -165,10 +176,12 @@
     if (inflight && inflight.sid === s.did && inflight.address === p.address) return inflight.promise;
     var mine = { sid: s.did, address: p.address, promise: null };
     mine.promise = root.keoCxList.list().then(function (listed) {
-      if (!listed.some(function (g) { return g.host === p.host && g.name === p.name; })) throw new Error(p.address + ' is not on your list. Add it from the Constellations window first.');
-      return root.keoHostClient.readConstellation({ host: p.host, name: p.name });
-    }).then(function (got) {
-      return gather({ reader: got.reader, keys: { get: function (space, n) { return root.keoEpochKeys.get(space, n); } }, post: root.keoCxPost });
+      var onList = listed.some(function (g) { return g.host === p.host && g.name === p.name; });
+      return root.keoHostClient.readConstellation({ host: p.host, name: p.name }).then(function (got) { return { got: got, onList: onList }; });
+    }).then(function (x) {
+      var sealed = !!(x.got.reader.info().policy && x.got.reader.info().policy.sealed);
+      if (sealed && !x.onList) throw new Error(p.address + ' is not on your list. Add it from the Constellations window first.');
+      return gather({ reader: x.got.reader, keys: { get: function (space, n) { return root.keoEpochKeys.get(space, n); } }, post: root.keoCxPost });
     }).then(function (res) {
       if (inflight === mine) inflight = null;
       var c = who();

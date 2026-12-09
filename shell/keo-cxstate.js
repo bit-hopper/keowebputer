@@ -23,9 +23,9 @@
 //   disputed [{ seq, error }]: an event that did not apply (it still takes a number in the log, as at the host).
 (function (root, factory) {
   var node = typeof module === 'object' && module.exports;
-  var api = factory(node ? require('./keo-did.js') : root.keoDid, node ? require('./keo-epoch.js') : root.keoEpoch);
+  var api = factory(node ? require('./keo-did.js') : root.keoDid, node ? require('./keo-epoch.js') : root.keoEpoch, node ? require('./keo-cxpost.js') : root.keoCxPost);
   if (node) module.exports = api; else root.keoCxState = api;
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (kd, ke) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (kd, ke, cp) {
   'use strict';
 
   var TYPES = ['genesis', 'member-add', 'member-join', 'member-remove', 'post', 'epoch'];
@@ -137,6 +137,13 @@
           if (state.epoch.n === 0) return fail('This constellation has no key yet.');
           if (state.epochFresh || state.epochPending.length) return fail('The key has not been renewed since people came or left; try again in a moment.');
           if (b.sealed.epoch !== state.epoch.n) return fail('That post is sealed under another key.');
+        } else if (isObj(b) && b.kind === 'card') {
+          // A public post: a postcard in the clear. Copied from the host (keo-server lib/clog.js): the shape by the card checker, the size by the limit a
+          // sealed post has. The agreement test feeds both the same events.
+          if (!exactKeys(b, ['kind', 'card'])) return fail('That is not a post.');
+          var cardWhy = cp.cardError(b.card);
+          if (cardWhy) return fail(cardWhy);
+          if (new TextEncoder().encode(JSON.stringify(b.card)).length > cp.MAX_POST_BYTES) return fail('That card is too long to post.');
         } else if (!exactKeys(b, ['kind', 'text']) || b.kind !== 'text' || typeof b.text !== 'string' || b.text.length < 1 || b.text.length > MAX_TEXT) return fail('That is not a post.');
         effect = function () {};
       }
