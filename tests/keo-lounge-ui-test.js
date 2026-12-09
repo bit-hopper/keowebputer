@@ -219,7 +219,7 @@ const readLounge = (frame) => frame.evaluate(() => {
 
     phase = 'H';
     const away = await keoCall(frame, 'world.go', { kind: 'lounge', address: addr('nothere') });
-    check('going to a constellation that is not on the list is refused in words', away.ok === false && /not on your list/.test(away.e), away);
+    check('going to an address the host holds no constellation for is refused in the words of the host (the shell asks the host before it lets a constellation that is not on the list be looked at: only one that is not private can be)', away.ok === false && /no such constellation/i.test(away.e), away);
     const bad = await keoCall(frame, 'world.go', { kind: 'lounge', address: 'maya@example.com' });
     check('and so is an address that is not one', bad.ok === false && /webID/.test(bad.e), bad);
     await page.reload();

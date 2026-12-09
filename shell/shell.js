@@ -509,7 +509,8 @@
         });
       }).then(function (yes) {
         if (!yes) throw new Error('Not joined: it was not confirmed.');
-        return window.keoCxWrite.join({ address: p.address }).then(function (r) { return { address: r.address, sealed: r.sealed, already: r.already, problem: r.problem }; });
+        // what was read of the log is old once the person is a member (a lounge open on it asks again to learn that): the next read must see the log as it is
+        return window.keoCxWrite.join({ address: p.address }).then(function (r) { if (window.keoCxFeed) window.keoCxFeed.forget(); return { address: r.address, sealed: r.sealed, already: r.already, problem: r.problem }; });
       });
     },
     'cx.invite': function (a) {
@@ -764,14 +765,21 @@
   }
   // The lounge of a constellation on the person's list, as the world (like the wiki's index: the blank world, and the lounge fills it). Only an address
   // that is on the list can be gone to, so a world cannot make the shell start a page for a host the person has not added; an address that has since
-  // left the list is refused (a refresh that cannot return there lands where signing in lands, see rememberedPage).
+  // left the list is refused (a refresh that cannot return there lands where signing in lands, see rememberedPage). The one exception is a constellation that is NOT
+  // private: its log is public and nothing is added to the list or asked of the person, so a listed one can be looked at before it is joined. One plain GET of the
+  // host's public page (the same read as cx.lookup) says which; a private one that is not on the list is refused as before, and so is an address the host does not hold.
   function loungeStart(session, address) {
     if (!window.keoCxView || !window.keoCxList) return Promise.reject(new Error('The code that reads constellations is not loaded.'));
     var p = window.keoCxView.parse(address);
     if (!p.ok) return Promise.reject(new Error(p.error));
+    var start = { kind: 'lounge', session: session, address: p.address, name: p.name };
     return window.keoCxList.list().then(function (listed) {
-      if (!listed.some(function (g) { return g.host === p.host && g.name === p.name; })) throw new Error(p.address + ' is not on your list. Add it from the Constellations window first.');
-      return { kind: 'lounge', session: session, address: p.address, name: p.name };
+      if (listed.some(function (g) { return g.host === p.host && g.name === p.name; })) return start;
+      var notListed = p.address + ' is not on your list. Add it from the Constellations window first.';
+      return window.keoHostClient.lookup({ host: p.host, name: p.name }).then(function (l) {
+        if (l.sealed) throw new Error(notListed);
+        return start;
+      });
     });
   }
   function landing(session) {

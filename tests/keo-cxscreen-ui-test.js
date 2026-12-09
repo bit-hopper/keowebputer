@@ -353,7 +353,7 @@ const purple = /rgb\(103, ?58, ?183\)/, pink = /rgb\(204, ?0, ?87\)/;
     w = await until(async () => { const r = await readWin(frame); return r && !r.busy && r.items && r.items.length === 5 && r.cards.length === 5 && r.cards.every((x) => x.state) ? r : null; }, 40000);
     const st = (n) => (w.cards.find((x) => x.address === A(n)) || {}).state;
     check('the shell lists five, in the order they were added', !!w && w.items.map((a) => a.replace(H.host + '/c/', '')).join() === 'vault,shut,plain,nothere,stranger', w && w.items);
-    check('they are drawn in groups by what needs doing: approval (vault, shut), attention (nothere), can\'t be read here (plain, stranger), each with its count', !!w && w.sections.map((x) => x.title + ' ' + x.count + ' [' + x.rows.map((a) => a.replace(H.host + '/c/', '')).join() + ']').join(' | ') === 'Needs your approval · 2 constellations [vault,shut] | Needs attention · 1 [nothere] | Can\'t be read here · 2  (Not private, Not made for you) [plain,stranger]', w && w.sections);
+    check('they are drawn in groups by what needs doing: approval (vault, shut), attention (nothere), not private (plain), can\'t be read here (stranger), each with its count', !!w && w.sections.map((x) => x.title + ' ' + x.count + ' [' + x.rows.map((a) => a.replace(H.host + '/c/', '')).join() + ']').join(' | ') === 'Needs your approval · 2 constellations [vault,shut] | Needs attention · 1 [nothere] | Not private · 1 [plain] | Can\'t be read here · 1  (Not made for you) [stranger]', w && w.sections);
     check('there is exactly one "Approve" and it is on the first group\'s header, above the first card', !!w && w.sections.filter((s) => s.hasApprove).length === 1 && w.sections[0].hasApprove && w.approve.text === 'Approve' && w.approve.box.b <= w.cards[0].box.y + 1 && Math.abs(w.approve.box.y - w.sections[0].box.y) < 12, w && [w.approve, w.sections[0].box, w.cards[0].box]);
     check('the Approve button is the lit purple, with white text (not a green or a pink one)', !!w && purple.test(w.approve.bg || '') && /rgb\(255, ?255, ?255\)/.test(w.approve.color), w && w.approve);
     check('each says its own state in words', !!w && st('vault') === 'Waiting for your approval' && st('shut') === 'Waiting for your approval' && st('plain') === 'Not private' && st('nothere') === 'Not found on the host' && st('stranger') === 'Not made for you', w && w.cards.map((r) => [r.address, r.state]));
@@ -379,11 +379,11 @@ const purple = /rgb\(103, ?58, ?183\)/, pink = /rgb\(204, ?0, ?87\)/;
     {
       const g1 = gets;
       await clickSel(page, frame, L('toggle-cant'));
-      const f1 = await until(async () => { const r = await readWin(frame); return r && r.cards.length === 3 ? r : null; }, 5000);
-      check('a click on "Can\'t be read here" folds it away (its two cards are gone, its title and count stay, the list is unchanged) and asks the shell nothing', !!f1 && f1.items.length === 5 && f1.sections.length === 3 && f1.sections[2].title === 'Can\'t be read here' && f1.sections[2].rows.length === 0 && gets === g1, f1 && f1.sections);
+      const f1 = await until(async () => { const r = await readWin(frame); return r && r.cards.length === 4 ? r : null; }, 5000);
+      check('a click on "Can\'t be read here" folds it away (its card is gone, its title and count stay, the list is unchanged) and asks the shell nothing', !!f1 && f1.items.length === 5 && f1.sections.length === 4 && f1.sections[3].title === 'Can\'t be read here' && f1.sections[3].rows.length === 0 && gets === g1, f1 && f1.sections);
       await clickSel(page, frame, L('toggle-cant'));
       const f2 = await until(async () => { const r = await readWin(frame); return r && r.cards.length === 5 ? r : null; }, 5000);
-      check('a second click opens it again', !!f2 && f2.sections[2].rows.length === 2 && gets === g1, f2 && f2.sections);
+      check('a second click opens it again', !!f2 && f2.sections[3].rows.length === 1 && gets === g1, f2 && f2.sections);
       w = await readWin(frame);
     }
     if (hasBar) {
@@ -410,9 +410,9 @@ const purple = /rgb\(103, ?58, ?183\)/, pink = /rgb\(204, ?0, ?87\)/;
     w = await readWin(frame);
     const st2 = (n) => (w.cards.find((x) => x.address === A(n)) || {}).state;
     check('the cards now read "Keys open" for both and the other three read as they did', st2('vault') === 'Keys open' && st2('shut') === 'Keys open' && st2('plain') === 'Not private' && st2('nothere') === 'Not found on the host' && st2('stranger') === 'Not made for you', w.cards.map((r) => [r.address, r.state]));
-    check('the first group and its "Approve" are gone, and the two opened ones are now in a group "Open", after the group that needs attention', w.waiting === 0 && !w.approve && w.sections.map((x) => x.title).join() === 'Needs attention,Open,Can\'t be read here' && w.sections[1].rows.length === 2, w.sections);
+    check('the first group and its "Approve" are gone, and the two opened ones are now in a group "Open", after the group that needs attention', w.waiting === 0 && !w.approve && w.sections.map((x) => x.title).join() === 'Needs attention,Open,Not private,Can\'t be read here' && w.sections[1].rows.length === 2, w.sections);
     check('"shut" says one change was not made for the person', /1 change was not made for you/.test((w.cards.find((x) => x.address === A('shut')) || {}).sentence || ''));
-    check('the cards of keys that are open have an Open button; the others have none', w.cards.every((c) => (c.state === 'Keys open') === (c.actions.indexOf('lounge') >= 0)), w.cards.map((c) => [c.address, c.actions]));
+    check('the cards that can be read here (keys open, or not private) have an Open button; the others have none', w.cards.every((c) => (c.state === 'Keys open' || c.state === 'Not private') === (c.actions.indexOf('lounge') >= 0)), w.cards.map((c) => [c.address, c.actions]));
     if (hasBar) { const b = await barState(frame); check('the dot is gone and the menu entry says plain "Constellations ..."', b.waiting === 0 && b.dot === false && (await menuItems(frame)).indexOf('Constellations ...') >= 0, b); }
     else skipped('the dot goes after opening', 'the package\'s boot bundle has no MenuBarEntry change');
     await page.screenshot({ path: path.join(WORK, 'cxs-7-opened.png') });

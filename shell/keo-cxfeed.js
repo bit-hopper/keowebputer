@@ -41,13 +41,21 @@
     other: 'This post could not be read.'
   };
 
+  // What a screen says about the constellation itself, from what the reader holds: { isPrivate, members (how many), member (whether `viewer`, a DID, is one), join ('open' | 'invite'),
+  // created (the host's own time for the first entry, an ISO text, or null) }. Never a DID or an id: only counts and a yes or no. `created` is the host's claim, for display.
+  function spaceOf(info, viewer) {
+    var ms = info.members || {}, join = info.policy && info.policy.join;
+    return { isPrivate: !!(info.policy && info.policy.sealed), members: Object.keys(ms).length, member: typeof viewer === 'string' && Object.prototype.hasOwnProperty.call(ms, viewer),
+      join: join === 'open' ? 'open' : 'invite', created: typeof info.created === 'string' && info.created ? info.created : null };
+  }
+
   // Opens every post the reader holds. o: { reader, keys: { get(space, epoch) -> a key (a Uint8Array to overwrite) or null }, post: keo-cxpost.js }.
   // -> { name, sealed, items, dropped, waiting, broken, texts? }, and for a constellation that is not private (sealed false) the items are its cards in the clear, every one
   //    state 'open' or 'broken' (never 'wait': there is no key to wait for), epoch null, and `texts` is how many plain text posts there are (not cards: not shown)
   //    items    every post the reader holds, oldest first: { id, seq, author, at (ms), epoch, state: 'open' | 'wait' | 'broken', card? (state open), why? (the others) }
   //    waiting  how many are under a key this device does not hold; broken how many are held but do not open to a card; dropped how many older ones the reader let go
   async function gather(o) {
-    var reader = o.reader, P = o.post, info = reader.info();
+    var reader = o.reader, P = o.post, info = reader.info(), space = spaceOf(info, o.viewer);
     if (!info.policy || !info.policy.sealed) {
       var open = [], bad = 0;
       reader.cards().forEach(function (c) {
@@ -55,7 +63,7 @@
         if (why) { it.state = 'broken'; it.why = why; bad++; } else { it.card = c.card; it.state = 'open'; }
         open.push(it);
       });
-      return { name: info.name, sealed: false, items: open, dropped: reader.cardsDropped, waiting: 0, broken: bad, texts: reader.textPosts };
+      return { name: info.name, sealed: false, items: open, dropped: reader.cardsDropped, waiting: 0, broken: bad, texts: reader.textPosts, space: space };
     }
     var posts = reader.posts(), byEpoch = {}, items = [], waiting = 0, broken = 0, i;
     posts.forEach(function (p) { (byEpoch[p.epoch] = byEpoch[p.epoch] || []).push(p); });
@@ -80,7 +88,7 @@
       } finally { wipe(key); }
     }
     for (i = 0; i < posts.length; i++) items.push(opened[posts[i].id]);
-    return { name: info.name, sealed: true, items: items, dropped: reader.postsDropped, waiting: waiting, broken: broken };
+    return { name: info.name, sealed: true, items: items, dropped: reader.postsDropped, waiting: waiting, broken: broken, space: space };
   }
 
   // The threads of what was opened: for each post that is a reply to a readable, earlier post, which one; `top` is every other readable post, newest first.
@@ -119,14 +127,14 @@
   function badId(id) { return typeof id !== 'string' || !ID_RE.test(id); }
 
   // A page of the feed: the posts that answer nothing readable here, newest first. a: { limit?, cursor? } (the cursor is what the last page gave).
-  // -> { postcards: [{ objId, replies, envelope }], cursor (null when no more), text } or { error }
+  // -> { postcards: [{ objId, replies, envelope }], cursor (null when no more), text, space } or { error }
   function feedPage(res, P, a) {
     a = a || {};
     var cur = cursorOf(a.cursor), limit = limitOf(a.limit);
     if (!cur.ok) return { error: BAD_CURSOR };
     var th = threads(res), list = th.top.filter(function (it) { return cur.at === null || it.seq < cur.at; });
     var page = list.slice(0, limit);
-    return { postcards: page.map(function (it) { return rowOf(it, th, res, P); }), cursor: list.length > page.length ? String(page[page.length - 1].seq) : null, text: noteOf(res) };
+    return { postcards: page.map(function (it) { return rowOf(it, th, res, P); }), cursor: list.length > page.length ? String(page[page.length - 1].seq) : null, text: noteOf(res), space: Object.assign({}, res.space) };
   }
   // One post, whole. -> { postcard: { objId, replies, envelope } } or { error } (a sentence that says whether the post is under a key not held, or does not open)
   function cardOf(res, P, id) {
@@ -181,7 +189,7 @@
     }).then(function (x) {
       var sealed = !!(x.got.reader.info().policy && x.got.reader.info().policy.sealed);
       if (sealed && !x.onList) throw new Error(p.address + ' is not on your list. Add it from the Constellations window first.');
-      return gather({ reader: x.got.reader, keys: { get: function (space, n) { return root.keoEpochKeys.get(space, n); } }, post: root.keoCxPost });
+      return gather({ reader: x.got.reader, keys: { get: function (space, n) { return root.keoEpochKeys.get(space, n); } }, post: root.keoCxPost, viewer: mine.sid });
     }).then(function (res) {
       if (inflight === mine) inflight = null;
       var c = who();

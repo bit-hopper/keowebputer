@@ -64,7 +64,7 @@
       if (group.notFound) return set('missing', 'The host ' + g.host + ' has no constellation named ' + g.name + '. Check the address with the person who gave it to you.');
       return set('unreachable', typeof group.error === 'string' && group.error ? group.error : 'That host could not be reached.');
     }
-    if (group.state === 'plain') return set('plain', 'This constellation is not private: nothing in it is sealed, so there is no key to open.');
+    if (group.state === 'plain') return set('plain', 'This constellation is not private: nothing in it is sealed, so anyone can read it and there is no key to open. Open shows its postcards.');
     var eps = group.epochs || [], by = {};
     eps.forEach(function (e) { by[e.state] = (by[e.state] || 0) + 1; });
     row.waiting = by.approve || 0;

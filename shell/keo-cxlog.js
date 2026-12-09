@@ -201,7 +201,7 @@
   //      maxPostBytes (how much sealed text of posts to hold; default MAX_POST_BYTES) }
   function createReader(o) {
     if (!o || typeof o.host !== 'string' || typeof o.origin !== 'string' || typeof o.hostKey !== 'string') throw new Error('A reader needs the host, its origin and its pinned key.');
-    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0, posts: [], postBytes: 0, postsDropped: 0, cards: [], cardBytes: 0, cardsDropped: 0, textPosts: 0 };
+    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0, created: null, posts: [], postBytes: 0, postsDropped: 0, cards: [], cardBytes: 0, cardsDropped: 0, textPosts: 0 };
     var queue = Promise.resolve();
     var postCap = o.maxPostBytes > 0 ? o.maxPostBytes : MAX_POST_BYTES;   // `maxPostBytes` is for tests and callers that want less
     var clock = function () { return typeof o.now === 'function' ? o.now() : o.now === undefined ? Date.now() : o.now; };
@@ -247,6 +247,7 @@
         var id = await helloHash(entry.msg.hello);
         if (rc.event !== id) return fail('That receipt is for a different event.');
         if (rc.cx !== (rc.seq === 1 ? id : S.cx)) return fail('That receipt is for another constellation.');
+        if (rc.seq === 1) R.created = rc.receivedAt;      // the host's own claim of when the constellation began: for a screen to show, it proves nothing
         var bundle = bundles && bundles[entry.msg.hello.bundle], head = await receiptHash(rc), h = entry.msg.hello;
         var dispute = function (why) {
           S.seq = rc.seq; S.disputed.push({ seq: rc.seq, error: why });
@@ -308,7 +309,7 @@
       chain: function () { return R.chain.slice(); },
       // a copy of what is read of the constellation; `seen` (every event id) is left out
       info: function () {
-        var s = R.state, out = { host: s.host, cx: s.cx, name: s.name, policy: clone(s.policy), seq: s.seq, head: R.head, members: clone(s.members), disputed: clone(s.disputed) };
+        var s = R.state, out = { host: s.host, cx: s.cx, name: s.name, policy: clone(s.policy), seq: s.seq, head: R.head, members: clone(s.members), disputed: clone(s.disputed), created: R.created };
         if (s.policy && s.policy.sealed) { out.epoch = clone(s.epoch); out.epochPending = s.epochPending.slice(); out.epochFresh = s.epochFresh; }
         return out;
       },

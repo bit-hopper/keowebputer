@@ -246,6 +246,18 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     ok('the note says how many plain text posts are not shown', /1 post here is plain text/.test(page.text) && page.text === FD.noteOf(res));
     ok('one card, whole, with its reply count; and the replies of a post', safe(() => FD.cardOf(res, PX, ids.c1)).postcard.replies === 1 && safe(() => FD.repliesPage(res, PX, ids.c1, {})).postcards.map((p) => p.objId).join() === ids.c2);
     ok('the answers hold no key, no sealed body and no constellation id', !JSON.stringify(page).includes(r.cx) && !/"(ct|salt|sealed)"/.test(JSON.stringify(page)));
+    // what the screen is told about the constellation itself: counts and yes/no only
+    const resA = await FD.gather({ reader: r, keys: {}, post: PX, viewer: A.did }), resN = await FD.gather({ reader: r, keys: {}, post: PX, viewer: N.did }), resNone = await FD.gather({ reader: r, keys: {}, post: PX });
+    const firstAt = hp.entries[0].receipt.receivedAt;
+    ok('the space summary of a public constellation: not private, three people (the owner and two joined), open to join, created at the host\'s time for the first entry', resA.space.isPrivate === false && resA.space.members === 3 && resA.space.join === 'open' && resA.space.created === firstAt && eq(Object.keys(resA.space).sort(), ['created', 'isPrivate', 'join', 'member', 'members']), resA.space);
+    ok('it says whether the viewer is a member: a member yes, a stranger no, nobody asked no (never a DID: only a yes or no)', resA.space.member === true && resN.space.member === false && resNone.space.member === false && !JSON.stringify(resA.space).includes('did:'), [resA.space, resN.space, resNone.space]);
+    ok('the feed page carries a copy of it, so changing the page changes nothing held', (() => { const pg = FD.feedPage(resA, PX, {}); pg.space.member = false; return eq(FD.feedPage(resA, PX, {}).space, resA.space) && resA.space.member === true; })());
+    {
+      const inv = newHost('pub-inv');
+      await take(inv, O, 'genesis', { name: 'pub-inv', host: HOST, policy: { join: 'invite' } });
+      const ri = (await readHost(inv, 'pub-inv')).reader, si = (await FD.gather({ reader: ri, keys: {}, post: PX, viewer: N.did })).space;
+      ok('an invitation-only constellation says so (join invite), with the owner as its one person and the viewer not in', si.join === 'invite' && si.members === 1 && si.member === false, si);
+    }
     // a card the reader holds that the checker refuses (a reader that went wrong, or a rule that changed): broken, counted, left out, never thrown
     const bad = { info: () => r.info(), cards: () => r.cards().concat([{ id: 'Q'.repeat(43), seq: 99, author: A.did, receivedAt: new Date(START).toISOString(), card: { v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: [{ type: 'paragraph' }] } } }]), cardsDropped: 2, textPosts: 0 };
     const rb = await FD.gather({ reader: bad, keys: {}, post: PX });
