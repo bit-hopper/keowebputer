@@ -70,7 +70,7 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
         bookLog: async (did) => (people[Object.keys(people).find((k) => people[k].did === did)] || {}).log || null,
         friend: (did) => (a.friendsReady && friends.has(did) ? { did, name: friends.get(did) } : null),
         canPublishOwn: async () => false,
-        keys: { put: (s, e, b) => { a.putBytes.push(b); return store.put(s, e, b); }, get: async (s, e) => { const r = await store.get(s, e); if (r) a.gotBytes.push(r); return r; } },
+        keys: { put: (s, e, b) => { a.putBytes.push(b); return store.put(s, e, b); }, get: async (s, e) => { a.keyAsks = (a.keyAsks || 0) + 1; const r = await store.get(s, e); if (r) a.gotBytes.push(r); return r; } },
         list: { add: async (g) => { a.listed.push(g); } },
         changed: () => { a.changed++; },
         epoch: ep, ready, post: PX
@@ -336,8 +336,31 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     const asked1 = o.asked.length;
     const plain = world('garden'), po = plain.actor(O);
     await po.w.create({ name: 'garden', host: HOST, join: 'open' });
-    const mp = await rejected(po.w.post({ address: HOST + '/c/garden', card: card('x'), confirm: confirmOf(po) }));
-    ok('a constellation that is not private is refused in words, with nothing sent after its creation and no question', /not private/.test(mp) && po.sent.length === 1 && po.asked.length === 0, mp);
+    const PADDR = HOST + '/c/garden';
+    // a constellation that is not private takes the card in the clear
+    {
+      const withAttachments = Object.assign(card('Hello everyone', { title: 'Welcome' }), { attachments: [] });
+      const out = await po.w.post({ address: PADDR, card: withAttachments, confirm: confirmOf(po) });
+      const sentBody = po.sent[1] && po.sent[1].body, held = plain.H.entries[plain.H.entries.length - 1].msg.hello.body;
+      ok('a card in a constellation that is not private is sent in the clear: one question, one event of type post with the body { kind: card, card }', po.sent.length === 2 && po.sent[1].type === 'post' && eq(Object.keys(sentBody), ['kind', 'card']) && sentBody.kind === 'card' && po.asked.length === 1, [po.sent.length, po.asked.length]);
+      ok('...the card is the card REBUILT by the checker (the empty attachments list an editor writes is not sent), with the title and the words', !('attachments' in sentBody.card) && sentBody.card.title === 'Welcome' && sentBody.card.doc.content[0].content[0].text === 'Hello everyone' && eq(held, sentBody));
+      ok('...the question says the post is public: the flag, the address, the title and the first words', po.asked[0].public === true && po.asked[0].address === PADDR && po.asked[0].title === 'Welcome' && po.asked[0].excerpt === 'Hello everyone' && po.asked[0].reply === false, po.asked[0]);
+      ok('...no key was asked of the store, the answer names the address, the id the host gave and the number', po.gotBytes.length === 0 && !po.keyAsks && out.address === PADDR && out.id === plain.H.entries[plain.H.entries.length - 1].receipt.event && out.seq === plain.H.entries.length, out);
+      ok('...and the reader of the log keeps it as a public card of its own by the poster', await (async () => { const r = cl.createReader({ host: HOST, origin: ORIGIN, hostKey: hostKey.publicZ32 }); await r.add(JSON.parse(JSON.stringify(plain.H.entries)), JSON.parse(JSON.stringify(plain.H.bundles))); const c = r.cards(); return c.length === 1 && c[0].author === O.did && c[0].card.title === 'Welcome' && r.posts().length === 0; })());
+      const before = po.sent.length, askedBefore = po.asked.length;
+      po.answer = false;
+      const declined = await rejected(po.w.post({ address: PADDR, card: card('Not this one'), confirm: confirmOf(po) }));
+      po.answer = true;
+      ok('a "no" to the question sends nothing and says it was not confirmed', /not confirmed/.test(declined) && po.sent.length === before && po.asked.length === askedBefore + 1, declined);
+      const reply = await po.w.post({ address: PADDR, card: card('A reply', { replyTo: { id: out.id } }), confirm: confirmOf(po) });
+      ok('a reply names the post it answers, in the card, and the question says it answers an earlier post', po.sent[po.sent.length - 1].body.card.replyTo.id === out.id && po.asked[po.asked.length - 1].reply === true && reply.seq === out.seq + 1);
+      const b1 = po.sent.length, a1 = po.asked.length;
+      const refusals = [];
+      for (const [what, c, re] of [['a card with no words', card(''), /text that is not valid|some words/], ['a card with a picture', card('look', { doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'look' }] }, { type: 'image', attrs: { src: 'https://x.test/a.png' } }] } }), /picture/], ['a card that is too long', card('x', { doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'x'.repeat(15000) }] }, { type: 'paragraph', content: [{ type: 'text', text: 'y'.repeat(15000) }] }, { type: 'paragraph', content: [{ type: 'text', text: 'z'.repeat(15000) }] }] } }), /too long/]]) refusals.push([what, re.test(await rejected(po.w.post({ address: PADDR, card: c, confirm: confirmOf(po) })))]);
+      ok('a card with no words, with a picture, and one that is too long are each refused in words before the question', refusals.every((r) => r[1]) && po.sent.length === b1 && po.asked.length === a1, refusals);
+      const xw = plain.actor(X), mx = await rejected(xw.w.post({ address: PADDR, card: card('x'), confirm: confirmOf(xw) }));
+      ok('somebody who is not in a constellation that is not private is refused in words before any question, with nothing sent', /Only a member/.test(mx) && xw.sent.length === 0 && xw.asked.length === 0, mx);
+    }
     ok('somebody who is not in the constellation is refused in words, with nothing sent and no question', await (async () => { const x = w.actor(X), m = await rejected(x.w.post({ address: ADDR, card: card('x'), confirm: confirmOf(x) })); return /Only a member of .* may post/.test(m) && x.sent.length === 0 && x.asked.length === 0; })());
     ok('a constellation that does not exist is refused in the words for it', /has no constellation named nothere/.test(await rejected(o.w.post({ address: HOST + '/c/nothere', card: card('x'), confirm: confirmOf(o) }))));
     const bare = world('bare'), bo = bare.actor(O);

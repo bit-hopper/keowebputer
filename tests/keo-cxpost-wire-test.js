@@ -208,7 +208,6 @@ const card = (text, extra) => Object.assign({ v: 1, kind: 'postcard', title: '',
     p1 = keoCall(frame, 'cx.join', { address: H.host + '/c/nokey' }); await ask(true); r = await p1;
     check('(setup) the page joins a private constellation that has no key yet', r.ok && r.r.sealed === true, r);
     const cases = [
-      ['a constellation that is not private', H.host + '/c/garden', /not private/],
       ['a constellation the host does not hold', H.host + '/c/ghost', /has no constellation named ghost/],
       ['a private constellation the person is not in', H.host + '/c/stranger', /Only a member of .* may post/],
       ['a private constellation with no key yet', H.host + '/c/nokey', /has no key yet/]
@@ -272,6 +271,29 @@ const card = (text, extra) => Object.assign({ v: 1, kind: 'postcard', title: '',
     await send('ring', E, 'post', eCard);
     nodeR = await readNode('ring');
     check('the real host takes a post sealed by Node for the same epoch, as it takes the page\'s, and nothing is disputed', nodeR.info().disputed.length === 0 && nodeR.info().seq === post1.seq + 2, nodeR.info());
+
+    // ---- a post in a constellation that is NOT private: in the clear, with a question that says so ---------------------------------------------------
+    phase = 'H2';
+    await sleep(noWait);
+    const pub = card('Hello world, in the open.', { title: 'A public card' });
+    const sc0 = await signCount(), pseq0 = (await summary('garden')).seq;
+    p1 = keoCall(frame, 'cx.post', { address: H.host + '/c/garden', card: pub });
+    q = await ask(false); r = await p1;
+    check('the question for a constellation that is not private says so: not sealed, readable by anybody who can reach the host, cannot be taken back; it names the title and the first words and the passkey', q.title === 'Post to ' + H.host + '/c/garden?' && /public constellation/.test(q.text) && /NOT sealed/.test(q.text) && /anybody who can reach that host can read it/.test(q.text) && /cannot be taken back/.test(q.text) && /A public card/.test(q.text) && /Hello world, in the open./.test(q.text) && /passkey is asked at most once/.test(q.text) && !/key only the members/.test(q.text), q);
+    check('a "no" posts nothing and asks the authenticator for nothing', r.ok === false && /not confirmed/.test(r.e) && (await summary('garden')).seq === pseq0 && (await signCount()) === sc0, r);
+    await sleep(noWait);
+    const pposts0 = posts().length;
+    p1 = keoCall(frame, 'cx.post', { address: H.host + '/c/garden', card: pub }); await ask(true); r = await p1;
+    answers.push(r);
+    check('a "yes" posts: the address, the id and the number, one POST to the events route of that name, and the authenticator was not asked', r.ok && eq(Object.keys(r.r).sort(), ['address', 'id', 'seq']) && r.r.seq === pseq0 + 1 && eq(posts().slice(pposts0).map((x) => x.replace(origin, '')), ['POST /c/garden/events']) && (await signCount()) === sc0, [r, posts().slice(pposts0)]);
+    entry = await lastEntry('garden');
+    check('the host holds a post by the identity of the page with the body { kind: card, card } and the card as posted, readable by anybody', entry.msg.hello.type === 'post' && entry.msg.hello.did === DID && eq(Object.keys(entry.msg.hello.body), ['kind', 'card']) && eq(entry.msg.hello.body.card, pub) && /Hello world, in the open/.test(JSON.stringify(await logOf('garden'))), entry.msg.hello.body);
+    nodeR = await readNode('garden');
+    check('a second reader takes it as a public card by that identity, nothing disputed', nodeR.info().disputed.length === 0 && nodeR.cards().length === 1 && nodeR.cards()[0].author === DID && nodeR.cards()[0].id === r.r.id && nodeR.posts().length === 0, nodeR.cards());
+    const gfeed = await keoCall(frame, 'cx.feed', { address: H.host + '/c/garden' });
+    check('the page reads its own public post back through the feed, with its author and title', gfeed.ok && gfeed.r.postcards.length === 1 && gfeed.r.postcards[0].objId === r.r.id && gfeed.r.postcards[0].envelope.did === DID && gfeed.r.postcards[0].envelope.state.title === 'A public card', gfeed);
+    r = await keoCall(frame, 'cx.post', { address: H.host + '/c/garden', card: card('') });
+    check('a card with no words is refused by the page before any question, with no request', r.ok === false && !(await questionUp()) && posts().length === pposts0 + 1, r);
 
     // ---- the size cap: the real host's -----------------------------------------------------------------------------------------------------------------
     phase = 'I';
@@ -343,7 +365,7 @@ const card = (text, extra) => Object.assign({ v: 1, kind: 'postcard', title: '',
     const okReq = (x) => /^GET /.test(x) || /^POST \S+\/c\/[a-z0-9-]+\/events$/.test(x);
     check('the page made only GETs and POSTs of events to the host (no other kind of request, no other route)', own.length > 0 && own.every(okReq), own.filter((x) => !okReq(x)));
     const regReqs = outside.filter((x) => x.indexOf(regOrigin) >= 0);
-    check('nothing went anywhere but the host (no request from the shell page to another origin), except the one claim on the registrar host: a POST of the claim and nothing more', outside.every((x) => x.indexOf(origin) >= 0 || x.indexOf(regOrigin) >= 0) && regReqs.filter((x) => /^POST /.test(x)).length === 1 && regReqs.every((x) => /\/handles\b|\.well-known/.test(x)), [outside.filter((x) => x.indexOf(origin) < 0 && x.indexOf(regOrigin) < 0), regReqs]);
+    check('nothing went anywhere but the host (no request from the shell page to another origin), except the one claim on the registrar host: a POST of the claim and nothing more', outside.every((x) => x.indexOf(origin) >= 0 || x.indexOf(regOrigin) >= 0) && regReqs.filter((x) => /^POST /.test(x)).length === 1 && regReqs.every((x) => /\/handles\b|\.well-known|^GET [^ ]*\/registration$/.test(x)), [outside.filter((x) => x.indexOf(origin) < 0 && x.indexOf(regOrigin) < 0), regReqs]);
     check('the world frame itself asked the host for nothing', worldSide.filter((x) => x.indexOf(origin) >= 0).length === 0, worldSide.filter((x) => x.indexOf(origin) >= 0));
     const txt = JSON.stringify(answers);
     check('the answers the world was handed hold addresses, post ids and numbers: no DID, no constellation id, no key', answers.length >= 6 && !/did:keo/.test(txt) && !Object.values(cxOf).some((c) => txt.indexOf(c) >= 0) && !/"(cx|key|copies|did|sealed)"/.test(txt), txt.slice(0, 300));

@@ -14,7 +14,8 @@
 //   invite    a friend (somebody this device holds as a friend: the log book has their identity log, which a private constellation needs for their mail key).
 //   keychange the key change the log says is due, for an owner or an admin: 'create' (the first key), 'add' (stepped on from the key held, sealed to the people
 //             added since) or 'remove' (a FRESH key for everybody left). Never made by itself: it needs a prompt for the certificate in most sessions anyway.
-//   post      a postcard in a private constellation, sealed under the group key held on this device (keo-cxpost.js). The question is part of the act (see `post`).
+//   post      a postcard in a constellation: sealed under the group key held on this device when it is private, sent in the clear when it is not (keo-cxpost.js). The
+//            question is part of the act (see `post`).
 // A person who is not registered with the host (has no name there) CAN be added or can join: the host asks for a verified identity log and a device certificate,
 // not for a name. Who may do what, a private constellation's mail-key rule and the cap of 300 are the host's, copied in keo-cxstate.js.
 //
@@ -162,13 +163,15 @@
       return { address: p.address, due: true, reason: plan.reason, people: plan.sealedTo.length };
     }
 
-    // A postcard in a private constellation. args: { address, card, confirm, via? } -> { address, id, seq }.
+    // A postcard in a constellation. args: { address, card, confirm, via? } -> { address, id, seq }.
     // Everything that can be refused is refused BEFORE the question is asked, so nobody says yes to something that cannot be done: the card (keo-cxpost.js
     // cardError, then its size), whether the constellation is private, whether the person is in it, whether a key exists and is current, and whether THIS device holds
     // that key. `confirm(what)` is the question (the bridge op's, shell.js: it must put the shell's own words to the person and resolve true only for a yes); it is
     // required, because a post is never sent without it. The key is read AFTER the answer and overwritten as soon as the card is sealed. Nothing is kept: no copy of
     // the card, no entry on a list, no key, whether the host takes the post or not. A log that moved while the question was open (a new key change) is the host's
     // to refuse, in its own words. Only the epoch the log says is current is sealed for, with the person as the author in the sealed header.
+    // A constellation that is NOT private takes the card IN THE CLEAR ({ kind: 'card', card }, the card rebuilt by the checker, never what the world sent): there is no key to
+    // hold, so nothing is asked of the key store, and the question says plainly that everybody who can reach the host can read it and that it cannot be taken back.
     async function post(args) {
       var me = await d.self(), a = args || {}, p = d.parse(a.address);
       if (!p.ok) throw say(p.error);
@@ -177,8 +180,15 @@
       if (why) throw say(why);
       try { d.post.toBytes(a.card).fill(0); } catch (e) { throw say(sentenceOf(e, 'That card cannot be sent.')); }
       var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan();
-      if (!plan.sealed) throw say('This constellation is not private. Postcards can only be sent to a private one for now.');
       if (!info.members[me.did]) throw say('Only a member of ' + p.address + ' may post in it. Join it first, or ask an owner or an admin to add you.');
+      if (!plan.sealed) {
+        var clear;
+        try { var bytes = d.post.toBytes(a.card); clear = JSON.parse(new TextDecoder().decode(bytes)); } catch (e) { throw say(sentenceOf(e, 'That card cannot be sent.')); }
+        var okay = await a.confirm({ address: p.address, title: typeof clear.title === 'string' ? clear.title : '', excerpt: d.post.excerpt(clear, 160), reply: !!clear.replyTo, public: true });
+        if (okay !== true) throw say('Not posted: it was not confirmed.');
+        var shown = await d.send({ host: p.host, name: p.name, type: 'post', cx: info.cx, body: { kind: 'card', card: clear }, via: a.via });
+        return { address: p.address, id: shown.id, seq: shown.seq };
+      }
       if (!reader.canPost()) {
         if (info.epoch.n === 0) throw say('This constellation has no key yet, so nobody can post. ' + (mayChangeKey(info.members[me.did]) ? 'Give the key from the Constellations window.' : 'An owner or an admin has to give the key first.'));
         throw say('People have come or left since the last key was made, so the key must be renewed before anybody can post. ' +

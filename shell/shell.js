@@ -564,9 +564,10 @@
     'cx.feed': function (a) { a = a || {}; return window.keoCxFeed.feed({ address: a.address, limit: a.limit, cursor: a.cursor }); },
     'cx.card': function (a) { a = a || {}; return window.keoCxFeed.card({ address: a.address, id: a.id }); },
     'cx.replies': function (a) { a = a || {}; return window.keoCxFeed.replies({ address: a.address, id: a.id, limit: a.limit, cursor: a.cursor }); },
-    // A postcard in a private constellation (keo-cxwrite.js post). The world sends { address, card } and never holds a key: the card is checked here (keo-cxpost.js),
+    // A postcard in a constellation (keo-cxwrite.js post). The world sends { address, card } and never holds a key: the card is checked here (keo-cxpost.js),
     // everything that can be refused is refused in words BEFORE the question, the question names what THIS page checked (the address as parsed, the card's own title
-    // and first words), and the card is sealed under the group key held on this device only after a "yes". The answer is the address, the post's id and its number.
+    // and first words), and the card is sealed under the group key held on this device only after a "yes" (a constellation that is not private has no key: its card goes in
+    // the clear, and the question says so). The answer is the address, the post's id and its number.
     'cx.post': function (a) {
       var p = window.keoCxView.parse(a && a.address);
       if (!p.ok) return Promise.reject(new Error(p.error));
@@ -579,9 +580,12 @@
           confirm: function (w) {
             return window.keoConfirm.ask({
               title: 'Post to ' + p.address + '?', did: s.did, label: s.label, yes: 'Post', no: 'Cancel', safe: true,
-              text: 'The world you are in asked for this. If you did not just press Post, press Cancel. keo seals this card with the key only the members of ' + p.name + ' hold and sends it to the host ' + p.host + '. ' +
+              text: 'The world you are in asked for this. If you did not just press Post, press Cancel. ' + (w.public
+                ? p.name + ' is a public constellation, so this card is NOT sealed: it goes to the host ' + p.host + ' as it is, anybody who can reach that host can read it, and it cannot be taken back. '
+                : 'keo seals this card with the key only the members of ' + p.name + ' hold and sends it to the host ' + p.host + '. ') +
                 (w.title ? 'Its title is "' + w.title + '". ' : '') + 'It begins: "' + w.excerpt + '". ' + (w.reply ? 'It answers an earlier post. ' : '') +
-                'The host sees that you posted, when, and how long it is, and not what it says. Your passkey is asked at most once, to vouch for this device to that host.'
+                (w.public ? 'The host and everyone else will see that you posted, when, and what it says. ' : 'The host sees that you posted, when, and how long it is, and not what it says. ') +
+                'Your passkey is asked at most once, to vouch for this device to that host.'
             });
           }
         }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
