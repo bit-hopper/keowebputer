@@ -14,7 +14,9 @@
 // certificate for, the button puts the shell's question: a "No" shows the shell's sentence under the header and changes nothing, a "Yes" gives the list with the note that the
 // private ones are shown as well and no button. The owner's activity line follows the people count with a "· " in front. JOINING (phase F2): a person not in the constellation
 // the cluster belongs to sees the sentence to join that first and no Join button; once in it, a green Join; a "No" to the shell's question shows its not-confirmed sentence and
-// sends no event; a "Yes" (after the shell's ten seconds) gives "You are in this cluster." with one POST to the cluster's events, and the card then says two people. No page error.
+// sends no event; a "Yes" (after the shell's ten seconds) gives "You are in this cluster." with one POST to the cluster's events, and the card then says two people. In a fresh page
+// the same cluster still says the person is in it (that comes from the shell's read, not from the Join pressed in the same page), and an invitation-only cluster says to ask an
+// owner or an admin, with no Join, whether or not the person is in plaza. No page error.
 // Usage: [KEO_HEADLESS=1] node tests/keo-lounge-clusters-ui-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
 // Use a FRESH work dir for every run. The run waits the shell's ten seconds out once, after a "No".
 // NOT shown: a real authenticator, a real network or TLS, a headed run, a cluster entered (voice, video and chat are a later slice), a join the host refuses, a cluster made from the lounge
@@ -246,6 +248,9 @@ const readPanel = (frame) => frame.evaluate((GL) => {
     P = await until(async () => { const x = await readPanel(frame); return x && x.detail && /Listening room/.test(x.detail.join('|')) && /What it has/.test(x.detail.join('|')) ? x : null; }, 20000);
     const D2 = (P && P.detail || []).join('|');
     check('a cluster joined by invitation says only people an owner or an admin adds, voice on, video off, chat kept', /Who can join\|Only people an owner or an admin adds/.test(D2) && /Voice on, video off, chat kept/.test(D2), D2);
+    // by invitation, and the person is not in plaza: the invitation sentence comes first (it is the more useful thing to say), with no Join button
+    const D2words = await frame.evaluate(() => { const n = document.querySelector('.lounge-cluster-detail'); return n ? n.innerText : ''; });
+    check('for a person who is not in plaza, an invitation-only cluster says to ask an owner or an admin (not to join plaza first) and has no Join button', /This cluster is joined by invitation: ask an owner or an admin to add you\./.test(D2words) && !/To join this cluster, first join/.test(D2words) && !(await rectOfButton(frame, 'Join', '.lounge-cluster-detail')), D2words);
     await click(page, await rectOfSel(frame, '[data-cluster-back]'), 'All clusters');
     await until(async () => { const x = await readPanel(frame); return x && x.cards.length === 5 ? x : null; }, 15000);
 
@@ -293,6 +298,21 @@ const readPanel = (frame) => frame.evaluate((GL) => {
     P = await until(async () => { const x = await readPanel(frame); const c = x && x.cards.find((k) => k.name === 'studio'); return c && c.words.indexOf('2 people') >= 0 ? x : null; }, 20000);
     check('and the card now says "2 people"', !!P, by2(await readPanel(frame), 'studio'));
     await page.screenshot({ path: path.join(WORK, 'lcl-3c-joined.png') });
+
+    // a fresh page: what this person already is comes from the shell's read, not from the Join pressed a moment ago in this page
+    go = await keoCall(frame, 'world.go', { kind: 'lounge', address: A.addr('plaza') });
+    frame = await waitForWorld(page, 'lounge');
+    P = await until(async () => { const x = await readPanel(frame); return x && x.cards.length === 5 && !x.detail ? x : null; }, 60000);
+    check('(fresh page) the lounge of plaza is read again and its five cards are drawn', !!P, P && P.cards.length);
+    await openCard('studio');
+    await until(async () => /You are in this cluster\./.test(await pageWords()), 20000);
+    check('a cluster the person joined earlier, opened in a fresh page, says "You are in this cluster." and offers no Join button', /You are in this cluster\./.test(await pageWords()) && !(await rectOfButton(frame, 'Join', '.lounge-cluster-detail')), await pageWords());
+    await back2();
+    // by invitation, and the person IS in plaza: still no Join, only the sentence about who adds people
+    await openCard('listening');
+    await until(async () => /This cluster is joined by invitation/.test(await pageWords()), 20000);
+    check('an invitation-only cluster, for a person who is in plaza, says to ask an owner or an admin and offers no Join button', /This cluster is joined by invitation: ask an owner or an admin to add you\./.test(await pageWords()) && !(await rectOfButton(frame, 'Join', '.lounge-cluster-detail')), await pageWords());
+    await back2();
 
     // ---------------------------------------------------------------- metro: two pages, and only twelve titles read
     phase = 'G';
