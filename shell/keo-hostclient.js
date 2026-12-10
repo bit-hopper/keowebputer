@@ -256,11 +256,13 @@
   }
   // The same statement with the purpose's own fields given whole (`fields`): a claim has a `name`, an event of a constellation has a `type`, a `cx` and a
   // `body`. The fixed fields (v, purpose, aud, nonce, time, did, bundle) are this file's, and neither `fields` nor `extra` may replace one.
-  async function statementWith(s, origin, purpose, fields, via, extra) {
+  // `carry` is more fields for the BUNDLE (the proof that travels beside the statement and is covered by its hash): the one use is `names`, see carriedName.
+  async function statementWith(s, origin, purpose, fields, via, extra, carry) {
     var cert = await certificateFor(s.did, origin, via);
     var proof = await root.keoIdentity.deviceProof();
     if (proof.did !== s.did) throw fail('The session changed.');
     var bundle = { did: s.did, inception: proof.inception, inceptionSigs: proof.sigs, events: proof.events || [], cert: cert };
+    if (carry) Object.keys(carry).forEach(function (k) { if (bundle[k] !== undefined) throw new Error('A signed field cannot be replaced.'); bundle[k] = carry[k]; });
     var hello = { v: 1, purpose: purpose, aud: origin, nonce: kd.b64u(crypto.getRandomValues(new Uint8Array(16))), time: new Date().toISOString(), did: s.did,
       bundle: kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(bundle)))) };
     [fields, extra].forEach(function (more) {
@@ -288,6 +290,30 @@
   // does not check out may still have taken the event: the sentence says so. The host is pinned after the first receipt that verifies, as after a claim.
   // Resolves { id (the event's id), seq, cx }. Rejects with the host's own words (`e.status` its HTTP status) or a sentence.
   var EVENT_PURPOSE = 'keo-cx-event', RECEIPT_PURPOSE = 'cx-receipt', EVENT_TYPES = ['genesis', 'member-join', 'member-add', 'epoch', 'post'];
+
+  // The name this person lets the constellation's readers see when they hold no name on the constellation's own host (a name there the host itself gives,
+  // keo-cxlog.js fetchNames, so nothing is carried then): ONE record, the newest active one this device keeps (the host's time on it; a re-claim makes a newer
+  // one), as { names: [record] } for the statement's bundle, or null. The record is the host's own signed one with the person's claim, so a reader can check it
+  // without asking anybody (keo-cxlog.js verifyNameRecord). Never carried: a record over the reader's byte cap (it would be ignored), and nothing on a key change
+  // (its request is full of copies). LATER, by the owner's wish: the person PICKS which name is carried; today the newest is used and nothing lets them choose.
+  // What this tells the people of the constellation: the name and host the person holds elsewhere (they are shown it). It must stay ONE record.
+  async function carriedName(s, host) {
+    var cap = root.keoCxLog && root.keoCxLog.MAX_CARRIED_BYTES;
+    if (!(cap > 0)) return null;
+    var rec = await serial(function () { return readRecord(s); }), best = null, bestAt = -1;
+    var keys = Object.keys(rec.names);
+    for (var i = 0; i < keys.length; i++) {
+      var e = rec.names[keys[i]], a = e && e.attestation;
+      if (!a || typeof a !== 'object' || a.status !== 'active') continue;
+      if (a.host === host) return null;
+      var t = Date.parse(a.time);
+      if (!(t > bestAt)) continue;
+      var rc = { attestation: e.attestation, sig: e.sig, claim: e.claim };
+      if (JSON.stringify(rc).length > cap) continue;
+      best = rc; bestAt = t;
+    }
+    return best ? { names: [best] } : null;
+  }
   async function sendEvent(args) {
     var s = await signedIn();
     args = args || {};
@@ -299,7 +325,8 @@
     if (args.via !== undefined && args.via !== 'inception') throw fail('That kind of certificate is not known.');
     var origin = originOf(host);
     var checked = await checkedHostKey(s, host, origin);      // nothing is sent to a host whose key is not the one pinned
-    var st = await statementWith(s, origin, EVENT_PURPOSE, { type: args.type, cx: args.cx, body: args.body }, args.via);
+    var carry = args.type === 'epoch' ? null : await carriedName(s, host);
+    var st = await statementWith(s, origin, EVENT_PURPOSE, { type: args.type, cx: args.cx, body: args.body }, args.via, undefined, carry);
     var id = kd.b64u(await kd.eventHash(st.hello));
     var r = await post(origin + '/c/' + encodeURIComponent(name) + '/events', st, args.copies);
     var again = ' The host may have taken the event all the same.';
@@ -500,17 +527,73 @@
         if (!r.ok) throw fail(r.error, { notSealed: !!r.notSealed, notFound: !!r.notFound });
         return { download: r.download };
       },
-      // names(dids): the name@host each of those people holds on THIS constellation's host, as the host's records say and keo-cxlog.js fetchNames checks them under the pinned key
-      // (plain GETs again). Resolves { names: { did: 'name@host' }, refused } or rejects with a sentence (`e.notFound` for a host that has no such route). Only people who
-      // are members now and hold a name there are in it; a name on another host is never asked for (see keo-cxlog.js).
+      // names(dids): the name@host each of those people goes by. FIRST what THIS constellation's host says (keo-cxlog.js fetchNames: its records, checked under the pinned
+      // key, plain GETs); THEN, for the people it did not name, the record each one CARRIED in their own statements (reader.carried; a person whose name is on another host
+      // puts it there, so nobody is asked about them), which is checked under THAT host's key (carriedNames). The constellation's host wins when both name somebody.
+      // Resolves { names: { did: 'name@host' }, refused } or rejects with a sentence (`e.notFound` for a host that has no such route) when nobody at all could be named
+      // and the constellation's host could not be asked: a failure of the host does not hide a carried name that checked out.
       names: async function (dids) {
         var c = await signedIn();
         if (c.did !== s.did) throw fail('The session changed.');
         var r = await root.keoCxLog.fetchNames({ host: host, origin: origin, hostKey: checked.key, name: name, get: request, dids: dids, pin: root.keoWiki.pinFriend });
-        if (!r.ok) throw fail(r.error, { notFound: !!r.notFound });
-        return { names: r.names, refused: r.refused };
+        var names = r.ok ? r.names : {}, refused = r.ok ? r.refused : 0;
+        var rest = (dids || []).filter(function (d) { return typeof d === 'string' && !Object.prototype.hasOwnProperty.call(names, d); });
+        if (rest.length) {
+          var more = await carriedNames(s, reader, host, checked.key, rest);
+          Object.keys(more.names).forEach(function (d) { names[d] = more.names[d]; });
+          refused += more.refused;
+        }
+        if (!r.ok && !Object.keys(names).length) throw fail(r.error, { notFound: !!r.notFound });
+        return { names: names, refused: refused };
       }
     };
+  }
+
+  // The carried names (what a member put in the bundle of their own statements, kept by the reader: keo-cxlog.js) of these people, each checked as keo-cxlog.js
+  // verifyNameRecord checks any record, under the key of the host that SIGNED it: this constellation's host (`homeKey`, already pinned), a host this device has pinned,
+  // or one seen for the first time, whose published key is trusted for that record only after the record verifies under it and is then pinned (as after a claim).
+  // A host whose key differs from the pinned one is skipped, its people left without a name. A member's record names the host to ask, so what a member can make this
+  // device do is bounded: at most CARRIED_HOSTS other hosts a read, a plain GET of that host's public key file (it learns nothing about this constellation or the person
+  // reading beyond the request itself), and a loopback host only when the constellation's own host is one. Each failure leaves that host's people unnamed and the rest alone.
+  // -> { names: { did: 'name@host' }, refused (records that did not check or could not be tried) }. Never throws.
+  var CARRIED_HOSTS = 8;
+  async function carriedNames(s, reader, home, homeKey, dids) {
+    var names = {}, refused = 0, byHost = new Map(), cache = new Map();
+    var homeLoopback = hostErrorOf(home, false) !== null;
+    dids.forEach(function (d) {
+      var rec = reader.carried(d), a = rec && rec.attestation, h = a && typeof a.host === 'string' ? a.host : null;
+      if (!h || hostError(h) || (h !== home && hostErrorOf(h, false) !== null && !homeLoopback)) { if (rec) refused++; return; }
+      if (!byHost.has(h)) byHost.set(h, []);
+      byHost.get(h).push([d, rec]);
+    });
+    var tried = 0;
+    for (var entry of byHost) {
+      var h = entry[0], list = entry[1];
+      if (h !== home && tried >= CARRIED_HOSTS) { refused += list.length; continue; }
+      if (h !== home) tried++;
+      try {
+        var origin = originOf(h), key = h === home ? homeKey : (await checkedHostKey(s, h, origin)).key, ok = 0;
+        for (var i = 0; i < list.length; i++) {
+          var v = await root.keoCxLog.verifyNameRecord(list[i][1], { host: h, origin: origin, hostKey: key, did: list[i][0], pin: root.keoWiki.pinFriend, cache: cache });
+          if (v.ok) { names[list[i][0]] = v.address; ok++; } else refused++;
+        }
+        if (ok && h !== home) { try { await pinHost(s, h, key); } catch (e) { /* the names stand; the pin is made at the next read */ } }
+      } catch (e) {
+        refused += list.length;      // only the host's key or origin can throw, and that is before any record of it was tried
+      }
+    }
+    return { names: names, refused: refused };
+  }
+  // Keeps a host's key as pinned for this device when none is yet (a different key already pinned is never replaced here).
+  async function pinHost(s, host, key) {
+    await serial(async function () {
+      var cur = await signedIn();
+      if (cur.did !== s.did) throw fail('The session changed.');
+      var rec = await readRecord(s);
+      if (rec.hosts[host]) return;
+      rec.hosts[host] = { key: key, since: new Date().toISOString() };
+      await writeRecord(s, rec);
+    });
   }
 
   // What a host says about one constellation by name, for a person deciding whether to join it: how many people are in, who may join, whether it is

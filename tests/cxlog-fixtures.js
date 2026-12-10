@@ -76,7 +76,7 @@ const bundleRef = async (b) => kd.b64u(await kd.sha256(enc.encode(kd.canonicalJs
 // A statement from a device: { msg: { hello, sig }, bundle }. `fields` are the statement's own (purpose, aud, cx, type, body).
 async function statement(P, c, fields, o) {
   o = o || {};
-  const bundle = bundleOf(P, c), dev = o.device || P.dev;
+  const bundle = Object.assign(bundleOf(P, c), o.bundleExtra || {}), dev = o.device || P.dev;      // bundleExtra: more fields of the bundle, covered by the hash (a carried name)
   const hello = Object.assign({ v: 1, time: iso(o.time), did: P.did, nonce: kd.b64u(rnd(12)) }, fields);
   hello.bundle = o.bundleRef || await bundleRef(bundle);
   const sig = kd.b64u(new Uint8Array(await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, dev.pair.privateKey, enc.encode(kd.canonicalJson(hello)))));
@@ -103,7 +103,7 @@ class Host {
   // an author's statement as it would be sent
   async statement(P, c, type, body, o) {
     o = o || {};
-    return statement(P, c, { purpose: o.purpose || 'keo-cx-event', aud: o.aud || this.origin, cx: o.cx !== undefined ? o.cx : (type === 'genesis' ? null : this.cx), type, body }, { time: o.time !== undefined ? o.time : this.clock, device: o.device, bundleRef: o.bundleRef });
+    return statement(P, c, { purpose: o.purpose || 'keo-cx-event', aud: o.aud || this.origin, cx: o.cx !== undefined ? o.cx : (type === 'genesis' ? null : this.cx), type, body }, { time: o.time !== undefined ? o.time : this.clock, device: o.device, bundleRef: o.bundleRef, bundleExtra: o.bundleExtra });
   }
   // the host takes a statement in: a receipt, signed and chained
   async receive(st, o) {

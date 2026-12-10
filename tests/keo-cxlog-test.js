@@ -580,6 +580,93 @@ const START = Date.now() - HOUR;                              // the host's cloc
     ok('with a cache given, an identity\'s log is checked once however often it is asked', n === 2, n);
   });
 
+  await section('CARRIED NAMES: the name record a member puts in the bundle of their own statements, kept as what they said and never believed here', async () => {
+    // A person whose name is on ANOTHER host carries their record (host-signed, with their claim) in `bundle.names`. The reader only keeps it: keo-hostclient.js checks it.
+    const OTHER = 'elsewhere.example', ORIGIN2 = 'https://' + OTHER;
+    const rec = async (P, name, o) => {
+      o = o || {}; const c2 = await F.cert(P, { aud: ORIGIN2, now: START - 5 * MIN });
+      const claim = await F.statement(P, c2, { purpose: 'keo-host-claim', aud: ORIGIN2, name }, { time: START });
+      const att = { v: 2, type: 'handle', host: OTHER, name, did: P.did, claim: await F.helloHash(claim.msg.hello), seq: o.seq || 1, status: 'active', time: F.iso(START + 2000) };
+      return clone({ attestation: att, sig: await F.hostSign((o.key || otherKey).privateKey, 'handle', att), claim });
+    };
+    const carry = (r) => ({ bundleExtra: { names: [r] } });
+    const h = newHost();
+    const rO = await rec(O, 'olive'), rA = await rec(A, 'alice'), rB = await rec(B, 'bobby'), rB2 = await rec(B, 'bobby', { seq: 2 });
+    await take(h, O, 'genesis', { name: 'garden', host: HOST, policy: { join: 'open' } }, carry(rO));
+    await take(h, A, 'member-join', {}, carry(rA));
+    await take(h, B, 'member-join', {}, carry(rB));
+    await take(h, C, 'member-join', {});
+    let { r, res } = await readAll(h);
+    ok('(the constellation with carried names is read to the end, every entry applied)', res.ok === true && res.applied === h.entries.length, res);
+    ok('a creator\'s, a joiner\'s and a second joiner\'s carried records are kept exactly as they sent them', eq(r.carried(O.did), rO) && eq(r.carried(A.did), rA) && eq(r.carried(B.did), rB));
+    ok('a member who carried nothing has nothing, and nor has a person who never wrote', r.carried(C.did) === null && r.carried(N.did) === null);
+    ok('what is handed out is a copy: changing it changes nothing inside', (() => { r.carried(A.did).attestation.name = 'x'; return eq(r.carried(A.did), rA); })());
+    ok('names that are not DIDs (inherited keys, a number, nothing) give nothing', r.carried('__proto__') === null && r.carried('constructor') === null && r.carried('toString') === null && r.carried(7) === null && r.carried() === null);
+    ok('the bundle is what the statement is signed over: its hash is the one the reader checked, with the record in it', h.entries[0].msg.hello.bundle === await F.bundleRef(h.bundles[h.entries[0].msg.hello.bundle]) && Array.isArray(h.bundles[h.entries[0].msg.hello.bundle].names));
+
+    // the latest statement of an author decides
+    await take(h, B, 'post', { kind: 'text', text: 'a newer record' }, carry(rB2));
+    await take(h, A, 'post', { kind: 'text', text: 'no record this time' });
+    ({ r } = await readAll(h));
+    ok('a later statement with another record replaces it', eq(r.carried(B.did), rB2) && !eq(r.carried(B.did), rB));
+    ok('a later statement with none clears it: the person chose to carry nothing now', r.carried(A.did) === null);
+    await take(h, A, 'post', { kind: 'text', text: 'back again' }, carry(rA));
+    ({ r } = await readAll(h));
+    ok('and a still later one puts it back', eq(r.carried(A.did), rA));
+
+    // what is never kept
+    const before = h.entries.length;
+    await take(h, N, 'post', { kind: 'text', text: 'I am not in' }, carry(await rec(N, 'nobody')));
+    await take(h, C, 'post', { kind: 'text', text: 'disputed proof' }, Object.assign(carry(await rec(C, 'chuck')), { bundleRef: 'x'.repeat(43) }));
+    ({ r, res } = await readAll(h));
+    ok('(a stranger\'s post and a post whose proof does not match were taken into the log as entries)', res.ok === true && h.entries.length === before + 2);
+    ok('a record from a person who is not in the constellation is not kept (the event was refused by the rule)', r.carried(N.did) === null);
+    ok('a record in a statement whose proof does not match is not kept (the entry is disputed)', r.carried(C.did) === null && r.info().disputed.length >= 1);
+    const bad = async (label, names, did) => {
+      const hb = newHost(); await take(hb, O, 'genesis', { name: 'garden', host: HOST, policy: { join: 'open' } }, carry(rO));
+      await take(hb, A, 'member-join', {}, { bundleExtra: { names } });
+      const rr = (await readAll(hb)).r; ok(label, rr.carried(A.did) === null && rr.carried(O.did) !== null, rr.carried(A.did));
+    };
+    await bad('names that are not a list are not kept', rA);
+    await bad('an empty list is not kept', []);
+    await bad('two records are not kept (a person carries one)', [rA, rA]);
+    await bad('a list holding something that is not an object is not kept', ['alice@elsewhere.example']);
+    await bad('a list holding null is not kept', [null]);
+    await bad('a record over the byte cap is not kept', [Object.assign({}, rA, { pad: 'x'.repeat(cl.MAX_CARRIED_BYTES) })]);
+    const justUnder = clone(rA); justUnder.pad = ''; justUnder.pad = 'x'.repeat(cl.MAX_CARRIED_BYTES - JSON.stringify(justUnder).length);
+    const hu = newHost(); await take(hu, O, 'genesis', { name: 'garden', host: HOST, policy: { join: 'open' } }); await take(hu, A, 'member-join', {}, carry(justUnder));
+    ok('a record of exactly the cap is kept', JSON.stringify(justUnder).length === cl.MAX_CARRIED_BYTES && (await readAll(hu)).r.carried(A.did) !== null);
+    const ho = newHost(); await take(ho, O, 'genesis', { name: 'garden', host: HOST, policy: { join: 'open' } }); await take(ho, A, 'member-join', {}, carry(Object.assign(clone(justUnder), { pad: justUnder.pad + 'x' })));
+    ok('and one byte over is not', (await readAll(ho)).r.carried(A.did) === null);
+    const hc = newHost(); await take(hc, O, 'genesis', { name: 'garden', host: HOST, policy: { join: 'open' } }, carry(rO)); await take(hc, A, 'member-join', {}, carry(rA));
+    await take(hc, A, 'post', { kind: 'text', text: 'too big now' }, carry(Object.assign({}, rA, { pad: 'x'.repeat(cl.MAX_CARRIED_BYTES) })));
+    ok('an over-cap record in a later statement clears the earlier one rather than leaving it', (await readAll(hc)).r.carried(A.did) === null);
+
+    // a key change carries nothing by design, and says nothing about a name
+    const hs = newHost(); await take(hs, O, 'genesis', { name: 'garden', host: HOST, policy: { join: 'invite', sealed: true } }, carry(rO)); await take(hs, O, 'member-add', { did: A.did }, carry(rO));
+    const stS = await cs.replay(HOST, eventsOf(hs)), plan = cs.plan(stS.state);
+    const sealTo = (list) => list.map((d) => { const p = Object.values(people).find((q) => q.did === d); return { did: d, encryption: p.state.encryption }; });
+    const m1 = await ep.makeEpoch({ space: hs.cx, epoch: 1, prev: null, reason: plan.reason, history: false, recipients: sealTo(plan.sealedTo) });
+    await take(hs, O, 'epoch', m1.body, Object.assign({ copies: m1.copies }, carry(rB)));
+    const rs = (await readAll(hs)).r;
+    ok('(the key change was taken, so the next check is about a key change that counted)', rs.epoch(1) !== null && rs.info().epoch.n === 1);
+    ok('a key change neither sets nor clears what its author carries (the record in it is not read, the earlier one stays)', rs.carried(O.did) !== null && eq(rs.carried(O.did), rO), rs.carried(O.did));
+    const hs2 = newHost(); await take(hs2, O, 'genesis', { name: 'garden', host: HOST, policy: { join: 'invite', sealed: true } }); await take(hs2, O, 'member-add', { did: A.did });
+    const st2 = await cs.replay(HOST, eventsOf(hs2)), plan2 = cs.plan(st2.state);
+    const m2 = await ep.makeEpoch({ space: hs2.cx, epoch: 1, prev: null, reason: plan2.reason, history: false, recipients: sealTo(plan2.sealedTo) });
+    await take(hs2, O, 'epoch', m2.body, Object.assign({ copies: m2.copies }, carry(rO)));
+    const rs2 = (await readAll(hs2)).r;
+    ok('and a record in a key change\'s bundle is not kept either (the key change was taken)', rs2.epoch(1) !== null && rs2.carried(O.did) === null);
+
+    // a hostile constellation cannot make the reader hold more than the cap of authors
+    const many = newHost(); await take(many, O, 'genesis', { name: 'garden', host: HOST, policy: { join: 'open' } });
+    const crowd = []; for (let i = 0; i < cl.MAX_CARRIED_AUTHORS + 3; i++) crowd.push(await F.makePerson('none'));
+    for (const P of crowd) { const c = await F.cert(P, { aud: ORIGIN, now: START - 5 * MIN }); await many.take(P, c, 'member-join', {}, { bundleExtra: { names: [{ n: P.did.slice(-6) }] } }); }
+    const rm = (await readAll(many)).r;
+    const kept = crowd.filter((P) => rm.carried(P.did) !== null).length;
+    ok('with ' + crowd.length + ' authors each carrying one, only the latest ' + cl.MAX_CARRIED_AUTHORS + ' are kept (the first three, shown longest ago, are let go)', kept === cl.MAX_CARRIED_AUTHORS && crowd.slice(0, 3).every((P) => rm.carried(P.did) === null) && rm.carried(crowd[crowd.length - 1].did) !== null, kept);
+  });
+
   await section('two readers comparing what they were shown (compareChains)', async () => {
     const h = await build(), x = (await tryAdd(h)).r.chain();
     ok('nothing kept: new', cl.compareChains(null, x).status === 'new');

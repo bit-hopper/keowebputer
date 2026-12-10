@@ -55,6 +55,9 @@
   var NONCE_RE = /^[A-Za-z0-9_-]{16,32}$/;
   var PAGE = 50, MAX_ENTRIES = 20000;                        // entries asked for at a time; the most one read takes (a host may hold more: said in words)
   var MAX_POST_BYTES = 32 * 1024 * 1024;                     // how much sealed text of posts one reader holds (characters of the sealed contents); the oldest go first
+  // A member may carry ONE of their own signed name records in the bundle of their statement (see NAMES below). The reader keeps the latest one each author showed, at
+  // most this many bytes of it (JSON) and for at most this many authors (the oldest-shown go first), so a hostile member cannot make a reader hold much.
+  var MAX_CARRIED_BYTES = 32 * 1024, MAX_CARRIED_AUTHORS = 300;
   var SEALED_CAP = 32000;                                    // the host's cap on one sealed post (keo-cxstate.js MAX_SEALED_BYTES)
   var subtle = globalThis.crypto.subtle, enc = new TextEncoder();
 
@@ -201,7 +204,7 @@
   //      maxPostBytes (how much sealed text of posts to hold; default MAX_POST_BYTES) }
   function createReader(o) {
     if (!o || typeof o.host !== 'string' || typeof o.origin !== 'string' || typeof o.hostKey !== 'string') throw new Error('A reader needs the host, its origin and its pinned key.');
-    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0, created: null, posts: [], postBytes: 0, postsDropped: 0, cards: [], cardBytes: 0, cardsDropped: 0, textPosts: 0 };
+    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0, created: null, posts: [], postBytes: 0, postsDropped: 0, cards: [], cardBytes: 0, cardsDropped: 0, textPosts: 0, carried: Object.create(null), carriedOrder: [] };
     var queue = Promise.resolve();
     var postCap = o.maxPostBytes > 0 ? o.maxPostBytes : MAX_POST_BYTES;   // `maxPostBytes` is for tests and callers that want less
     var clock = function () { return typeof o.now === 'function' ? o.now() : o.now === undefined ? Date.now() : o.now; };
@@ -210,6 +213,20 @@
       var log = { inception: bundle.inception, sigs: bundle.inceptionSigs, events: bundle.events || [] }, kept = R.logs[bundle.did];
       var c = kd.compareLogs(kept, log);
       if (c.status === 'new' || c.status === 'extended') R.logs[bundle.did] = log;
+    }
+
+    // What an author carries: the name record in `bundle.names` of a statement that checked out and whose event was TAKEN (the bundle is covered by the statement's
+    // signature, so the author chose it). It is only kept here, as the author's own words, and is NOT believed: keo-hostclient.js checks it against the host that
+    // signed it. The author's latest statement decides (one that carries nothing clears it), except a key change, which carries nothing by design (its request is full
+    // of copies) and says nothing about a name. A record that is not exactly one object, or is over the byte cap, counts as carrying nothing.
+    function noteCarried(did, bundle, type) {
+      if (type === 'epoch') return;
+      var n = bundle && bundle.names, rec = Array.isArray(n) && n.length === 1 && isObj(n[0]) ? n[0] : null, text = null;
+      if (rec) { try { text = JSON.stringify(rec); } catch (e) { text = null; } }
+      if (text === null || text.length > MAX_CARRIED_BYTES) { if (R.carried[did] !== undefined) { delete R.carried[did]; R.carriedOrder.splice(R.carriedOrder.indexOf(did), 1); } return; }
+      if (R.carried[did] === undefined) R.carriedOrder.push(did);
+      R.carried[did] = text;
+      while (R.carriedOrder.length > MAX_CARRIED_AUTHORS) delete R.carried[R.carriedOrder.shift()];
     }
 
     // Keeps a post that was taken. `author` is the verified statement's DID. The body was already judged by the rule (exactly kind and sealed, the sealed body of a
@@ -267,6 +284,7 @@
         noteLog(bundle);
         if (res.applied) {
           R.applied++;
+          noteCarried(v.did, bundle, ev.type);
           if (ev.type === 'post' && S.policy && isObj(h.body)) {
             if (S.policy.sealed) { if (h.body.kind === 'sealed' && isObj(h.body.sealed)) keepPost(id, rc, v.did, h.body.sealed); }
             else if (h.body.kind === 'card' && isObj(h.body.card)) keepCard(id, rc, v.did, h.body.card);
@@ -330,6 +348,8 @@
       get cardsDropped() { return R.cardsDropped; },
       // how many plain text posts were taken (a constellation that is not private; they are not cards and nothing here holds them)
       get textPosts() { return R.textPosts; },
+      // the name record this author last carried (a fresh copy), or null. It is what the author SAID, not checked: see NAMES below and keo-hostclient.js `names`.
+      carried: function (did) { return typeof did === 'string' && R.carried[did] !== undefined ? JSON.parse(R.carried[did]) : null; },
       // the identity log an author of this constellation showed in a statement that checked out (the longest seen), or null; for keo-cxready.js `logOf`
       logOf: function (did) { return R.logs[did] ? clone(R.logs[did]) : null; }
     };
@@ -399,8 +419,9 @@
   // claim's hash equal to the one the host signed. Without the claim a host could put any name on any DID; without the signature anybody could. A record that
   // fails any step is left out, never half believed: the person is then shown by their short DID.
   // What this proves: that the host, when it signed, gave this name to this identity with the identity's consent. It does not prove the host still does (a record has no
-  // expiry; a name given back is a newer record), so a name is a LABEL for the person on screen and the DID stays who they are. Only the constellation's own host is
-  // asked: a name on another host would need that host's key and would tell that host who is in this constellation, so it is not looked up here.
+  // expiry; a name given back is a newer record), so a name is a LABEL for the person on screen and the DID stays who they are. `fetchNames` asks only the
+  // constellation's own host. A person whose name is on ANOTHER host is never asked about there (that host would learn who is in this constellation): the person
+  // CARRIES their own record in the bundle of their statements (`reader.carried`), and keo-hostclient.js `names` checks it with `verifyNameRecord` under that host's key.
   var CLAIM_PURPOSE = 'keo-host-claim', HANDLE_PURPOSE = 'handle', HANDLE_VERSION = 2, CLAIM_QUEUE_MS = 60 * 60 * 1000, NAMES_ASK = 20;
 
   // rec = { attestation, sig, claim: { msg, bundle } }. o: { host, origin, hostKey (pinned, z-base-32), did (whom the record must be about), pin, cache?, now? }.
@@ -459,7 +480,7 @@
   }
 
   return {
-    EVENT_PURPOSE: EVENT_PURPOSE, RECEIPT_PURPOSE: RECEIPT_PURPOSE, EVENT_QUEUE_MS: EVENT_QUEUE_MS, PAGE: PAGE, MAX_ENTRIES: MAX_ENTRIES, MAX_POST_BYTES: MAX_POST_BYTES, NAMES_ASK: NAMES_ASK,
+    EVENT_PURPOSE: EVENT_PURPOSE, RECEIPT_PURPOSE: RECEIPT_PURPOSE, EVENT_QUEUE_MS: EVENT_QUEUE_MS, PAGE: PAGE, MAX_ENTRIES: MAX_ENTRIES, MAX_POST_BYTES: MAX_POST_BYTES, NAMES_ASK: NAMES_ASK, MAX_CARRIED_BYTES: MAX_CARRIED_BYTES, MAX_CARRIED_AUTHORS: MAX_CARRIED_AUTHORS,
     createReader: createReader, read: read, fetchCopy: fetchCopy, fetchNames: fetchNames, verifyNameRecord: verifyNameRecord, verifyStatement: verifyStatement, verifyHost: verifyHost, compareChains: compareChains,
     receiptHash: receiptHash, helloHash: helloHash, bundleRef: bundleRef
   };
