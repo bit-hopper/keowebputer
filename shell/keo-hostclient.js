@@ -289,7 +289,7 @@
   // signature, that it is for THIS event and this host, its number, and the constellation's id) before anything is believed. A host that answered with a receipt that
   // does not check out may still have taken the event: the sentence says so. The host is pinned after the first receipt that verifies, as after a claim.
   // Resolves { id (the event's id), seq, cx }. Rejects with the host's own words (`e.status` its HTTP status) or a sentence.
-  var EVENT_PURPOSE = 'keo-cx-event', RECEIPT_PURPOSE = 'cx-receipt', EVENT_TYPES = ['genesis', 'member-join', 'member-add', 'epoch', 'post'];
+  var EVENT_PURPOSE = 'keo-cx-event', RECEIPT_PURPOSE = 'cx-receipt', EVENT_TYPES = ['genesis', 'member-join', 'member-add', 'epoch', 'post', 'room-set'];
 
   // The name this person lets the constellation's readers see when they hold no name on the constellation's own host (a name there the host itself gives,
   // keo-cxlog.js fetchNames, so nothing is carried then): ONE record, the newest active one this device keeps (the host's time on it; a re-claim makes a newer

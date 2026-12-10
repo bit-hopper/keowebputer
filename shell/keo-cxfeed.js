@@ -39,7 +39,10 @@
   var WORDS = {
     keyless: 'The keys this device holds could not be read, so these posts cannot be opened right now.',
     damaged: 'This post could not be opened with the group\'s key, so its author did not seal it properly.',
-    other: 'This post could not be read.'
+    other: 'This post could not be read.',
+    lookWait: 'How this room looks is under a key this device does not hold. If a key is waiting for you, Approve in the Constellations window opens it.',
+    lookKeyless: 'The keys this device holds could not be read, so how this room looks cannot be opened right now.',
+    lookBroken: 'How this room looks could not be opened with the room\'s key, so the person who set it did not seal it properly.'
   };
 
   // What a screen says about the constellation itself, from what the reader holds: { isPrivate, members (how many), member (whether `viewer`, a DID, is one), join ('open' | 'invite'),
@@ -90,6 +93,47 @@
     }
     for (i = 0; i < posts.length; i++) items.push(opened[posts[i].id]);
     return { name: info.name, sealed: true, items: items, dropped: reader.postsDropped, waiting: waiting, broken: broken, space: space };
+  }
+
+  // A ROOM's settings and look, as they stand in its log (keo-cxroom.js; the reader keeps the latest `room-set` unopened, keo-cxlog.js `lookEntry`). o: { reader, keys:
+  // { get(space, epoch) }, room: keo-cxroom.js, epoch: keo-epoch.js }. -> null when the constellation is not a room, else
+  //   { parent (a name on the same host), join ('open' | 'invite'), sealed (is the room private), voice, video, ephemeral (each true or false), look, lookState, why? }
+  //   lookState 'none' (nobody has set a look: look is null), 'open' (look is { title?, activity?, pinned? }, rebuilt field by field through keo-cxroom.js and never what was
+  //   parsed), 'wait' (a private room's look under a key this device does not hold: not a fault, `why` says so), 'broken' (under a held key that does not open, or opens to
+  //   something that is not a look: counted by nobody, never thrown, `why` says so).
+  // WHO SET IT: the author of the verified statement, which the sealed header binds, so a look sealed by one person and sent as another's does not open. A key is held for the
+  // moment of opening and overwritten after; only keys this device ALREADY holds are used, as for posts.
+  async function roomView(o) {
+    var reader = o.reader, info = reader.info(), R = o.room;
+    if (info.parent === undefined) return null;
+    var flags = info.room || {}, sealed = !!(info.policy && info.policy.sealed);
+    var view = { parent: info.parent, join: info.policy && info.policy.join === 'open' ? 'open' : 'invite', sealed: sealed, voice: flags.voice === true, video: flags.video === true, ephemeral: flags.ephemeral === true, look: null, lookState: 'none' };
+    var entry = reader.lookEntry();
+    // the look is only the entry the state says it is: a state with no look (no `room-set` yet, or a log with none taken) shows none, whatever else is held
+    if (!entry || flags.look !== entry.seq) return view;
+    var b = entry.body;
+    if (!sealed) {
+      var clear = {};
+      R.LOOK_FIELDS.forEach(function (k) { if (Object.prototype.hasOwnProperty.call(b, k)) clear[k] = b[k]; });
+      if (R.lookError(clear)) { view.lookState = 'broken'; view.why = WORDS.lookBroken; return view; }
+      view.look = R.lookOf(clear); view.lookState = 'open';
+      return view;
+    }
+    var sb = b && b.sealed, n = sb && sb.epoch, key = null, trouble = false;
+    if (!Number.isInteger(n)) { view.lookState = 'broken'; view.why = WORDS.lookBroken; return view; }
+    try { key = await o.keys.get(info.cx, n); } catch (err) { trouble = true; }
+    if (!key) { view.lookState = 'wait'; view.why = trouble ? WORDS.lookKeyless : WORDS.lookWait; return view; }
+    var bytes = null;
+    try {
+      bytes = await o.epoch.openBody(sb, key, { space: info.cx, epoch: n, author: entry.author });
+      var opened = JSON.parse(new TextDecoder().decode(bytes));
+      if (R.openedLookError(opened)) throw new Error('not a look');
+      var look = {};
+      Object.keys(opened).forEach(function (k) { if (k !== 'v' && k !== 'kind') look[k] = opened[k]; });
+      view.look = R.lookOf(look); view.lookState = 'open';
+    } catch (err) { view.look = null; view.lookState = 'broken'; view.why = WORDS.lookBroken; }
+    finally { wipe(key); wipe(bytes); }
+    return view;
   }
 
   // The threads of what was opened: for each post that is a reply to a readable, earlier post, which one; `top` is every other readable post, newest first.
@@ -178,7 +222,7 @@
     return page;
   }
 
-  var logic = { gather: gather, threads: threads, feedPage: feedPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE };
+  var logic = { roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE };
   if (node) { module.exports = logic; return; }
   root.keoCxFeedLogic = logic;
 
@@ -210,10 +254,12 @@
     }).then(function (x) {
       var sealed = !!(x.got.reader.info().policy && x.got.reader.info().policy.sealed);
       if (sealed && !x.onList) throw new Error(p.address + ' is not on your list. Add it from the Constellations window first.');
-      return gather({ reader: x.got.reader, keys: { get: function (space, n) { return root.keoEpochKeys.get(space, n); } }, post: root.keoCxPost, viewer: mine.sid }).then(function (res) {
+      var keys = { get: function (space, n) { return root.keoEpochKeys.get(space, n); } };
+      return gather({ reader: x.got.reader, keys: keys, post: root.keoCxPost, viewer: mine.sid }).then(function (res) {
         // what `named` needs to ask the host for the names of the people on a page: whose session this is, which constellation, and how to ask
         res.sid = mine.sid; res.address = p.address; res.askNames = x.got.names;
-        return res;
+        // a room's settings and look, read once with the posts (the look is small); null for a constellation that is not a room
+        return roomView({ reader: x.got.reader, keys: keys, room: root.keoCxRoom, epoch: root.keoEpoch }).then(function (rv) { res.room = rv; return res; });
       });
     }).then(function (res) {
       if (inflight === mine) inflight = null;
@@ -259,6 +305,14 @@
     // a: { address, limit?, cursor? }. The first page (no cursor) is a read of the host at most every FRESH_MS; the next ones come from what that read found.
     feed: function (a) { a = a || {}; return load(a.address, a.cursor == null ? FRESH_MS : KEEP_MS).then(function (res) { return finish(res, a, feedPage(res, root.keoCxPost, a)); }); },
     card: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return finish(res, a, cardOf(res, root.keoCxPost, a.id)); }); },
-    replies: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return finish(res, a, repliesPage(res, root.keoCxPost, a.id, a)); }); }
+    replies: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return finish(res, a, repliesPage(res, root.keoCxPost, a.id, a)); }); },
+    // a room's settings and look: { address, parent, join, sealed, voice, video, ephemeral, look, lookState, why? } (roomView above). Nothing is asked of the host but the log.
+    room: function (a) {
+      a = a || {};
+      return load(a.address, FRESH_MS).then(function (res) {
+        if (!res.room) throw new Error(res.address + ' is not a room.');
+        return withAddress(a.address, JSON.parse(JSON.stringify(res.room)));
+      });
+    }
   };
 })(typeof window !== 'undefined' ? window : globalThis);

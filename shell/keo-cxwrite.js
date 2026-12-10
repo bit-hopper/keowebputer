@@ -16,6 +16,10 @@
 //             added since) or 'remove' (a FRESH key for everybody left). Never made by itself: it needs a prompt for the certificate in most sessions anyway.
 //   post      a postcard in a constellation: sealed under the group key held on this device when it is private, sent in the clear when it is not (keo-cxpost.js). The
 //            question is part of the act (see `post`).
+//   makeRoom  a ROOM in a constellation the person owns or administers (keo-cxroom.js): a constellation of its own whose genesis names the parent, with the
+//             mechanics (voice, video, whether its chat is kept) and, if private, its first key. The question is part of the act, as for `post`.
+//   roomSet   a room's settings and look, all at once, in one `room-set` event: in the clear in a room that is not private, sealed under the room's key in a
+//             private one. The question is part of the act.
 // A person who is not registered with the host (has no name there) CAN be added or can join: the host asks for a verified identity log and a device certificate,
 // not for a name. Who may do what, a private constellation's mail-key rule and the cap of 300 are the host's, copied in keo-cxstate.js.
 //
@@ -27,6 +31,7 @@
   if (node) module.exports = api; else root.keoCxWrite = api.make(api.pageDeps(root));
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (kd) {
   'use strict';
+  var enc = new TextEncoder();
 
   var JOINS = ['open', 'invite'];
   function say(m) { return new Error(m); }
@@ -39,7 +44,7 @@
   //   read({ host, name }) -> { reader, copy } or rejects (`notFound` when the host has none)       send(args) -> { id, seq, cx }   (hostclient sendEvent)
   //   ownLog() -> this identity's log        bookLog(did) -> the log book's verified log of somebody, or null        friend(did) -> { did, name } | null
   //   prepare() (optional: makes `friend` ready)   canPublishOwn() -> boolean             keys: { put(space, epoch, bytes), get(space, epoch) }     list: { add({ host, name }) }     changed()
-  //   epoch: keo-epoch.js        ready: keo-cxready.js        post: keo-cxpost.js (cardError, excerpt, toBytes, sealPost)
+  //   epoch: keo-epoch.js        ready: keo-cxready.js        post: keo-cxpost.js (cardError, excerpt, toBytes, sealPost)        room: keo-cxroom.js (rooms only)
   function make(d) {
     async function lookup(host, name) {
       try { return { exists: true, got: await d.read({ host: host, name: name }) }; }
@@ -94,18 +99,119 @@
       var policy = { join: a.join };
       if (sealed) { policy.sealed = true; if (history) policy.history = true; }
       var g = await d.send({ host: host, name: name, type: 'genesis', cx: null, body: { name: name, host: host, policy: policy }, via: a.via });
-      var out = { address: host + '/c/' + name, cx: g.cx, sealed: sealed, keyed: false, problem: null };
-      var listed = await kept({ host: host, name: name });
-      if (!sealed) { out.problem = listed; return out; }
+      return afterGenesis({ host: host, name: name, cx: g.cx, sealed: sealed, history: history, me: me, mine: mine, via: a.via, what: 'constellation' });
+    }
+    // What follows a genesis the host took, for a constellation and for a room alike: put it on the person's list and, if private, make its first key.
+    // o: { host, name, cx, sealed, history, me, mine (the person's own mail key, when sealed), via?, what ('constellation' | 'room') }.
+    async function afterGenesis(o) {
+      var out = { address: o.host + '/c/' + o.name, cx: o.cx, sealed: o.sealed, keyed: false, problem: null };
+      var listed = await kept({ host: o.host, name: o.name });
+      if (!o.sealed) { out.problem = listed; return out; }
       try {
-        await giveKey({ host: host, name: name, cx: g.cx, plan: { reason: 'create', epoch: 1, prev: null, history: history }, recipients: [{ did: me.did, encryption: mine }], via: a.via });
+        await giveKey({ host: o.host, name: o.name, cx: o.cx, plan: { reason: 'create', epoch: 1, prev: null, history: o.history }, recipients: [{ did: o.me.did, encryption: o.mine }], via: o.via });
         out.keyed = true;
         d.changed();
         out.problem = listed;
       } catch (e) {
-        out.problem = 'The constellation was made, but its key was not: ' + sentenceOf(e, 'the key could not be made.') + ' Nobody can post until a key is made. Give the key from the Constellations window to try again.';
+        out.problem = 'The ' + o.what + ' was made, but its key was not: ' + sentenceOf(e, 'the key could not be made.') + ' Nobody can post until a key is made. Give the key from the Constellations window to try again.';
       }
       return out;
+    }
+
+    // The settings of a room from what was asked: voice, video and ephemeral each yes or no (a flag left out is off, as the host reads it). -> { flags } with
+    // only the ones that are ON, or { error } (a sentence).
+    function mechanics(a) {
+      var flags = {};
+      for (var i = 0; i < d.room.MECHANICS.length; i++) {
+        var k = d.room.MECHANICS[i];
+        if (a[k] !== undefined && typeof a[k] !== 'boolean') return { error: 'Voice, video and keeping the chat are each yes or no.' };
+        if (a[k] === true) flags[k] = true;
+      }
+      var why = d.room.mechanicsError(flags);
+      return why ? { error: why } : { flags: flags };
+    }
+
+    // A ROOM in a constellation. args: { parent (its address), name, join: 'open' | 'invite', sealed?, history?, voice?, video?, ephemeral?, confirm, via? }
+    // -> { address, parent, cx, sealed, keyed, problem }  (as `create`: `keyed` is false for a private room whose first key failed; the room then exists).
+    // The room lives on its parent's host. Everything the host would refuse is refused here first, BEFORE the question, in words: the parent must be there and not
+    // itself a room, the person its owner or an admin, the room's name free, and a room of a private parent private too (`sealed` left out follows the parent;
+    // saying it is not private is refused). `confirm(what)` is the bridge op's question and is required, as for `post`.
+    async function makeRoom(args) {
+      var me = await d.self(), a = args || {}, pp = d.parse(a.parent);
+      if (!pp.ok) throw say(pp.error);
+      if (typeof a.confirm !== 'function') throw say('A room is not made without asking the person first.');
+      var name = String(a.name == null ? '' : a.name).trim().toLowerCase(), why = d.nameError(name);
+      if (why) throw say(why);
+      if (JOINS.indexOf(a.join) < 0) throw say('Say whether anyone in the group may join or only the people you add.');
+      if (a.sealed !== undefined && typeof a.sealed !== 'boolean') throw say('Say whether the room is private.');
+      var mech = mechanics(a);
+      if (mech.error) throw say(mech.error);
+      var got = await mustRead(pp), pinfo = got.reader.info();
+      if (pinfo.parent !== undefined) throw say('A room cannot hold rooms, and ' + pp.address + ' is a room.');
+      if (!mayChangeKey(pinfo.members[me.did])) throw say('Only an owner or an admin of ' + pp.address + ' may make a room in it.');
+      var parentSealed = !!(pinfo.policy && pinfo.policy.sealed), sealed = a.sealed === undefined ? parentSealed : a.sealed, history = a.history === true;
+      if (parentSealed && !sealed) throw say('A room of a private constellation is private too.');
+      if (history && !sealed) throw say('Only a private room can let new people read what came before.');
+      if ((await lookup(pp.host, name)).exists) throw say('The host ' + pp.host + ' already has a constellation named ' + name + '.');
+      var mine = sealed ? await ownKey(me) : null;
+      var policy = { join: a.join };
+      if (sealed) { policy.sealed = true; if (history) policy.history = true; }
+      var body = { name: name, host: pp.host, policy: policy, parent: pp.name };
+      if (Object.keys(mech.flags).length) body.room = mech.flags;
+      var address = pp.host + '/c/' + name;
+      var yes = await a.confirm({ address: address, parent: pp.address, join: a.join, sealed: sealed, history: history, voice: !!mech.flags.voice, video: !!mech.flags.video, ephemeral: !!mech.flags.ephemeral });
+      if (yes !== true) throw say('Not made: it was not confirmed.');
+      var g = await d.send({ host: pp.host, name: name, type: 'genesis', cx: null, body: body, via: a.via });
+      var out = await afterGenesis({ host: pp.host, name: name, cx: g.cx, sealed: sealed, history: history, me: me, mine: mine, via: a.via, what: 'room' });
+      out.parent = pp.address;
+      return out;
+    }
+
+    // A room's settings and look, all at once. args: { address, voice?, video?, ephemeral?, join?, look?: { title?, activity?, pinned? }, confirm, via? }
+    // -> { address, id, seq }. EVERYTHING is stated each time, as the host reads it: a flag or a look field left out is off or cleared, and `join` left out is unchanged.
+    // The question says what the room will be afterwards, so a caller that forgot a field is seen. In a room that is not private the look goes in the clear; in a
+    // private one it is sealed under the room's key (the plaintext is { v: 1, kind: 'room-look', ...look }, at most keo-cxroom.js MAX_LOOK_BYTES) with the person as the
+    // author in the sealed header, and needs the CURRENT key, which this device must hold. The key is read AFTER the answer and overwritten as soon as the look is sealed.
+    async function roomSet(args) {
+      var me = await d.self(), a = args || {}, p = d.parse(a.address);
+      if (!p.ok) throw say(p.error);
+      if (typeof a.confirm !== 'function') throw say('A room is not changed without asking the person first.');
+      var mech = mechanics(a);
+      if (mech.error) throw say(mech.error);
+      if (a.join !== undefined && JOINS.indexOf(a.join) < 0) throw say('Say whether anyone in the group may join or only the people you add.');
+      var look = a.look === undefined ? {} : a.look, lw = d.room.lookError(look);
+      if (lw) throw say(lw);
+      look = d.room.lookOf(look);
+      var got = await mustRead(p), info = got.reader.info();
+      if (info.parent === undefined) throw say(p.address + ' is not a room.');
+      if (!mayChangeKey(info.members[me.did])) throw say('Only an owner or an admin may change the room.');
+      var sealed = !!(info.policy && info.policy.sealed), n = 0, noKey = 'This device does not hold the room\'s current key yet. Open the keys that wait for you first (Approve), then try again.';
+      if (sealed) {
+        n = info.epoch.n;
+        if (n === 0) throw say('This room has no key yet. ' + 'Give the key from the Constellations window first.');
+        if (info.epochFresh || info.epochPending.length) throw say('People have come or left since the last key was made, so the key must be renewed first. Give the key from the Constellations window.');
+        var held = await d.keys.get(info.cx, n);
+        if (!held) throw say(noKey);
+        wipe(held);
+      }
+      var yes = await a.confirm({ address: p.address, parent: info.parent, join: a.join === undefined ? (info.policy.join === 'open' ? 'open' : 'invite') : a.join, sealed: sealed,
+        voice: !!mech.flags.voice, video: !!mech.flags.video, ephemeral: !!mech.flags.ephemeral, look: JSON.parse(JSON.stringify(look)) });
+      if (yes !== true) throw say('Not changed: it was not confirmed.');
+      var body = Object.assign({}, mech.flags);
+      if (a.join !== undefined) body.join = a.join;
+      if (!sealed) Object.assign(body, look);
+      else {
+        var key = await d.keys.get(info.cx, n), bytes = null;
+        if (!key) throw say(noKey);
+        try {
+          bytes = enc.encode(JSON.stringify(Object.assign({ v: 1, kind: d.room.LOOK_KIND }, look)));
+          if (bytes.length > d.room.MAX_LOOK_BYTES) throw say('That look is too long to send.');
+          body.sealed = await d.epoch.sealBody(key, { space: info.cx, epoch: n, author: me.did }, bytes);
+        } catch (e) { throw say(sentenceOf(e, 'That look could not be sealed.')); }
+        finally { wipe(key); wipe(bytes); }
+      }
+      var sent = await d.send({ host: p.host, name: p.name, type: 'room-set', cx: info.cx, body: body, via: a.via });
+      return { address: p.address, id: sent.id, seq: sent.seq };
     }
 
     // args: { address, via? } -> { address, cx, sealed, already, problem }
@@ -217,7 +323,7 @@
       try { await ownKey(me); return null; } catch (e) { return sentenceOf(e, 'This identity cannot be given a private constellation\'s key.'); }
     }
 
-    return { create: create, join: join, invite: invite, keychange: keychange, post: post, sealProblem: sealProblem };
+    return { create: create, join: join, invite: invite, keychange: keychange, post: post, makeRoom: makeRoom, roomSet: roomSet, sealProblem: sealProblem };
   }
 
   // The page's pieces, looked up when they are used (a file that loads later is found then).
@@ -241,6 +347,7 @@
       changed: function () { if (root.keoCxView) root.keoCxView.forget(); },
       get epoch() { return root.keoEpoch; },
       get post() { return root.keoCxPost; },
+      get room() { return root.keoCxRoom; },
       get ready() { return root.keoCxReady; }
     };
   }

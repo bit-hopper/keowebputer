@@ -58,6 +58,7 @@
   // A member may carry ONE of their own signed name records in the bundle of their statement (see NAMES below). The reader keeps the latest one each author showed, at
   // most this many bytes of it (JSON) and for at most this many authors (the oldest-shown go first), so a hostile member cannot make a reader hold much.
   var MAX_CARRIED_BYTES = 32 * 1024, MAX_CARRIED_AUTHORS = 300;
+  var MAX_LOOK_ENTRY = 16 * 1024;                            // the most a kept `room-set` body may be (JSON); a look is at most 2,048 bytes opened, so none that is honest is near it
   var SEALED_CAP = 32000;                                    // the host's cap on one sealed post (keo-cxstate.js MAX_SEALED_BYTES)
   var subtle = globalThis.crypto.subtle, enc = new TextEncoder();
 
@@ -204,7 +205,7 @@
   //      maxPostBytes (how much sealed text of posts to hold; default MAX_POST_BYTES) }
   function createReader(o) {
     if (!o || typeof o.host !== 'string' || typeof o.origin !== 'string' || typeof o.hostKey !== 'string') throw new Error('A reader needs the host, its origin and its pinned key.');
-    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0, created: null, posts: [], postBytes: 0, postsDropped: 0, cards: [], cardBytes: 0, cardsDropped: 0, textPosts: 0, carried: Object.create(null), carriedOrder: [] };
+    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0, created: null, posts: [], postBytes: 0, postsDropped: 0, cards: [], cardBytes: 0, cardsDropped: 0, textPosts: 0, carried: Object.create(null), carriedOrder: [], look: null };
     var queue = Promise.resolve();
     var postCap = o.maxPostBytes > 0 ? o.maxPostBytes : MAX_POST_BYTES;   // `maxPostBytes` is for tests and callers that want less
     var clock = function () { return typeof o.now === 'function' ? o.now() : o.now === undefined ? Date.now() : o.now; };
@@ -245,6 +246,15 @@
       R.cards.push({ id: id, seq: rc.seq, author: author, receivedAt: rc.receivedAt, card: copy, size: size });
       R.cardBytes += size;
       while (R.cardBytes > postCap && R.cards.length > 1) { R.cardBytes -= R.cards.shift().size; R.cardsDropped++; }
+    }
+
+    // Keeps the latest `room-set` that was taken: a room's settings and look. `author` is the verified statement's DID (an owner or an admin, by the rule). The body is
+    // a CLONE of what the rule judged (the settings in the clear and either the look's fields in the clear or one sealed body), so what is kept is plain data; the
+    // reader does not open it (keo-cxfeed.js roomView does, with a key this device holds). A body larger than any the rule lets through clears the kept look instead
+    // of leaving an older one in its place, so a look is never shown as current when it is not.
+    function keepLook(rc, author, body) {
+      var copy = JSON.parse(JSON.stringify(body));
+      R.look = JSON.stringify(copy).length > MAX_LOOK_ENTRY ? null : { seq: rc.seq, receivedAt: rc.receivedAt, author: author, body: copy };
     }
 
     // One entry. -> { ok: true, applied, error? } or { ok: false, error } (structural: nothing was changed).
@@ -290,6 +300,7 @@
             else if (h.body.kind === 'card' && isObj(h.body.card)) keepCard(id, rc, v.did, h.body.card);
             else R.textPosts++;
           }
+          if (ev.type === 'room-set' && isObj(h.body)) keepLook(rc, v.did, h.body);
           if (due) R.epochs[h.body.epoch] = { n: h.body.epoch, id: id, seq: rc.seq, receivedAt: rc.receivedAt, reason: h.body.reason, history: !!h.body.history, sealedTo: due, body: JSON.parse(JSON.stringify(h.body)) };
         }
         return { ok: true, applied: res.applied, error: res.error };
@@ -352,6 +363,9 @@
       get textPosts() { return R.textPosts; },
       // the name record this author last carried (a fresh copy), or null. It is what the author SAID, not checked: see NAMES below and keo-hostclient.js `names`.
       carried: function (did) { return typeof did === 'string' && R.carried[did] !== undefined ? JSON.parse(R.carried[did]) : null; },
+      // a room's latest settings entry that was taken, or null: { seq, receivedAt, author, body } (a fresh copy). It is what the room's owner or an admin SAID: the body is
+      // the settings in the clear and the look in the clear (a room that is not private) or sealed (a private one), unopened. `seq` equals `info().room.look`.
+      lookEntry: function () { return R.look ? clone(R.look) : null; },
       // the identity log an author of this constellation showed in a statement that checked out (the longest seen), or null; for keo-cxready.js `logOf`
       logOf: function (did) { return R.logs[did] ? clone(R.logs[did]) : null; }
     };

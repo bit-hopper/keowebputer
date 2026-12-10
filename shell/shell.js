@@ -592,6 +592,70 @@
         }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
       });
     },
+    // ROOMS (keo-cxroom.js, keo-cxwrite.js makeRoom and roomSet). Each op follows `cx.post`: the world sends settings and never holds a key, everything that can be
+    // refused is refused in words BEFORE the question (the checks that need the log are made inside the act, and only then is the question put), the question says
+    // what THIS page checked (the address as parsed, the settings as it will send them) and the key is read only after a "yes". The answers are addresses, ids and
+    // sentences.
+    //   cx.makeroom { parent, name, join: 'open' | 'invite', sealed?, history?, voice?, video?, ephemeral? } -> { address, parent, sealed, keyed, problem }
+    //   cx.roomset  { address, voice?, video?, ephemeral?, join?, look?: { title?, activity?, pinned? } }     -> { address, id, seq }   (ALL settings stated each time)
+    'cx.makeroom': function (a) {
+      var hc = window.keoHostClient, v = window.keoCxView, pp = v.parse(a && a.parent);
+      if (!pp.ok) return Promise.reject(new Error(pp.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        // a room is a constellation: the same gate as making one (a name on some host), said before the question and before any passkey
+        return needHostName().then(function () {
+          var done = function () { if (window.keoCxFeed) window.keoCxFeed.forget(); };
+          return window.keoCxWrite.makeRoom({
+            parent: pp.address, name: a.name, join: a.join, sealed: a.sealed, history: a.history, voice: a.voice, video: a.video, ephemeral: a.ephemeral,
+            confirm: function (w) {
+              var media = w.voice ? (w.video ? 'voice and video' : 'voice') : null;
+              return window.keoConfirm.ask({
+                title: 'Make the room ' + w.address + ' in ' + w.parent + '?', did: s.did, label: s.label, yes: 'Make', no: 'Cancel', safe: true,
+                text: 'The world you are in asked for this. If you did not just press Make, press Cancel. keo sends the host ' + pp.host + ' a signed request that starts the room ' +
+                  w.address.split('/c/')[1] + ' inside the constellation ' + pp.name + ', with you as its owner. Only people who are in ' + pp.name + ' can be added to it or join it. ' +
+                  (w.join === 'open' ? 'Anyone in ' + pp.name + ' who has its address may join. ' : 'Only the people you add may join. ') +
+                  (media ? 'It is marked as a room with ' + media + '. ' : 'It is marked as a room with no voice or video. ') +
+                  (w.ephemeral ? 'Its chat is not kept: nothing can be posted to it. ' : '') +
+                  (w.sealed ? 'It is private: what is posted is sealed with a key that only its members hold, and keo makes the first key for you now; people who join later ' + (w.history ? 'can' : 'cannot') + ' read what was posted before they came. '
+                    : 'It is not private: nothing in it is sealed. ') +
+                  'The host is sent your public identity record and sees this device\'s network address. Your passkey is asked at most once, to vouch for this device to that host.'
+              });
+            }
+          }).then(function (r) { done(); return { address: r.address, parent: r.parent, sealed: r.sealed, keyed: r.keyed, problem: r.problem }; }, function (e) { done(); throw e; });
+        });
+      });
+    },
+    // READING a room (keo-cxfeed.js roomView): its settings and its look, opened with the key THIS device holds when the room is private. Plain GETs only, no question, no
+    // passkey; never a key. A private room is read only when it is on the person's list, as for its posts.
+    //   cx.room { address } -> { address, parent, join, sealed, voice, video, ephemeral, look, lookState: 'none' | 'open' | 'wait' | 'broken', why? }
+    'cx.room': function (a) { a = a || {}; return window.keoCxFeed.room({ address: a.address }); },
+    'cx.roomset': function (a) {
+      var p = window.keoCxView.parse(a && a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        var done = function () { if (window.keoCxFeed) window.keoCxFeed.forget(); };
+        return window.keoCxWrite.roomSet({
+          address: p.address, voice: a.voice, video: a.video, ephemeral: a.ephemeral, join: a.join, look: a.look,
+          confirm: function (w) {
+            var look = w.look || {}, bits = [];
+            if (look.title !== undefined) bits.push('its title will be "' + look.title + '"');
+            if (look.activity !== undefined) bits.push('the line about what is going on will be "' + look.activity + '"');
+            if (look.pinned) bits.push('it will be pinned');
+            return window.keoConfirm.ask({
+              title: 'Change the room ' + p.address + '?', did: s.did, label: s.label, yes: 'Change it', no: 'Cancel', safe: true,
+              text: 'The world you are in asked for this. If you did not just press Change it, press Cancel. keo sends the host ' + p.host + ' a signed request that sets the room ' + p.name + ' to: ' +
+                (w.voice ? (w.video ? 'voice and video on' : 'voice on, video off') : 'voice and video off') + ', ' + (w.ephemeral ? 'its chat not kept' : 'its chat kept') + ', ' +
+                (w.join === 'open' ? 'anyone in ' + w.parent + ' may join' : 'only people you add may join') + '. ' +
+                (bits.length ? 'As for how it looks: ' + bits.join(', ') + '. ' : 'It will have no title, no line about what is going on and it will not be pinned. ') +
+                (w.sealed ? 'How it looks is sealed with the room\'s key, so the host does not see it. ' : 'How it looks is NOT sealed: this room is not private, so anybody who can read the host\'s log can read it, and it cannot be taken back. ') +
+                'Your passkey is asked at most once, to vouch for this device to that host.'
+            });
+          }
+        }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
+      });
+    },
     'prefs.get': function () { return window.keoWorlds.prefsGet(); },
     'prefs.set': function (a) { return window.keoWorlds.prefsSet({ key: a.key, value: a.value }); },
     // A link that leaves keo (keo-links.js): what the address says (nothing is fetched), then opening it in a new tab with no referrer. The world
