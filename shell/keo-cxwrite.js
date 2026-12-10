@@ -181,6 +181,7 @@
       try { d.post.toBytes(a.card).fill(0); } catch (e) { throw say(sentenceOf(e, 'That card cannot be sent.')); }
       var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan();
       if (!info.members[me.did]) throw say('Only a member of ' + p.address + ' may post in it. Join it first, or ask an owner or an admin to add you.');
+      if (info.room && info.room.ephemeral) throw say('This room does not keep its chat, so nothing can be posted to it.');
       if (!plan.sealed) {
         var clear;
         try { var bytes = d.post.toBytes(a.card); clear = JSON.parse(new TextDecoder().decode(bytes)); } catch (e) { throw say(sentenceOf(e, 'That card cannot be sent.')); }

@@ -23,12 +23,12 @@
 //   disputed [{ seq, error }]: an event that did not apply (it still takes a number in the log, as at the host).
 (function (root, factory) {
   var node = typeof module === 'object' && module.exports;
-  var api = factory(node ? require('./keo-did.js') : root.keoDid, node ? require('./keo-epoch.js') : root.keoEpoch, node ? require('./keo-cxpost.js') : root.keoCxPost);
+  var api = factory(node ? require('./keo-did.js') : root.keoDid, node ? require('./keo-epoch.js') : root.keoEpoch, node ? require('./keo-cxpost.js') : root.keoCxPost, node ? require('./keo-cxroom.js') : root.keoCxRoom);
   if (node) module.exports = api; else root.keoCxState = api;
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (kd, ke, cp) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (kd, ke, cp, cr) {
   'use strict';
 
-  var TYPES = ['genesis', 'member-add', 'member-join', 'member-remove', 'post', 'epoch'];
+  var TYPES = ['genesis', 'member-add', 'member-join', 'member-remove', 'post', 'epoch', 'room-set'];
   var JOIN_POLICIES = ['open', 'invite'];
   var ROLES = ['member', 'admin'];
   var MAX_TEXT = 8000, MAX_SEALED_BYTES = MAX_TEXT * 4;
@@ -71,16 +71,30 @@
     if (ev.type === 'genesis') {
       if (state.seq !== 0) return fail('A constellation is started once.');
       if (ev.cx !== null) return fail('A first event belongs to no constellation yet.');
-      if (!exactKeys(b, ['name', 'host', 'policy']) || !isObj(b.policy) || !exactKeys(b.policy, ['join', 'sealed', 'history'])) return fail('That constellation is not described properly.');
+      if (!exactKeys(b, ['name', 'host', 'policy', 'parent', 'room']) || !isObj(b.policy) || !exactKeys(b.policy, ['join', 'sealed', 'history'])) return fail('That constellation is not described properly.');
       var ne = nameError(b.name);
       if (ne) return fail(ne);
       if (b.host !== state.host) return fail('That constellation names another host as its home.');
       if (JOIN_POLICIES.indexOf(b.policy.join) < 0) return fail('That is not a way to join.');
       for (var i = 0, ks = ['sealed', 'history']; i < ks.length; i++) if (b.policy[ks[i]] !== undefined && typeof b.policy[ks[i]] !== 'boolean') return fail('That constellation is not described properly.');
       if (b.policy.history && !b.policy.sealed) return fail('Only a private constellation has a past to share with new members.');
+      // A room names the constellation it belongs to. Only the HOME HOST can see that constellation's people, so the host's checks of the link (who may start a room,
+      // who may be in it, a private parent's room being private) are not made here, as for any reader that holds the log alone: only the shape is.
+      if (b.parent !== undefined) {
+        var pe = typeof b.parent === 'string' ? nameError(b.parent) : 'A room names the constellation it belongs to.';
+        if (pe) return fail(pe);
+      }
+      if (b.room !== undefined) {
+        if (b.parent === undefined) return fail('Only a room has those settings.');
+        if (!isObj(b.room) || !exactKeys(b.room, cr.MECHANICS)) return fail('That room is not described properly.');
+        var rw = cr.mechanicsError(b.room);
+        if (rw) return fail(rw);
+      }
       // the state holds only what is on: a constellation that is not private carries none of the key fields
       effect = function (s) {
         s.cx = id; s.name = b.name; s.policy = { join: b.policy.join };
+        if (b.parent !== undefined) s.parent = b.parent;
+        if (b.room !== undefined) { var m = cr.mechanicsOf(b.room); if (Object.keys(m).length) s.room = m; }
         if (b.policy.sealed) { s.policy.sealed = true; if (b.policy.history) s.policy.history = true; s.epoch = { n: 0, id: null }; s.epochPending = []; s.epochFresh = false; }
         s.members[who] = { role: 'owner', seq: seq };
       };
@@ -129,9 +143,32 @@
         try { theirs = expected.length ? await ke.membersHash(expected) : null; } catch (e) { theirs = null; }
         if (theirs === null || b.members.count !== expected.length || b.members.hash !== theirs) return fail(wrong);
         effect = function (s) { s.epoch = { n: b.epoch, id: id }; s.epochPending = []; s.epochFresh = false; };
+      } else if (ev.type === 'room-set') {
+        // Copied from the host (keo-server lib/clog.js): the settings of a room, all at once, by its owner or an admin; the look in the clear in a room that is
+        // not private, a sealed body checked for shape and key as a post is in a private one.
+        if (state.parent === undefined) return fail('Only a room has settings.');
+        if (!me || (me.role !== 'owner' && me.role !== 'admin')) return fail('Only an owner or an admin may change the room.');
+        var sealedRoom = !!state.policy.sealed;
+        if (!exactKeys(b, sealedRoom ? ['voice', 'video', 'ephemeral', 'join', 'sealed'] : ['voice', 'video', 'ephemeral', 'join', 'title', 'activity', 'pinned'])) return fail('That is not a change to a room.');
+        var mw = cr.mechanicsError(b);
+        if (mw) return fail(mw);
+        if (b.join !== undefined && JOIN_POLICIES.indexOf(b.join) < 0) return fail('That is not a way to join.');
+        if (sealedRoom) {
+          if (ke.bodyError(b.sealed, cr.MAX_LOOK_BYTES)) return fail('That is not a change to a room.');
+          if (state.epoch.n === 0) return fail('This room has no key yet.');
+          if (state.epochFresh || state.epochPending.length) return fail('The key has not been renewed since people came or left; try again in a moment.');
+          if (b.sealed.epoch !== state.epoch.n) return fail('That change is sealed under another key.');
+        } else {
+          var look = {};
+          for (var li = 0; li < cr.LOOK_FIELDS.length; li++) if (b[cr.LOOK_FIELDS[li]] !== undefined) look[cr.LOOK_FIELDS[li]] = b[cr.LOOK_FIELDS[li]];
+          var lw = cr.lookError(look);
+          if (lw) return fail(lw);
+        }
+        effect = function (s) { var m = cr.mechanicsOf(b); m.look = seq; s.room = m; if (b.join !== undefined) s.policy.join = b.join; };
       } else {
         // a post: it changes nobody's place and no key, so its effect here is only that it counted
         if (!me) return fail('Only a member may post.');
+        if (state.room && state.room.ephemeral) return fail('This room does not keep its chat.');
         if (state.policy.sealed) {
           if (!exactKeys(b, ['kind', 'sealed']) || b.kind !== 'sealed' || ke.bodyError(b.sealed, MAX_SEALED_BYTES)) return fail('That is not a post.');
           if (state.epoch.n === 0) return fail('This constellation has no key yet.');
@@ -197,9 +234,10 @@
     return { sealed: true, due: false };
   }
 
-  // Whether a sealed post may be made now (the host's rule for taking one in): a key exists and nothing has changed in who is in since it was made.
+  // Whether a sealed post may be made now (the host's rule for taking one in): a key exists and nothing has changed in who is in since it was made, and the
+  // constellation is not a room that keeps no chat.
   function canPost(state) {
-    return !!state && !!state.policy && !!state.policy.sealed && state.epoch.n > 0 && !state.epochFresh && state.epochPending.length === 0;
+    return !!state && !!state.policy && !!state.policy.sealed && state.epoch.n > 0 && !state.epochFresh && state.epochPending.length === 0 && !(state.room && state.room.ephemeral);
   }
 
   return { MAX_SEALED_MEMBERS: MAX_SEALED_MEMBERS, nameError: nameError, emptyState: emptyState, apply: apply, replay: replay, plan: plan, canPost: canPost };

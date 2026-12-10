@@ -272,6 +272,79 @@ const genesis = (o) => ({ name: 'garden', host: HOST, policy: Object.assign({ jo
     }
   });
 
+  await section('rooms: a parent, settings, a look, a room that keeps no chat', async () => {
+    const gen = (o, policy) => Object.assign({ name: 'lounge', host: HOST, policy: Object.assign({ join: 'open' }, policy), parent: 'garden' }, o);
+    const L = newLog();
+    const g = await push(L, 'genesis', OWN, gen({ room: { voice: true, video: true } }));
+    ok('a room is started: its parent and its settings that are on are in the state', g.ok && g.applied && L.s.parent === 'garden' && eq(L.s.room, { voice: true, video: true }), JSON.stringify(g));
+    const P = newLog();
+    await push(P, 'genesis', OWN, gen({ room: {} }));
+    ok('a room with nothing on keeps no `room` in its state', P.s.parent === 'garden' && P.s.room === undefined);
+    const N = newLog();
+    await push(N, 'genesis', OWN, { name: 'garden', host: HOST, policy: { join: 'open' } });
+    ok('a constellation that is not a room has neither field', N.s.parent === undefined && N.s.room === undefined);
+    const refusals = [['video without voice', gen({ room: { video: true } }), 'voice too'], ['a setting that is text', gen({ room: { voice: 'yes' } }), 'not a kind of room'],
+      ['a setting too many', gen({ room: { voice: true, cover: 'x' } }), 'not described'], ['settings and no parent', Object.assign(gen({ room: { voice: true } }), { parent: undefined }), 'Only a room has those settings'],
+      ['a parent that is not a name', gen({ parent: 'Garden' }), 'A name is'], ['a parent that is a number', gen({ parent: 3 }), 'names the constellation']];
+    for (const [what, body, needle] of refusals) { const X = newLog(); const r = await push(X, 'genesis', OWN, JSON.parse(JSON.stringify(body))); ok('a first event with ' + what + ' is refused, in the host\'s words', r.ok && !r.applied && r.error.indexOf(needle) >= 0, JSON.stringify(r)); }
+
+    // a room that is not private: the look in the clear
+    const set = (who, body) => push(L, 'room-set', who, body);
+    let r = await set(A, { voice: true });
+    ok('somebody who is not in cannot change it', r.ok && !r.applied && /owner or an admin/.test(r.error), JSON.stringify(r));
+    r = await set(OWN, { voice: true, title: 'The Lounge', activity: 'Jamming', pinned: true });
+    ok('the owner sets the settings and a look', r.applied && eq(L.s.room, { voice: true, look: L.s.seq }), JSON.stringify(L.s.room));
+    r = await set(OWN, { title: 'x'.repeat(81) });
+    ok('a title that is too long is refused and the last settings stay', !r.applied && /at most 80/.test(r.error) && L.s.room.voice === true);
+    r = await set(OWN, { sealed: { v: 1 } });
+    ok('a sealed look in a room that is not private is refused', !r.applied && /not a change/.test(r.error));
+    r = await set(OWN, { join: 'invite' });
+    ok('the way to join is changed, and what a change leaves out is off', r.applied && L.s.policy.join === 'invite' && L.s.room.voice === undefined, JSON.stringify(L.s));
+    r = await set(OWN, { ephemeral: true });
+    ok('chat is switched off', r.applied && L.s.room.ephemeral === true);
+    r = await push(L, 'member-add', OWN, { did: A });
+    r = await push(L, 'post', A, { kind: 'text', text: 'hi' });
+    ok('a post is refused for a room that keeps no chat', !r.applied && /does not keep its chat/.test(r.error), JSON.stringify(r));
+    ok('canPost says no for it', cx.canPost(L.s) === false);
+    r = await set(OWN, {});
+    r = await push(L, 'post', A, { kind: 'text', text: 'hi' });
+    ok('switched back on, a post is taken', r.applied);
+    const T = newLog();
+    r = await push(T, 'room-set', OWN, { voice: true });
+    ok('a log with no first event takes no change', !r.applied);
+    const M = newLog();
+    await push(M, 'genesis', OWN, { name: 'garden', host: HOST, policy: { join: 'open' } });
+    r = await push(M, 'room-set', OWN, { voice: true });
+    ok('a constellation that is not a room has no settings to change', !r.applied && /Only a room has settings/.test(r.error), JSON.stringify(r));
+
+    // a private room: the look is sealed
+    const S = newLog();
+    await push(S, 'genesis', OWN, gen({}, { sealed: true, history: false, join: 'invite' }));
+    r = await push(S, 'room-set', OWN, { sealed: { v: 1, suite: ep.BODY_SUITE, epoch: 1, salt: b64u(rnd(16)), ct: b64u(rnd(40)) } });
+    ok('a sealed look before there is a key is refused', !r.applied && /no key yet/.test(r.error), JSON.stringify(r));
+    await push(S, 'epoch', OWN, await rawEpoch(S, 'create', [OWN]));
+    const look = (n) => ({ sealed: { v: 1, suite: ep.BODY_SUITE, epoch: n, salt: b64u(rnd(16)), ct: b64u(rnd(40)) } });
+    r = await push(S, 'room-set', OWN, { title: 'clear' });
+    ok('a look in the clear in a private room is refused', !r.applied && /not a change/.test(r.error));
+    r = await push(S, 'room-set', OWN, look(2));
+    ok('a look under another key is refused', !r.applied && /another key/.test(r.error));
+    r = await push(S, 'room-set', OWN, Object.assign({ voice: true }, look(1)));
+    ok('a sealed look is taken with the settings in the clear, and the state holds the place of the look, not the look', r.applied && eq(S.s.room, { voice: true, look: S.s.seq }) && JSON.stringify(S.s).indexOf('ct') < 0, JSON.stringify(S.s.room));
+    await push(S, 'member-add', OWN, { did: B });
+    r = await push(S, 'room-set', OWN, look(1));
+    ok('after somebody is added the key must be renewed first', !r.applied && /not been renewed/.test(r.error));
+    const E = newLog();
+    await push(E, 'genesis', OWN, gen({ room: { ephemeral: true } }, { sealed: true, history: false, join: 'invite' }));
+    await push(E, 'epoch', OWN, await rawEpoch(E, 'create', [OWN]));
+    ok('a private room that keeps no chat has a key and still cannot be posted to', E.s.epoch.n === 1 && E.s.epochPending.length === 0 && cx.canPost(E.s) === false);
+    const F = newLog();
+    await push(F, 'genesis', OWN, gen({}, { sealed: true, history: false, join: 'invite' }));
+    await push(F, 'epoch', OWN, await rawEpoch(F, 'create', [OWN]));
+    ok('the same room with chat on can be', cx.canPost(F.s) === true);
+    r = await push(E, 'post', OWN, { kind: 'sealed', sealed: { v: 1, suite: ep.BODY_SUITE, epoch: 1, salt: b64u(rnd(16)), ct: b64u(rnd(40)) } });
+    ok('and a sealed post to it is refused by the log too', !r.applied && /does not keep its chat/.test(r.error), JSON.stringify(r));
+  });
+
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) process.exitCode = 1;
 })().catch((e) => { console.error('CRASH', e); process.exit(2); });

@@ -101,6 +101,17 @@ const nodeGet = async (url) => { const r = await fetch(url); let b = null; try {
   await post('vault', O, 'epoch', m3.body, m3.copies);
   await post('vault', A, 'post', { kind: 'sealed', sealed: await ep.sealBody(m3.key, { space: cx, epoch: 3, author: A.did }, enc.encode('hello vault')) });
   check('(setup) the real host took 5 entries of a plain constellation and 9 of a private one, from real identity logs, over HTTP', (await nodeGet(origin + '/c/garden')).body.seq === 5 && (await nodeGet(origin + '/c/vault')).body.seq === 9);
+  // two ROOMS: one in the plain constellation (settings and a look in the clear, a member who joined and posted), one in the private one (its key made by the
+  // library, its look sealed under that key by the library, and chat switched off)
+  await post('garden-chat', O, 'genesis', { name: 'garden-chat', host: H.host, policy: { join: 'open' }, parent: 'garden', room: { voice: true, video: true } });
+  await post('garden-chat', O, 'room-set', { voice: true, video: true, title: 'Chat', activity: 'Jamming', pinned: true });
+  await post('garden-chat', A, 'member-join', {}); await post('garden-chat', A, 'post', { kind: 'text', text: 'hi room' });
+  await post('vault-chat', O, 'genesis', { name: 'vault-chat', host: H.host, policy: { join: 'invite', sealed: true }, parent: 'vault' });
+  const rcx = cxOf['vault-chat'];
+  const rk = await ep.makeEpoch({ space: rcx, epoch: 1, prev: null, reason: 'create', history: false, recipients: sealTo([O.did]) });
+  await post('vault-chat', O, 'epoch', rk.body, rk.copies);
+  const sealedLook = await ep.sealBody(rk.key, { space: rcx, epoch: 1, author: O.did }, enc.encode(JSON.stringify({ v: 1, kind: 'room-look', title: 'Hush', pinned: true })));
+  await post('vault-chat', O, 'room-set', { ephemeral: true, sealed: sealedLook });
 
   // what a second reader, run in Node over the same host with its public key, finds: the answer the page must give
   const readNode = async (name) => { const r = await cl.read({ host: H.host, origin, hostKey: H.hostKey.publicZ32, name, get: nodeGet }); if (!r.ok) throw new Error(r.error); return r.reader; };
@@ -108,6 +119,8 @@ const nodeGet = async (url) => { const r = await fetch(url); let b = null; try {
   check('(control) the Node reader takes every entry of both, none disputed', nGarden.seq === 5 && nVault.seq === 9 && nGarden.info().disputed.length === 0 && nVault.info().disputed.length === 0);
   check('(control) and agrees with what the host says of itself (its summary: number and chain head)', eq([nGarden.seq, nGarden.head], [(await nodeGet(origin + '/c/garden')).body.seq, (await nodeGet(origin + '/c/garden')).body.head]) && eq([nVault.seq, nVault.head], [(await nodeGet(origin + '/c/vault')).body.seq, (await nodeGet(origin + '/c/vault')).body.head]));
   check('(control) the private one is read with its reasons: create, add, remove', eq(nVault.reasons(), { 1: 'create', 2: 'add', 3: 'remove' }) && nVault.info().epoch.n === 3 && nVault.canPost() === true);
+  const nRoom = await readNode('garden-chat'), nHush = await readNode('vault-chat');
+  check('(control) the Node reader takes every entry of both rooms, none disputed, and finds their parents and settings', nRoom.seq === 4 && nHush.seq === 3 && nRoom.info().disputed.length === 0 && nHush.info().disputed.length === 0 && nRoom.info().parent === 'garden' && nHush.info().parent === 'vault' && eq(nRoom.info().room, { voice: true, video: true, look: 2 }) && eq(nHush.info().room, { ephemeral: true, look: 3 }) && nHush.canPost() === false);
 
   const ctx = await chromium.launchPersistentContext(path.join(WORK, 'cx-profile-' + process.pid), Object.assign({ headless, viewport: { width: 1100, height: 760 },
     args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`] }, headless ? { channel: 'chromium' } : {}));
@@ -158,6 +171,12 @@ const nodeGet = async (url) => { const r = await fetch(url); let b = null; try {
     check('...with the same members, key, chain and head as the Node reader', pv.ok && eq(pv.r.info, nVault.info()) && eq(pv.r.chain, nVault.chain()) && pv.r.head === nVault.head);
     check('...the three key changes with their reasons from the log (create, add, remove) and who each was sealed to, as the Node reader finds them', pv.ok && eq(pv.r.reasons, { 1: 'create', 2: 'add', 3: 'remove' }) && eq(pv.r.epochs, nVault.epochs()) && eq(pv.r.epochs.map((e) => e.sealedTo), [[O.did, A.did, B.did].sort(), [C.did], [O.did, A.did, C.did].sort()]));
     check('...B (taken out) is not in, the key is the third, and posting is allowed', pv.ok && !(B.did in pv.r.info.members) && pv.r.info.epoch.n === 3 && pv.r.canPost === true);
+    const prm = await readIn('garden-chat'), phs = await readIn('vault-chat');
+    check('a room is read by the page: four entries, its parent, its settings that are on and the place of its look', prm.ok && prm.r.seq === 4 && prm.r.info.disputed.length === 0 && prm.r.info.parent === 'garden' && eq(prm.r.info.room, { voice: true, video: true, look: 2 }), prm);
+    check('...whole, as the Node reader reads it over the same host (members, policy, chain, head)', prm.ok && eq(prm.r.info, nRoom.info()) && eq(prm.r.chain, nRoom.chain()) && prm.r.head === nRoom.head);
+    check('a private room is read by the page: three entries, its key, chat switched off and the look sealed, with a post refused by the plan', phs.ok && phs.r.seq === 3 && phs.r.info.disputed.length === 0 && phs.r.info.epoch.n === 1 && eq(phs.r.info.room, { ephemeral: true, look: 3 }) && phs.r.canPost === false, phs);
+    check('...whole, as the Node reader reads it', phs.ok && eq(phs.r.info, nHush.info()) && eq(phs.r.chain, nHush.chain()) && phs.r.head === nHush.head);
+    check('the look is in the log entry at the place the state names, sealed: no title in the clear, and the library opens it with the key of the room', await (async () => { const e = (await nodeGet(origin + '/c/vault-chat/log?after=2&limit=1')).body.entries[0]; const b = e.msg.hello.body; if (e.receipt.seq !== 3 || b.title !== undefined || !b.sealed) return false; const o = JSON.parse(new TextDecoder().decode(await ep.openBody(b.sealed, rk.key, { space: rcx, epoch: 1, author: O.did }))); return o.title === 'Hush' && o.kind === 'room-look'; })());
     check('reading asked for no passkey: no signature was made by the authenticator', await signCount() === s0, [s0, await signCount()]);
     const mine = outside.filter((x) => x.indexOf(origin) >= 0), foreign = outside.filter((x) => x.indexOf(origin) < 0);
     check('the page sent the host nothing but plain GETs (the well-known host record and the log pages), no POST, and nothing anywhere else', mine.length > 0 && mine.every((x) => /^GET /.test(x)) && foreign.length === 0, outside);

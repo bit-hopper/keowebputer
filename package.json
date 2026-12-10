@@ -37,6 +37,7 @@
     "test:cxview": "node tests/keo-cxview-test.js",
     "test:cxwrite": "node tests/keo-cxwrite-test.js",
     "test:cxpost": "node tests/keo-cxpost-test.js",
+    "test:cxroom": "node tests/keo-cxroom-test.js",
     "test:cxfeed": "node tests/keo-cxfeed-test.js"
   },
   "devDependencies": {
