@@ -7,7 +7,7 @@
 // post as a real postcard with its words and title, the author by name (the person's own label for the person, a short form of the DID for another member), the
 // count "1 / 2", and below it the comments of that post once it is turned to (the replies of both people, oldest first, under a plain-text "Add a comment" composer, each with a Reply button);
 // the arrow key turns the card; search, sort and the view toggle are not shown, "+ Postcard" is (that these write is tested by tests/keo-cxeditor-local-test.js
-// for the editor and, for the lounge's own button and composers, by tests/keo-lounge-write-ui-test.js); the rooms and members panels say they are not available; the quick
+// for the editor and, for the lounge's own button and composers, by tests/keo-lounge-write-ui-test.js); the Clusters panel says why a private constellation lists none and offers its button, and the members panel says it does not list people; the quick
 // info panel says where it is kept and that it is private; the menu bar names the constellation; a reload lands on the lounge again; the shell refuses to go to a
 // constellation that is not on the list, in words; and the world asked NO host for anything (every request of the world frame was to the package), while the
 // page's own requests to the host were plain GETs of the log and the key file.
@@ -209,7 +209,7 @@ const readLounge = (frame) => frame.evaluate(() => {
     phase = 'G';
     const L2 = await readLounge(frame);
     check('the "+ Postcard" button is shown, and there is no "Sort" and no search field among the visible texts', L2.texts.some((t) => /^\+ ?Postcard$/.test(t)) && !L2.texts.some((t) => /^Sort by|^Search c\/|^Stellar$|^Hyphy$|^Goosed$/.test(t)), L2.texts);
-    check('the rooms and members panels say they are not available here yet, in words', L2.texts.some((t) => /Rooms are not available/.test(t)) && L2.texts.some((t) => /does not list them yet/.test(t)), L2.texts);
+    check('the Clusters panel says the clusters of a private constellation are listed only to the people in them (a plain read gives none) and offers the button; the members panel says it does not list people yet', L2.texts.some((t) => /^The clusters of a private constellation are listed only to the people in them/.test(t)) && L2.texts.some((t) => t === 'Show my private clusters') && !L2.texts.some((t) => /Rooms are not available|No clusters yet/.test(t)) && L2.texts.some((t) => /does not list them yet/.test(t)), L2.texts);
     check('the quick info panel names the constellation and its host, and says it is private and read on this device', L2.texts.some((t) => t === 'c/ring') && L2.texts.some((t) => t === 'on ' + H.host) && L2.texts.some((t) => /Private\. Read on this device/.test(t)), L2.texts);
     const bar = await frame.evaluate(() => { const mb = $world.get(/^MenuBar/); const e = mb && (mb.submorphs || []).find((m) => m.name === 'WorldNameMenuBarEntry'); return e ? e.currentWorldDisplayName() : null; });
     check('the menu bar names the constellation', bar === 'c/ring', bar);
