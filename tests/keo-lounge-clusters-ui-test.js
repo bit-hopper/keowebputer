@@ -16,7 +16,9 @@
 // the cluster belongs to sees the sentence to join that first and no Join button; once in it, a green Join; a "No" to the shell's question shows its not-confirmed sentence and
 // sends no event; a "Yes" (after the shell's ten seconds) gives "You are in this cluster." with one POST to the cluster's events, and the card then says two people. In a fresh page
 // the same cluster still says the person is in it (that comes from the shell's read, not from the Join pressed in the same page), and an invitation-only cluster says to ask an
-// owner or an admin, with no Join, whether or not the person is in plaza. No page error.
+// owner or an admin, with no Join, whether or not the person is in plaza. A double press on Join asks the shell once (the label reads "Joining…" meanwhile, no sentence about
+// another question); on the studio card the owner's line begins to the right of the people count on the same row; a cluster read that is answered after its page was closed (the
+// call held in the world frame by a counting wrapper, taken off again) asks nothing more. No page error.
 // Usage: [KEO_HEADLESS=1] node tests/keo-lounge-clusters-ui-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
 // Use a FRESH work dir for every run. The run waits the shell's ten seconds out once, after a "No".
 // NOT shown: a real authenticator, a real network or TLS, a headed run, a cluster entered (voice, video and chat are a later slice), a join the host refuses, a cluster made from the lounge
@@ -220,6 +222,10 @@ const readPanel = (frame) => frame.evaluate((GL) => {
     check('five cards, the pinned one first, the others in the host\'s order', !!P && eq(P.cards.map((c) => c.name), ['studio', 'chatter', 'listening', 'wordy', 'writers']), P && P.cards.map((c) => c.name));
     check('studio: its name, its title, "1 person" with the owner\'s line after it and a dot in front, "Anyone can join", video and voice glyphs and the pin', eq(by('studio').words, ['studio', 'Open studio', '1 person', '· Sketching, anyone welcome', 'Anyone can join']) && eq(by('studio').glyphs.slice().sort(), ['headset', 'push_pin', 'videocam']), by('studio'));
     check('chatter: chat and "chat not kept" glyphs, its title and line', eq(by('chatter').glyphs.slice().sort(), ['auto_delete', 'chat']) && eq(by('chatter').words, ['chatter', 'Late night chatter', '1 person', '· Gone by morning', 'Anyone can join']), by('chatter'));
+    // geometry of the row: the owner's line starts after the end of "1 person" and on the same row (a text of the same card is found by its words)
+    const studioRow = await frame.evaluate(() => { const card = document.querySelector('.lounge-cluster-card[data-cluster=studio]'); const out = {}; if (!card) return out; const w = document.createTreeWalker(card, NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) { const t = n.textContent.trim(); if (!t) continue; const r = document.createRange(); r.selectNodeContents(n); const b = r.getBoundingClientRect(); if (b.width > 0) out[t] = { x: b.x, y: b.y, w: b.width, h: b.height }; } return out; });
+    const rowP = studioRow['1 person'], rowA = studioRow['· Sketching, anyone welcome'];
+    check('on the studio card the owner\'s line begins to the right of where "1 person" ends, on the same row', !!rowP && !!rowA && rowA.x >= rowP.x + rowP.w - 1 && Math.abs((rowA.y + rowA.h / 2) - (rowP.y + rowP.h / 2)) < 6, [rowP, rowA]);
     check('listening: only voice, "By invitation", its title and no line', eq(by('listening').glyphs, ['headset']) && eq(by('listening').words, ['listening', 'Listening room', '1 person', 'By invitation']), by('listening'));
     check('writers: only chat, no title and no line (nobody set a look)', eq(by('writers').glyphs, ['chat']) && eq(by('writers').words, ['writers', '1 person', 'Anyone can join']), by('writers'));
     check('a long title is cut with an ellipsis, and no card is wider inside than its own box', by('wordy').cut === true && P.cards.every((c) => c.overflow === false), P && P.cards.map((c) => [c.name, c.cut, c.overflow]));
@@ -284,7 +290,13 @@ const readPanel = (frame) => frame.evaluate((GL) => {
     const jb = await until(() => rectOfButton(frame, 'Join', '.lounge-cluster-detail'), 20000);
     check('now that the person is in plaza, the cluster\'s page offers a green Join button', !!jb && !/To join this cluster, first join/.test(await pageWords()), await pageWords());
     await page.screenshot({ path: path.join(WORK, 'lcl-3b-join.png') });
-    await click(page, jb, 'Join the cluster');
+    // a DOUBLE press (the second one lands before the shell's question is up; once it is up, the shell's panel covers the page and nothing can be pressed): the second does nothing,
+    // so the shell is asked once, no sentence says another question is waiting, and the button says it is joining while the question is open
+    await page.mouse.click(jb.x + jb.w / 2, jb.y + jb.h / 2, { clickCount: 2 });
+    const joiningBtn = await until(() => rectOfButton(frame, 'Joining…', '.lounge-cluster-detail'), 15000);
+    check('while the shell\'s question is open the button reads "Joining…" and the plain "Join" is gone', !!joiningBtn && !(await rectOfButton(frame, 'Join', '.lounge-cluster-detail')), await pageWords());
+    await sleep(1500);
+    check('after a double press the button still reads "Joining…", no sentence says another question is waiting, and the question is up', !!(await rectOfButton(frame, 'Joining…', '.lounge-cluster-detail')) && !/Another question|waiting for an answer/.test(await pageWords()) && (await questionUp()), await pageWords());
     const qc = await ask(false);
     check('pressing it puts the shell\'s question, naming the cluster; a "No" says so under the button and sends nothing', /Join the constellation/.test(qc.title) && qc.title.indexOf('studio') >= 0, qc);
     await until(async () => /not confirmed/.test(await pageWords()), 20000);
@@ -313,6 +325,22 @@ const readPanel = (frame) => frame.evaluate((GL) => {
     await until(async () => /This cluster is joined by invitation/.test(await pageWords()), 20000);
     check('an invitation-only cluster, for a person who is in plaza, says to ask an owner or an admin and offers no Join button', /This cluster is joined by invitation: ask an owner or an admin to add you\./.test(await pageWords()) && !(await rectOfButton(frame, 'Join', '.lounge-cluster-detail')), await pageWords());
     await back2();
+
+    // a cluster read that is answered AFTER its page was closed is dropped: nothing more is asked for it (no read of whether the person is in it) and the grid is left as it was.
+    // The call to the shell is held in the world frame (a counting wrapper on the two calls, taken off again after) so the answer comes late on purpose.
+    await frame.evaluate(() => { const li = lively.identity.localIdentity; window.__held = []; window.__feedCalls = 0; window.__orig = { room: li.cxRoom, feed: li.cxFeed };
+      li.cxRoom = function (a, cb) { const self = this; window.__held.push(function () { return window.__orig.room.call(self, a, cb); }); };
+      li.cxFeed = function () { window.__feedCalls++; return window.__orig.feed.apply(this, arguments); }; });
+    await click(page, await rectOfSel(frame, '.lounge-cluster-card[data-cluster=chatter]'), 'the chatter card');
+    await until(async () => !!(await rectOfSel(frame, '[data-cluster-back]')), 10000);
+    await click(page, await rectOfSel(frame, '[data-cluster-back]'), 'All clusters');
+    P = await until(async () => { const x = await readPanel(frame); return x && x.cards.length === 5 && !x.detail ? x : null; }, 15000);
+    const held = await frame.evaluate(() => { const h = window.__held.splice(0); h.forEach((f) => f()); return h.length; });
+    await sleep(3000);
+    const lateFeeds = await frame.evaluate(() => window.__feedCalls);
+    P = await readPanel(frame);
+    await frame.evaluate(() => { const li = lively.identity.localIdentity; li.cxRoom = window.__orig.room; li.cxFeed = window.__orig.feed; });
+    check('a cluster read answered after its page was closed asks nothing more and leaves the grid as it was', held === 1 && lateFeeds === 0 && !!P && P.cards.length === 5 && !P.detail, [held, lateFeeds, P && P.cards.length, P && P.detail]);
 
     // ---------------------------------------------------------------- metro: two pages, and only twelve titles read
     phase = 'G';
