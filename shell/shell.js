@@ -630,6 +630,30 @@
     // passkey; never a key. A private room is read only when it is on the person's list, as for its posts.
     //   cx.room { address } -> { address, parent, join, sealed, voice, video, ephemeral, look, lookState: 'none' | 'open' | 'wait' | 'broken', why? }
     'cx.room': function (a) { a = a || {}; return window.keoCxFeed.room({ address: a.address }); },
+    // THE ROOMS OF A CONSTELLATION (keo-hostclient.js rooms): a list for a person to choose from, read from the host. `mine` false or left out asks for the rooms anybody may see
+    // (one plain GET: no question, no passkey); `mine: true` asks, in the person's name, for the ones THEY may see too (a signed request: the shell asks first, as for the
+    // admin reads, only when no certificate for that host is held yet, and the passkey follows that). What a room really is comes from reading its own log (cx.room).
+    //   cx.rooms { address, mine?, after?, limit? } -> { address, signed, entries: [{ address, name, members, join, sealed, history, voice, video, ephemeral }], next }
+    'cx.rooms': function (a) {
+      a = a || {};
+      var hc = window.keoHostClient, p = window.keoCxView.parse(a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      if (a.mine !== undefined && a.mine !== true && a.mine !== false) return Promise.reject(new Error('Say whether to ask for the rooms you may see or the ones anybody may.'));
+      var mine = a.mine === true;
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        if (!mine || hc.holdsCertificate(p.host)) return true;
+        return window.keoConfirm.ask({
+          title: 'Look at the rooms of ' + p.address + '?', did: s.did, label: s.label, yes: 'Look', no: 'Cancel', safe: true,
+          text: 'The world you are in asked for this. If you did not just ask for it yourself, choose Cancel. keo sends the host ' + p.host + ' a signed request that asks, in your name, which rooms of the constellation ' + p.name +
+            ' you may see. The host learns which identity is asking, and answers with the rooms anybody may see, the private rooms you are in and the private ones of ' + p.name + ' that you could join. Nothing is changed. ' +
+            'Your passkey is asked once to vouch for this device to that host.'
+        });
+      }).then(function (yes) {
+        if (!yes) throw new Error('Not done: it was not confirmed.');
+        return hc.rooms({ host: p.host, name: p.name, after: a.after, limit: a.limit, signed: mine }).then(function (r) { return { address: r.address, signed: r.signed, entries: r.entries, next: r.next }; });
+      });
+    },
     'cx.roomset': function (a) {
       var p = window.keoCxView.parse(a && a.address);
       if (!p.ok) return Promise.reject(new Error(p.error));

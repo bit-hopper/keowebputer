@@ -653,6 +653,59 @@
     return { host: host, q: q, entries: out, next: next };
   }
 
+  // The rooms of a constellation a host is home for (keo-server GET and POST /c/<name>/rooms). Two ways to ask, the same answer:
+  //   PLAIN (the default): one GET, no certificate, no statement, no passkey, nothing kept, the host's key not checked: what anybody may see, which is the rooms that are
+  //     not private.
+  //   SIGNED (`signed: true`): one statement (purpose keo-cx-rooms, field `name`) made as a claim is: this device's key, a certificate that names THIS host (one passkey prompt,
+  //     none while the session holds one), sent only to a host whose key is the pinned one. The host then adds the private rooms this identity may see: the ones it is in and, of
+  //     the constellation's own, the ones its people may join. A private constellation's rooms are only ever in this answer. Each page is a statement of its own (a statement
+  //     is used once).
+  // The answer is the host's own word and carries no signature, so it is read strictly (below) and is a LIST FOR A PERSON TO CHOOSE FROM: what a room really is (its settings,
+  // its look, its people) is read from the room's own log, which is checked (keo-cxlog.js, keo-cxfeed.js `room`), and a host that lists a room wrongly is found out the moment
+  // the person opens it. Nothing in an answer is an identity, an id or a key, and the world is given only this reading.
+  // args: { host, name, after? (the `next` of the page before), limit? (1 to 50), signed?, via? (for code in this page only, as for claim) }
+  //   -> { address, host, name, signed, entries: [{ address, name, members, join, sealed, history, voice, video, ephemeral }], next (a name to pass as `after`, or null) }, or rejects
+  //   with a sentence (`notFound` when the host has no constellation of that name).
+  var ROOMS_PURPOSE = 'keo-cx-rooms', ROOM_KEYS = 'ephemeral,history,join,members,name,sealed,video,voice';
+  async function rooms(args) {
+    var s = await signedIn();
+    args = args || {};
+    var name = canonicalName(args.name), host = typeof args.host === 'string' ? args.host.trim().toLowerCase() : args.host;
+    var e = hostError(host) || nameError(name);
+    if (e) throw fail(e);
+    var after = args.after !== undefined && args.after !== null ? args.after : '';
+    if (typeof after !== 'string' || !AFTER_RE.test(after)) throw fail('That is not a place in the list of rooms.');
+    var limit = args.limit === undefined || args.limit === null ? PAGE_MAX : args.limit;
+    if (!Number.isInteger(limit) || limit < 1 || limit > PAGE_MAX) throw fail('A page of rooms holds between 1 and ' + PAGE_MAX + '.');
+    if (args.signed !== undefined && args.signed !== true && args.signed !== false) throw fail('Say whether to ask for the rooms you may see or the ones anybody may.');
+    if (args.via !== undefined && args.via !== 'inception') throw fail('That kind of certificate is not known.');
+    var origin = originOf(host), url = origin + '/c/' + encodeURIComponent(name) + '/rooms?limit=' + limit + (after ? '&after=' + encodeURIComponent(after) : ''), r;
+    if (args.signed === true) {
+      await checkedHostKey(s, host, origin);      // nothing is sent to a host whose key is not the one pinned
+      var st = await statementWith(s, origin, ROOMS_PURPOSE, { name: name }, args.via);
+      try { r = await post(url, st); }
+      catch (err) { if (err && err.status === 404) throw fail('There is no such constellation on that host.', { notFound: true }); throw err; }
+    } else {
+      r = await request(url);
+      if (r.status === 404) throw fail('There is no such constellation on that host.', { notFound: true });
+    }
+    var b = r.body, bad = fail('That host did not answer a request for rooms as a keo host does.');
+    if (!r.ok || !b || typeof b !== 'object' || b.ok !== true || b.host !== host || b.name !== name || !Array.isArray(b.entries) || b.entries.length > limit) throw bad;
+    var out = [], last = after;
+    for (var i = 0; i < b.entries.length; i++) {
+      var x = b.entries[i];
+      if (!x || typeof x !== 'object' || Object.keys(x).sort().join() !== ROOM_KEYS || nameError(x.name) || x.name === name || (x.join !== 'open' && x.join !== 'invite') ||
+          typeof x.sealed !== 'boolean' || typeof x.history !== 'boolean' || typeof x.voice !== 'boolean' || typeof x.video !== 'boolean' || typeof x.ephemeral !== 'boolean' ||
+          (x.history && !x.sealed) || (x.video && !x.voice) || !(x.members >= 0) || x.members !== Math.floor(x.members) || x.members > 1e9) throw bad;
+      if (!(x.name > last)) throw bad;      // in name order, after the place asked for
+      last = x.name;
+      out.push({ address: host + '/c/' + x.name, name: x.name, members: x.members, join: x.join, sealed: x.sealed, history: x.history, voice: x.voice, video: x.video, ephemeral: x.ephemeral });
+    }
+    var next = b.next;
+    if (next !== null && !(typeof next === 'string' && out.length > 0 && next === last)) throw bad;
+    return { address: host + '/c/' + name, host: host, name: name, signed: args.signed === true, entries: out, next: next };
+  }
+
   // ---- WHETHER A CONSTELLATION IS LISTED on its host, and putting it in the host's list or taking it out (keo-server GET /c/<name> says `listed`; POST /c/<name>/listing
   //      takes the owner's statement). `listed` is one plain GET of the public summary, like `lookup`: nothing signed, kept or asked of the person. `setListing` is
   //      a statement made as a claim is (this device's key, a certificate that names THIS host: one passkey prompt, none while the session holds one), sent only to a
@@ -892,7 +945,7 @@
 
   root.keoHostClient = {
     claim: claim, release: release, move: move, records: records, readConstellation: readConstellation, sendEvent: sendEvent, lookup: lookup, search: search, listed: listed, setListing: setListing,
-    registration: registration, admin: admin, adminInput: adminInput, holdsCertificate: holdsCertificate, pendingText: pendingText, closedText: closedText,
+    registration: registration, rooms: rooms, admin: admin, adminInput: adminInput, holdsCertificate: holdsCertificate, pendingText: pendingText, closedText: closedText,
     nameError: nameError, canonicalName: canonicalName, hostError: hostError, originOf: originOf,
     // Removes what this device kept for an identity (it needs no key). Not a way to leave a name: the host still holds it for them.
     purge: function (did) {
