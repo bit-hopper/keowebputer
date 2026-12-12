@@ -1,6 +1,6 @@
 // A postcard in a private constellation: what one is, what may be sent as one, how it is sealed under the group key and how one that somebody else sent is
 // opened and checked. Loaded as a plain script in the shell page (window.keoCxPost) and require()d by the tests that run without a browser. Called by
-// keo-cxwrite.js `post` (the bridge op cx.post); nothing READS a postcard in the page yet.
+// keo-cxwrite.js `post` (the bridge op cx.post) and `signal` (the call announcements keo-cxcall.js makes).
 //
 // WHAT IS SEALED. The host's `post` event of a private constellation is { kind: 'sealed', sealed } (keo-cxstate.js, keo-server lib/clog.js). `sealed` is
 // keo-epoch.js sealBody: AES-256-GCM under a key made from the group key of the post's epoch, with the constellation, the epoch and the AUTHOR in the
@@ -27,6 +27,11 @@
 // with tests/keo-cxpost-editor-probe.js (2026-12-05, 36 scenarios, one headless run: all pass but an empty editor, which has no words). Three things it writes
 // mean nothing to a card and are let through and NOT kept: a numbered list's starting number (1), a link's title and a link's object id (null for a typed link).
 // The size is the host's: at most MAX_POST_BYTES of JSON, because the host refuses a sealed post larger than that.
+//
+// A CALL ANNOUNCEMENT is the other thing a sealed post may hold: { v: 1, kind: 'call-started' } or { v: 1, kind: 'call-ended' }, nothing else (no title, no words, no
+// address of a relay or a ticket). It is sealed exactly as a card is, so the host sees only that a post was made; the author is in the sealed header and the log's own
+// signed statement. keo-cxfeed.js reads them apart from the cards (a call announcement is never drawn as a card and never counted as a broken post); keo-cxcall.js makes them
+// when a person joins and leaves a call. `openPost` still gives cards only: an announcement is refused there in words, `openAny` tells the two apart.
 //
 // `viewEnvelope` makes the object the kernel's PostCardView draws from. It is NOT an envelope anybody signed and says it is public only because that is the
 // kind the view draws without asking for a passkey; it is for drawing, must never be stored, sent on or given to a check of signatures.
@@ -213,6 +218,16 @@
     return bytes;
   }
 
+  // ---- a call announcement ------------------------------------------------------------------------------------------------------------
+  var SIGNAL_KINDS = { started: 'call-started', ended: 'call-ended' };
+  // -> the body object for 'started' or 'ended', or null for anything else
+  function signalOf(what) { return Object.prototype.hasOwnProperty.call(SIGNAL_KINDS, what) ? { v: 1, kind: SIGNAL_KINDS[what] } : null; }
+  // -> 'started' | 'ended' for a parsed object that is exactly a call announcement, else null
+  function signalWhat(o) {
+    if (!isObj(o) || !only(o, ['v', 'kind']) || o.v !== 1 || typeof o.kind !== 'string') return null;
+    return o.kind === SIGNAL_KINDS.started ? 'started' : o.kind === SIGNAL_KINDS.ended ? 'ended' : null;
+  }
+
   // ---- sealing and opening -------------------------------------------------------------------------------------------------------------
   // ctx: { space (the constellation's id), epoch, author (the DID of whoever posts) }; key: the group key of that epoch. -> the body of the `post` event.
   async function sealPost(key, ctx, card) {
@@ -223,10 +238,19 @@
     return { kind: 'sealed', sealed: sealed };
   }
 
-  // body: the body of a `post` event as the host holds it; ctx: { space, author }, and epoch when the key given is known to be of that epoch.
-  // -> the card, rebuilt (never what was parsed), or throws: 'shape' (not a sealed post), 'wrong-epoch', 'damaged' (does not open: another key, another
-  // group or another author), 'card' (opens, but is not a card this device will draw: the message says why), 'input'.
-  async function openPost(body, key, ctx) {
+  // A call announcement as the body of a `post` event. what: 'started' | 'ended'. ctx and key as for sealPost. Throws 'input' for any other `what`.
+  async function sealSignal(key, ctx, what) {
+    var o = signalOf(what);
+    if (!o) throw fail('input', 'That is not a call announcement.');
+    var bytes = enc.encode(JSON.stringify(o)), sealed;
+    try { sealed = await ke.sealBody(key, ctx, bytes); } finally { wipe(bytes); }
+    var why = ke.bodyError(sealed, MAX_POST_BYTES);
+    if (why) throw fail('too-big', 'That announcement is too long to send.');
+    return { kind: 'sealed', sealed: sealed };
+  }
+
+  // Opens a sealed post and says which of the two it is. -> { card } (rebuilt, never what was parsed) or { signal: 'started' | 'ended' }. Throws as openPost does.
+  async function openAny(body, key, ctx) {
     if (!isObj(body) || !only(body, ['kind', 'sealed']) || body.kind !== 'sealed' || !isObj(body.sealed)) throw fail('shape', 'That is not a sealed post.');
     var bytes, text, parsed;
     try { bytes = await ke.openBody(body.sealed, key, ctx); }
@@ -235,8 +259,19 @@
       if (bytes.length > MAX_POST_BYTES) throw fail('card', 'That card is too long.');
       try { text = dec.decode(bytes); parsed = JSON.parse(text); } catch (e) { throw fail('card', 'This post opened, but it is not a card.'); }
     } finally { wipe(bytes); }
+    var what = signalWhat(parsed);
+    if (what) return { signal: what };
     var r = check(parsed);
     if (r.error) throw fail('card', r.error);
+    return { card: r.card };
+  }
+
+  // body: the body of a `post` event as the host holds it; ctx: { space, author }, and epoch when the key given is known to be of that epoch.
+  // -> the card, rebuilt (never what was parsed), or throws: 'shape' (not a sealed post), 'wrong-epoch', 'damaged' (does not open: another key, another
+  // group or another author), 'card' (opens, but is not a card this device will draw: the message says why; a call announcement is such a post), 'input'.
+  async function openPost(body, key, ctx) {
+    var r = await openAny(body, key, ctx);
+    if (r.signal) throw fail('card', 'This post is a call announcement, not a card.');
     return r.card;
   }
 
@@ -258,5 +293,5 @@
     return env;
   }
 
-  return { MAX_POST_BYTES: MAX_POST_BYTES, MAX_TITLE: MAX_TITLE, cardError: cardError, excerpt: excerpt, toBytes: toBytes, sealPost: sealPost, openPost: openPost, viewEnvelope: viewEnvelope };
+  return { MAX_POST_BYTES: MAX_POST_BYTES, MAX_TITLE: MAX_TITLE, cardError: cardError, excerpt: excerpt, toBytes: toBytes, sealPost: sealPost, openPost: openPost, sealSignal: sealSignal, openAny: openAny, viewEnvelope: viewEnvelope };
 });

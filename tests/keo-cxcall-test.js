@@ -145,6 +145,66 @@ const whyOf = (r) => { const s = r.logic.state(); return s && s.why; };
   check('a request made later, while the panel waits, is refused in words', /already in a call/.test(msg), msg);
   check('and it is refused BEFORE the host is asked anything', r.reads === readsBefore, [readsBefore, r.reads]);
 
+  // ---- the others are told (the sealed announcement made when the person joins and when they leave) ----------------------------------------------------
+  phase = 'N';
+  const sent = [];
+  const ann = (extra) => (rg) => Object.assign({ announce: async (a) => { sent.push(a.what + ':' + a.address); } }, extra || {});
+  sent.length = 0;
+  r = rig(ann());
+  await r.logic.start({ address: 'x' });
+  check('nothing is announced by asking for a call (the panel waits for a click)', sent.length === 0, sent);
+  await r.logic.act('join');
+  check('a call that has begun is announced once, as started, with the address the module parsed', await until(() => sent.length === 1) && sent[0] === 'started:h.example/c/vault', sent);
+  await r.logic.act('hang');
+  check('leaving announces it ended, once', await until(() => sent.length === 2) && sent[1] === 'ended:h.example/c/vault', sent);
+  await tick(); await tick();
+  check('and nothing more is sent afterwards', sent.length === 2, sent);
+
+  sent.length = 0;
+  r = rig(ann());
+  await r.logic.start({ address: 'x' });
+  await r.logic.act('cancel');
+  check('a call cancelled in the panel announces nothing, neither started nor ended', sent.length === 0, sent);
+
+  sent.length = 0;
+  r = rig(() => ({ ticket: async () => { throw new Error('The host refused the ticket.'); }, announce: async (a) => { sent.push(a.what); } }));
+  await r.logic.start({ address: 'x' }); await r.logic.act('join'); await tick(); await tick();
+  check('a call that never began (the ticket refused) announces nothing', sent.length === 0, sent);
+
+  // the announcement is slow, and the person leaves before it is settled: the ended one follows the started one, never goes before it
+  sent.length = 0;
+  const ag = gate();
+  r = rig({ announce: async (a) => { sent.push(a.what + '>'); if (a.what === 'started') await ag.p; sent.push(a.what + '<'); } });
+  await r.logic.start({ address: 'x' }); await r.logic.act('join');
+  await until(() => sent.length === 1);
+  await r.logic.act('hang');
+  await tick(); await tick();
+  check('Leave while the first announcement is still on its way does not send "ended" ahead of it', eq(sent, ['started>']), sent);
+  ag.res();
+  check('once it is settled the ended one is sent, in that order', await until(() => sent.length === 4) && eq(sent, ['started>', 'started<', 'ended>', 'ended<']), sent);
+
+  // refused announcements: the call goes on and the person is told the others were not
+  sent.length = 0;
+  r = rig({ announce: async (a) => { sent.push(a.what); throw new Error('People have come or left since the last key was made, so nothing can be announced until it is renewed.'); } });
+  await r.logic.start({ address: 'x' }); await r.logic.act('join');
+  await until(() => sent.length === 1); await tick(); await tick();
+  check('a refused announcement does not end the call', stateOf(r) === 'active' && r.live(), [stateOf(r)]);
+  await r.logic.act('hang');
+  await tick(); await tick(); await tick();
+  check('and nothing says "ended" for a call that was never announced', eq(sent, ['started']), sent);
+
+  // a build with no way to announce still has a call
+  r = rig();
+  await r.logic.start({ address: 'x' }); await r.logic.act('join');
+  check('with no announce dependency the call works as before', stateOf(r) === 'active');
+
+  // the session ends in the middle of a call: the leave is attempted, its failure is not an error
+  sent.length = 0;
+  r = rig({ announce: async (a) => { sent.push(a.what); if (a.what === 'ended') throw new Error('Sign in first.'); } });
+  await r.logic.start({ address: 'x' }); await r.logic.act('join'); await until(() => sent.length === 1);
+  let threw = false; try { r.logic.reset(); await tick(); await tick(); await tick(); } catch (e) { threw = true; }
+  check('a session that ends during a call tries to announce the leave and its refusal raises nothing', !threw && eq(sent, ['started', 'ended']), [threw, sent]);
+
   console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error('the test stopped: ' + (e && e.stack)); process.exit(1); });

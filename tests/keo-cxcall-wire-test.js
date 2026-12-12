@@ -12,6 +12,9 @@
 // on Unmute brings the sound back; the other person leaving and the page leaving by a real click; the microphone is let go; the sign-out ends a call; nothing the world is
 // told holds an identity, a key or a ticket.
 // Phase N: the host's real ticket answer is changed on the way (another name or host, a relay address keo will not send a ticket to, a damaged or expired ticket): the call ends in words, the microphone is let go, no relay is asked; then the connection to the relay is cut in the middle of a call through a TCP pipe the test sits in.
+// Phase O: the announcements. Joining makes ONE sealed post (an announcement that the page's person is in the call), and no passkey; leaving adds none when the host would refuse it (a key change was due), so the
+// announcement stays until the time limit lets it go; the real reader reads the log with none disputed; a third member given the key makes the page's constellation list ANOTHER member's call for the world as
+// { address, id, count, names } only, found by reading alone (no POST, no question, no passkey).
 // NOT shown: a real authenticator, a real microphone or speech (a beep and a tone), more than two people at once, a key change in the middle of a call, a person removed from the
 // constellation being cut off, TLS or a relay on another machine, a headed run, what the panel looks like to a person (the panel's words and buttons are read, not judged).
 // Usage: [KEO_HEADLESS=1] node tests/keo-cxcall-wire-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
@@ -342,13 +345,100 @@ const COUNTERS = `(() => {
     check('the relay holds no room any more', await until(async () => relay.rooms.size === 0, 8000), relay.rooms.size);
     await page.click('#keo-cxcall button.close');
 
+    // ---- the others are told: the sealed announcements in the host's log, and the notice's data (cx.calls) ------------------------------------------------------
+    phase = 'O';
+    const PX = sh('keo-cxpost.js'), FD = sh('keo-cxfeed.js');
+    const bytesOf = (h) => Uint8Array.from(Buffer.from(h, 'hex'));
+    const K2b = bytesOf(K2);
+    let K3b = null;
+    // every announcement in the host's log of a constellation that Node can open with the keys given, oldest first: { author, seq, signal, epoch }
+    const signalsOf = async (name, keyOf) => {
+      const rd = await readNode(name), out = [];
+      for (const p of rd.posts()) {
+        const kk = keyOf(p.epoch); if (!kk) continue;
+        try { const g = await PX.openAny({ kind: 'sealed', sealed: p.sealed }, kk, { space: cxOf[name], author: p.author, epoch: p.epoch }); if (g.signal) out.push({ author: p.author, seq: p.seq, signal: g.signal, epoch: p.epoch }); } catch (e) { /* not for this key */ }
+      }
+      return out;
+    };
+    const mineOf = async (name, keyOf) => (await signalsOf(name, keyOf)).filter((x) => x.author === DID).map((x) => x.signal);
+    const oldKeys = (n) => (n === 2 ? K2b : null);
+    check('Joining in phase G made ONE announcement in the host\'s log, as the page\'s own identity, sealed under the key of that time: "started"', eq(await mineOf('vault', oldKeys), ['started']), await signalsOf('vault', oldKeys));
+    check('Leaving did not add an "ended" (somebody joined meanwhile, so the key was due and the host takes no post): the call ended, the announcement stays until it ages out', eq(await mineOf('vault', oldKeys), ['started']));
+    check('the log the real reader reads from the host holds no disputed entry after those posts', (await readNode('vault')).info().disputed.length === 0);
+    check('the page asked the authenticator for nothing in all of that (the host\'s certificate was held)', (await signCount()) === signs0, [signs0, await signCount()]);
+
+    // the key change that lets people post again, and the key it made
+    p1 = keoCall(frame, 'cx.keychange', { address: H.host + '/c/vault' }); await ask(true); r = await p1;
+    check('(setup) the page gives the key to the third member (epoch 3)', r.ok && r.r.reason === 'add', r);
+    const pageK3 = await inPage(page, async (cx) => Array.from(await window.keoEpochKeys.get(cx, 3), (x) => x.toString(16).padStart(2, '0')).join(''), cxOf.vault);
+    K3b = pageK3.ok && bytesOf(pageK3.r);
+    check('(setup) the page holds the key of epoch 3', !!K3b && K3b.length === 32, pageK3);
+    const allKeys = (n) => (n === 2 ? K2b : n === 3 ? K3b : null);
+
+    // a call another member is in: Node makes the announcement (as E, sealed with the key the page holds), the shell page finds it
+    const eStart = await PX.sealSignal(K3b, { space: cxOf.vault, epoch: 3, author: E.did }, 'started');
+    await post('vault', E, 'post', eStart);
+    const postsToHost = () => hostReqs().filter((x) => /^POST /.test(x)).length;
+    const posts0 = postsToHost(), asked0 = await signCount();
+    let calls = null;
+    const gotCall = await until(async () => { const o = await keoCall(frame, 'cx.calls'); calls = o.ok ? o.r : null; return !!calls && calls.calls.length === 1; }, 30000);
+    check('the world is told of the call another member is in: one call, this constellation, one person, named "Someone" (the host has given them no name)', gotCall && calls.calls[0].address === H.host + '/c/vault' && calls.calls[0].count === 1 && eq(calls.calls[0].names, ['Someone']), calls);
+    check('what the world gets is the address, an id, a count and names, and no identity, key or sealed text', eq(Object.keys(calls.calls[0]).sort(), ['address', 'count', 'id', 'names']) && typeof calls.calls[0].id === 'string' && !/did:keo|"ct"|salt|suite/.test(JSON.stringify(calls)), calls);
+    check('finding it was reading only: no POST to the host, no question, no passkey', postsToHost() === posts0 && (await signCount()) === asked0 && !(await questionUp()), [posts0, postsToHost()]);
+    const id1 = calls.calls[0].id;
+
+    // dismissing
+    let dm = await keoCall(frame, 'cx.calls.dismiss', { address: H.host + '/c/vault', id: id1 });
+    check('Dismiss hides it for this session', dm.ok && dm.r.dismissed === true && (await keoCall(frame, 'cx.calls')).r.calls.length === 0, dm);
+    dm = await keoCall(frame, 'cx.calls.dismiss', { address: H.host + '/c/vault', id: 'nope' });
+    check('dismissing something that is not shown keeps nothing', dm.ok && dm.r.dismissed === false);
+    dm = await keoCall(frame, 'cx.calls.dismiss', { address: 'evil.example/c/x', id: id1 });
+    check('and so does an address the world made up', dm.ok && dm.r.dismissed === false);
+
+    // the call ends and another begins: shown again with a new id; the page scans at once through its own module (the op itself reads at most once a minute)
+    const rescan = () => page.evaluate(() => window.keoCxCalls.scan(true).then((l) => !!l));
+    await post('vault', E, 'post', await PX.sealSignal(K3b, { space: cxOf.vault, epoch: 3, author: E.did }, 'ended'));
+    await rescan();
+    check('when the other member leaves the call is gone from what the world is told', (await keoCall(frame, 'cx.calls')).r.calls.length === 0);
+    await post('vault', E, 'post', await PX.sealSignal(K3b, { space: cxOf.vault, epoch: 3, author: E.did }, 'started'));
+    await rescan();
+    const relist = (await keoCall(frame, 'cx.calls')).r;
+    check('and a new call by them is shown again, with a new id (the dismissal was for the old one)', relist.calls.length === 1 && relist.calls[0].id !== id1, [relist, id1]);
+
+    // the page joins that call: nothing is told to it about its own call; the announcement goes into the log; the panel says the others were told
+    r = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault' });
+    check('(setup) the page asks to join the call in vault again', r.ok && r.r.state === 'asking', r);
+    pn = await panel();
+    check('before the click the panel says the others will be told', !!pn && /other members are told you are in the call, and again when you leave/.test(pn.status), pn);
+    check('while the panel only asks, nothing new is announced (the one "started" in the log is the first call\'s)', eq(await mineOf('vault', allKeys), ['started']));
+    await page.click('#keo-cxcall button.join');
+    const act2 = await until(async () => { const s = (await keoCall(frame, 'cx.call.state')).r; return s && s.state === 'active'; }, 30000);
+    check('Join works: the call is active', act2);
+    const told = await until(async () => eq(await mineOf('vault', allKeys), ['started', 'started']), 15000);
+    const mineNow = (await signalsOf('vault', allKeys)).filter((x) => x.author === DID);
+    check('a second "started" by the page is in the host\'s log, sealed under epoch 3 (the first was under epoch 2)', told && eq(mineNow.map((x) => x.epoch), [2, 3]), mineNow);
+    check('the panel says the other members were told', await until(async () => /The other members were told/.test(await page.evaluate(() => document.querySelector('#keo-cxcall .note').textContent)), 8000));
+    check('the world is not shown the call it is in itself', (await keoCall(frame, 'cx.calls')).r.calls.length === 0);
+    await page.click('#keo-cxcall button.hang');
+    const leftSeen = await until(async () => eq(await mineOf('vault', allKeys), ['started', 'started', 'ended']), 15000);
+    check('leaving puts "ended" after it in the log', leftSeen, await mineOf('vault', allKeys));
+    await page.click('#keo-cxcall button.close');
+    check('and the other member\'s call is shown to the page again once it has left its own', (await keoCall(frame, 'cx.calls')).r.calls.length === 1);
+
+    // what Node works out from the host's log: who is in a call
+    const resN = await FD.gather({ reader: await readNode('vault'), keys: { get: async (space, n) => allKeys(n) }, post: PX });
+    const inCall = FD.callsOf(resN, Date.now(), 2 * 60 * 60 * 1000);
+    check('read from the log by the reader\'s own rule: only the other member is in a call; the page\'s latest announcement is "ended"', inCall.count === 1 && inCall.people[0].author === E.did, inCall);
+    check('and no announcement is drawn as a card or counted as broken', FD.feedPage(resN, PX, {}).postcards.length === 0 && resN.broken === 0, [resN.broken]);
+    check('the log has no disputed entry and the host holds exactly the announcements made', (await readNode('vault')).info().disputed.length === 0);
+
     // ---- a host that answers the ticket request wrongly; a relay that is cut ---------------------------------------------------------------------------
     // The host is the real one; the test changes ITS ANSWER on the way (the browser's own request interception), so the page meets a host that says something false. The
     // microphone is captured BEFORE the ticket is asked for, so each of these leaves a microphone that only the module itself can let go (no call exists to do it).
     phase = 'N';
     await sleep(500);
-    p1 = keoCall(frame, 'cx.keychange', { address: H.host + '/c/vault' }); await ask(true); r = await p1;
-    check('(setup) the page gives the key to the third member who came in (the key was due)', r.ok, r);
+    // (the key change for the third member who came in was made in phase O, where the announcements needed it)
+    check('(setup) the key is current: no key change is due', (await readNode('vault')).plan().due === false);
     let mode = null;
     await ctx.route((u) => { try { return /\/c\/vault\/call$/.test(new URL(u).pathname); } catch (e) { return false; } }, async (route) => {
       if (!mode || route.request().method() !== 'POST') return route.continue();

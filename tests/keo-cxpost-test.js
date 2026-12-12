@@ -395,6 +395,48 @@ const ctx = (epoch, author, space) => ({ space: space || SP, epoch, author: auth
     ok('the envelope is plain JSON that survives being passed to another frame (a copy by JSON is equal)', JSON.stringify(JSON.parse(JSON.stringify(env))) === JSON.stringify(env));
   });
 
+  // ================================================================ a call announcement
+  await section('a call announcement', async () => {
+    const k = key32(), c = ctx(3, DID_A);
+    const sealRaw = async (bytes, kk, cc) => ({ kind: 'sealed', sealed: await ep.sealBody(kk || k, cc || c, bytes) });
+    const sealJson = (o) => sealRaw(enc.encode(typeof o === 'string' ? o : JSON.stringify(o)));
+    for (const w of ['started', 'ended']) {
+      const body = await P.sealSignal(k, c, w);
+      const got = await P.openAny(body, k, c);
+      ok('an announcement of "' + w + '" is sealed, and opens as that and nothing else', got.signal === w && got.card === undefined && Object.keys(got).length === 1, got);
+      ok('the sealed body is the shape of any sealed post and nothing of it is the word call in the clear', body.kind === 'sealed' && !JSON.stringify(body).includes('call') && !JSON.stringify(body).includes(w));
+      ok('"' + w + '" is refused by openPost, which gives cards only, with the code card and a sentence', (await code(() => P.openPost(body, k, c))) === 'card' && /call announcement/.test(await msg(() => P.openPost(body, k, c))));
+    }
+    ok('a card still opens through openAny as a card, rebuilt', (await P.openAny(await P.sealPost(k, c, card('hi')), k, c)).card.kind === 'postcard');
+    ok('anything but started or ended is refused before sealing, with the code input', (await code(() => P.sealSignal(k, c, 'begun'))) === 'input' && (await code(() => P.sealSignal(k, c, undefined))) === 'input' && (await code(() => P.sealSignal(k, c, '__proto__'))) === 'input');
+    ok('the author is in the sealed header: an announcement opened as another author does not open', (await code(async () => P.openAny(await P.sealSignal(k, c, 'started'), k, ctx(3, DID_B)))) === 'damaged');
+    ok('another group does not open it', (await code(async () => P.openAny(await P.sealSignal(k, c, 'started'), k, ctx(3, DID_A, evId(5))))) === 'damaged');
+    ok('another key does not open it', (await code(async () => P.openAny(await P.sealSignal(k, c, 'started'), key32(), c))) === 'damaged');
+    // the bytes of the announcement handed to the sealing are overwritten, whether the sealing worked or not (they say little, but the rule is the same as for a card)
+    {
+      const real = ep.sealBody; let seen = null;
+      ep.sealBody = async (...a) => { seen = a[2]; return real(...a); };
+      try { await P.sealSignal(k, c, 'started'); } finally { ep.sealBody = real; }
+      ok('the bytes of the announcement handed to the sealing are overwritten when sealSignal returns', seen instanceof Uint8Array && seen.length > 5 && seen.every((b) => b === 0));
+      let got = null; ep.sealBody = async (a, b, bytes) => { got = bytes; throw new Error('boom'); };
+      try { await P.sealSignal(k, c, 'ended'); } catch (e) { /* the sealing failed, as asked */ } finally { ep.sealBody = real; }
+      ok('and when the sealing fails', got instanceof Uint8Array && got.length > 5 && got.every((b) => b === 0));
+      const realOpen = ep.openBody; let opened = null;
+      ep.openBody = async (...a) => { opened = await realOpen(...a); return opened; };
+      try { await P.openAny(await P.sealSignal(k, c, 'started'), k, c); } finally { ep.openBody = realOpen; }
+      ok('the bytes opened from an announcement are overwritten after they are read', opened instanceof Uint8Array && opened.length > 5 && opened.every((b) => b === 0));
+    }
+    // what is NOT an announcement falls through to the card rules and is refused as not a card
+    for (const [name, o] of [['an extra member', { v: 1, kind: 'call-started', title: 'x' }], ['a version that is not 1', { v: 2, kind: 'call-started' }], ['a kind that is made up', { v: 1, kind: 'call-begun' }], ['a missing version', { kind: 'call-started' }], ['an array', ['call-started']], ['a text', '"call-started"'], ['a __proto__ member', '{"v":1,"kind":"call-started","__proto__":{"x":1}}']]) {
+      const r = await code(async () => P.openAny(await sealJson(o), k, c));
+      ok(name + ' is not an announcement: it is refused as not a card', r === 'card', r);
+    }
+    const raw = await ep.openBody((await P.sealSignal(k, c, 'started')).sealed, k, c);
+    ok('the plaintext sealed is exactly { v: 1, kind: "call-started" }', JSON.stringify(JSON.parse(Buffer.from(raw).toString('utf8'))) === '{"v":1,"kind":"call-started"}', Buffer.from(raw).toString('utf8'));
+    ok('it is tiny: the whole body is under 400 characters as JSON', JSON.stringify(await P.sealSignal(k, c, 'ended')).length < 400);
+    ok('it passes the host\'s own size check for a sealed post (keo-epoch.js bodyError with the host\'s cap)', !ep.bodyError((await P.sealSignal(k, c, 'started')).sealed, P.MAX_POST_BYTES));
+  });
+
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) process.exitCode = 1;
 })().catch((e) => { console.error('test stopped on an error: ' + (e && e.stack)); process.exit(1); });

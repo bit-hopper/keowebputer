@@ -10,8 +10,12 @@
 //  - The sound is sealed under the group's key before it leaves this page (the relay never has the key): the call is joined only with a key this device holds, in a
 //    constellation that is private. A constellation that is not private has no key, so it has no call yet.
 //  - The relay is sent a ticket the host made for this person (keo-hostclient.js callTicket) and nothing else: no identity, no log, no key.
+//  - THE OTHERS ARE TOLD. When the person's join has worked, a sealed post { kind: 'call-started' } is made in the constellation (d.announce, keo-cxwrite.js `signal`), and
+//    { kind: 'call-ended' } when they leave, so members who are not in the call can be told it is going on (keo-cxcalls.js). The panel says so before the click on Join, which is
+//    the consent: nothing else is asked. The announcement is BEST EFFORT: if it is refused (a key due, a room that keeps no chat, the host down) the call goes on and the panel
+//    says the others were not told. Nothing is announced when the session ends (nobody can sign then); that announcement ages out by itself (keo-cxfeed.js callsOf).
 // Not done in this slice: video, a person removed in the middle of a call being cut off (a new key reaches the call only when it is joined again: see the limit in
-// keo-server DESIGN.md section 21), a call that is announced to the others, last-N beyond what the relay enforces, a call that survives the page reloading.
+// keo-server DESIGN.md section 21), last-N beyond what the relay enforces, a call that survives the page reloading.
 //
 // `make(d)` holds the logic with every outside thing handed in, so a test can drive it with stand-ins; the page's own wiring and the panel are at the end and run only in
 // the browser.
@@ -20,6 +24,7 @@
 //   d.keys.epochs(cx) -> [n], d.keys.get(cx, n) -> Uint8Array | null
 //   d.mic() -> Promise<MediaStream>         d.join({ relay, ticket, e2ee }) -> call (the relay client's joinCall)      d.worker() -> Worker     d.play(track) -> stop()
 //   d.busy() -> sentence | null (another call is going)
+//   d.announce({ address, what: 'started' | 'ended' }) -> Promise (optional: keo-cxwrite.js signal; a rejection is a sentence for the panel)
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(root);
   else factory(root);
@@ -51,6 +56,11 @@
       Object.keys(c.plays).forEach(function (k) { try { c.plays[k](); } catch (e) { /* gone */ } });
       c.plays = {};
       if (c.stream) { c.stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) { /* stopped */ } }); c.stream = null; }
+      // the others are told the person has left, once the announcement that they came has been settled (it may still be on its way); never waited for and never an error
+      if (c.announcing || c.announced) {
+        var settled = c.announcing || Promise.resolve();
+        c.announcing = settled.then(function () { return c.announced ? d.announce({ address: c.address, what: 'ended' }) : null; }).then(function () { c.announced = false; }, function () { c.announced = false; });
+      }
       var call = c.call, worker = c.worker; c.call = null; c.worker = null;
       var closing = call ? call.leave().catch(function () { /* the relay is gone */ }) : Promise.resolve();
       closing.then(function () { if (worker) { try { worker.terminate(); } catch (e) { /* ended */ } } });
@@ -153,12 +163,22 @@
         if (!c.mic) setMic(c, false);
         set(c, 'active');
         refreshPeople(c);
+        tell(c);
       } catch (e) {
         finish(c, sentenceOf(e, 'The call could not be joined.'));
       } finally {
         clearTimeout(timer);
         if (keys) Object.keys(keys).forEach(function (n) { wipe(keys[n]); });
       }
+    }
+    // Tells the others the person is in the call (see the head of this file). Sets c.told: undefined (not tried) | true | a sentence (not told, and why).
+    function tell(c) {
+      if (!d.announce || c.done) return;
+      c.announcing = Promise.resolve().then(function () { return d.announce({ address: c.address, what: 'started' }); }).then(function () {
+        c.announced = true; c.told = true; if (c.paint && !c.done) c.paint(c);
+      }, function (e) {
+        c.told = sentenceOf(e, 'The others could not be told.'); if (c.paint && !c.done) c.paint(c);
+      });
     }
     function setMic(c, on) {
       c.mic = !!on;
@@ -212,12 +232,14 @@
   function paint(c) {
     var u = build();
     u.title.textContent = c.address;
-    var text = c.state === 'asking' ? 'Join the call? Your microphone will be turned on, and what you say is sealed with the key only this group\'s members hold.'
+    var text = c.state === 'asking' ? 'Join the call? Your microphone will be turned on, and what you say is sealed with the key only this group\'s members hold. The other members are told you are in the call, and again when you leave.'
       : c.state === 'joining' ? 'Joining…' : c.state === 'active' ? 'In the call — microphone ' + (c.mic ? 'on' : 'off') : (c.why || 'The call is over.');
     u.status.textContent = text;
     u.people.textContent = '';
     if (c.state === 'active') c.people.forEach(function (p) { u.people.appendChild(el('div', 'person', p.you ? 'You' : (p.name || 'Someone'))); });
-    u.note.textContent = ''; u.note.hidden = true;
+    // whether the others were told, once the call is going (a sentence when they were not: the call goes on either way)
+    var told = c.state === 'active' ? (c.told === true ? 'The other members were told.' : typeof c.told === 'string' ? 'The other members were not told: ' + c.told : '') : '';
+    u.note.textContent = told; u.note.hidden = !told;
     u.btns.textContent = '';
     var acts = c.state === 'asking' ? ['join', 'cancel'] : c.state === 'joining' ? ['cancel'] : c.state === 'active' ? ['mute', 'hang'] : ['close'];
     acts.forEach(function (a) {
@@ -243,6 +265,7 @@
       return function () { a.srcObject = null; if (a.parentNode) a.parentNode.removeChild(a); };
     },
     busy: function () { return root.keoCall && root.keoCall.state && root.keoCall.state() ? 'A call over a connection is going. Finish it first.' : null; },
+    announce: function (a) { return root.keoCxWrite.signal(a); },
     paint: paint,
     hide: function () { if (ui) ui.box.hidden = true; }
   };

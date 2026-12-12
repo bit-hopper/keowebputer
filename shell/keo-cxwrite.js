@@ -317,13 +317,36 @@
       return { address: p.address, id: sent.id, seq: sent.seq };
     }
 
+    // A CALL ANNOUNCEMENT: the sealed post that tells the other members a call has begun ('started') or that this person has left it ('ended'), made by keo-cxcall.js when the
+    // person joins and leaves a call. args: { address, what } -> { address, id, seq }. There is NO question here and no bridge op reaches this: the person's own click on Join in
+    // the call panel (which says the others are told) is the consent, and only the shell's call code calls it. It is held to the rules of a post (a member, a private
+    // constellation, a key that is current and held on this device, a room that keeps its posts) and is refused in words otherwise; the caller treats a refusal as "the
+    // others were not told", never as a reason to stop the call. The body holds no words: { v: 1, kind: 'call-started' | 'call-ended' } (keo-cxpost.js sealSignal).
+    async function signal(args) {
+      var me = await d.self(), a = args || {}, p = d.parse(a.address);
+      if (!p.ok) throw say(p.error);
+      if (a.what !== 'started' && a.what !== 'ended') throw say('That is not a call announcement.');
+      var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan();
+      if (!info.members[me.did]) throw say('Only a member of ' + p.address + ' may announce a call in it.');
+      if (!plan.sealed) throw say('Only a private constellation announces its calls.');
+      if (info.room && info.room.ephemeral) throw say('This room does not keep its chat, so a call here cannot be announced.');
+      if (!reader.canPost()) throw say(info.epoch.n === 0 ? 'This constellation has no key yet, so nothing can be announced in it.' : 'People have come or left since the last key was made, so nothing can be announced until it is renewed.');
+      var n = info.epoch.n, key = await d.keys.get(info.cx, n), body;
+      if (!key) throw say('This device does not hold the group\'s current key yet.');
+      try { body = await d.post.sealSignal(key, { space: info.cx, epoch: n, author: me.did }, a.what); }
+      catch (e) { throw say(sentenceOf(e, 'That announcement could not be sealed.')); }
+      finally { wipe(key); }
+      var sent = await d.send({ host: p.host, name: p.name, type: 'post', cx: info.cx, body: body, via: a.via });
+      return { address: p.address, id: sent.id, seq: sent.seq };
+    }
+
     // null, or the sentence for why this person cannot make or join a private constellation (their own identity has no mail key). Reads nothing from a host.
     async function sealProblem() {
       var me = await d.self();
       try { await ownKey(me); return null; } catch (e) { return sentenceOf(e, 'This identity cannot be given a private constellation\'s key.'); }
     }
 
-    return { create: create, join: join, invite: invite, keychange: keychange, post: post, makeRoom: makeRoom, roomSet: roomSet, sealProblem: sealProblem };
+    return { create: create, join: join, invite: invite, keychange: keychange, post: post, signal: signal, makeRoom: makeRoom, roomSet: roomSet, sealProblem: sealProblem };
   }
 
   // The page's pieces, looked up when they are used (a file that loads later is found then).

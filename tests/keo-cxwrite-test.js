@@ -409,6 +409,56 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     ok('the same act then goes through, as the next number', again.seq === f0.entries + 1 && (await w.read()).info().disputed.length === 0);
   });
 
+  await section('signal: the sealed announcement that a call began or ended (no question, no bridge op)', async () => {
+    const zero = (b) => !!b && b.length > 0 && b.every((x) => x === 0);
+    const ADDR = HOST + '/c/hum';
+    const w = world('hum'), o = w.actor(O);
+    await o.w.create({ name: 'hum', host: HOST, join: 'open', sealed: true });
+    const k1 = await o.store.get(w.H.cx, 1);
+    const n0 = o.sent.length, listed0 = o.listed.length, changed0 = o.changed, put0 = o.putBytes.length;
+    o.gotBytes.length = 0;
+    const out = await o.w.signal({ address: ADDR, what: 'started' });
+    const ev = w.H.entries[w.H.entries.length - 1];
+    ok('one post event is sent, a sealed body and nothing else, for this constellation', eq(kinds(o).slice(n0), ['post']) && Object.keys(o.sent[n0].body).sort().join() === 'kind,sealed' && o.sent[n0].cx === w.H.cx && eq(ev.msg.hello.body, o.sent[n0].body));
+    ok('the answer is the address, the id and the number and nothing else', eq(Object.keys(out).sort(), ['address', 'id', 'seq']) && out.address === ADDR && out.seq === w.H.entries.length);
+    ok('it opens, with the key this device kept and the person as author, to a call announcement and not to a card', eq(await PX.openAny(ev.msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 }).catch((e) => 'threw: ' + e.message), { signal: 'started' }));
+    ok('no question was asked (there is no way to ask one) and the key copy read was overwritten', o.asked.length === 0 && o.gotBytes.length === 1 && o.gotBytes.every(zero), [o.asked.length, o.gotBytes.length]);
+    ok('nothing was kept: no key written, nothing listed, the screen not told', o.putBytes.length === put0 && o.listed.length === listed0 && o.changed === changed0, [o.putBytes.length, put0]);
+    await o.w.signal({ address: HOST.toUpperCase() + '/c/Hum', what: 'ended' });
+    ok('"ended" is sealed the same way, the address typed another way is the same constellation', eq(await PX.openAny(w.H.entries[w.H.entries.length - 1].msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 }), { signal: 'ended' }));
+    const r = await w.read();
+    ok('the real reader applies both, disputes nothing, and the constellation can still be posted to', r.info().disputed.length === 0 && r.canPost() === true);
+    const before = o.sent.length;
+    for (const [what, args, re] of [['a word that is not started or ended', { address: ADDR, what: 'begun' }, /not a call announcement/], ['no word', { address: ADDR }, /not a call announcement/], ['an address that is not one', { address: 'nonsense', what: 'started' }, /./], ['a constellation the host does not hold', { address: HOST + '/c/nothere', what: 'started' }, /has no constellation named nothere/]]) {
+      const m = await rejected(o.w.signal(args));
+      ok('refused in words, with nothing sent: ' + what, !!m && re.test(m) && o.sent.length === before, m);
+    }
+    const x = w.actor(X), mx = await rejected(x.w.signal({ address: ADDR, what: 'started' }));
+    ok('somebody who is not in the constellation is refused, with nothing sent', /Only a member/.test(mx) && x.sent.length === 0, mx);
+    // a constellation that is not private announces nothing
+    const pw = world('open'), po = pw.actor(O);
+    await po.w.create({ name: 'open', host: HOST, join: 'open' });
+    const m1 = await rejected(po.w.signal({ address: HOST + '/c/open', what: 'started' }));
+    ok('a constellation that is not private is refused in words and nothing is sent', /Only a private constellation announces/.test(m1) && !kinds(po).includes('post'), m1);
+    // a key change is due: somebody joined
+    const a = w.actor(A);
+    await a.w.join({ address: ADDR });
+    const m2 = await rejected(o.w.signal({ address: ADDR, what: 'started' }));
+    ok('with a key change due the announcement is refused in words and nothing is sent (the call itself is refused before that)', /nothing can be announced until it is renewed/.test(m2) && o.sent.length === before, m2);
+    await o.w.keychange({ address: ADDR });
+    const fresh = w.actor(O), mf = await rejected(fresh.w.signal({ address: ADDR, what: 'started' }));
+    ok('a device that does not hold the current key is refused in words, with nothing sent', /does not hold the group's current key/.test(mf) && fresh.sent.length === 0, mf);
+    // a refusal by the host is said in its words, and the same announcement can then go through
+    o.failOn = 'post';
+    const mh = await rejected(o.w.signal({ address: ADDR, what: 'started' }));
+    ok('the host\'s refusal is said in its words', /test refusal/.test(mh), mh);
+    o.failOn = null;
+    const again = await o.w.signal({ address: ADDR, what: 'started' });
+    ok('the same act then goes through as the next number, under the new key (epoch 2)', again.seq === w.H.entries.length && w.H.entries[w.H.entries.length - 1].msg.hello.body.sealed.epoch === 2 && (await w.read()).info().disputed.length === 0);
+    { const n = o.sent.length; await o.w.signal({ address: ADDR, what: 'started', via: 'inception' }); await o.w.signal({ address: ADDR, what: 'ended' });
+      ok('a certificate kind given by code in this page reaches the send, and none is added when none is given', o.sent[n].via === 'inception' && o.sent[n + 1].via === undefined, [o.sent[n].via, o.sent[n + 1].via]); }
+  });
+
   await section('what the file does not do', async () => {
     const w = world('garden'), o = w.actor(O);
     await o.w.create({ name: 'garden', host: HOST, join: 'open' });

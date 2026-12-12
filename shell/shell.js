@@ -713,6 +713,11 @@
     'cx.call.state': function () { return window.keoCxCall.state(); },
     'cx.call.lower': function (a) { return window.keoCxCall.lower({ what: a && a.what }); },
     'cx.call.end': function () { return window.keoCxCall.end(); },
+    // The calls going on in the private constellations the person is in, for the notice that tells them (keo-cxcalls.js). cx.calls answers from the last reading and starts a
+    // new one in the background when it is old (at most one a minute, whoever asks); it asks the person nothing and holds nothing a key or an identity: each call is
+    // { address, id, count, names }. cx.calls.dismiss hides one call (the id it was shown with) for this session; it joins nothing. Joining is cx.call and the person's click.
+    'cx.calls': function () { return window.keoCxCalls.current(); },
+    'cx.calls.dismiss': function (a) { return window.keoCxCalls.dismiss({ address: a && a.address, id: a && a.id }); },
     // Calls over a connection (keo-call.js). The world can only ASK: call.start puts a prompt in front of the person, in this page,
     // and nothing is captured until they click it; there is deliberately no op to accept, answer, move or hide anything. call.end
     // and call.state only lower or read what the world can do. The events below carry text only, never a stream.

@@ -153,6 +153,11 @@ const allZero = (list) => list.length > 0 && list.every((b) => b.every((x) => x 
     ok('two events are sent, in order: a private genesis naming the parent, then the first key change for the ROOM', eq(kinds(o), ['genesis', 'epoch']) && eq(o.sent[0].body, { name: 'vault-chat', host: HOST, policy: { join: 'invite', sealed: true, history: true }, parent: 'vault', room: { ephemeral: true } }) && o.sent[1].cx === w.get('vault-chat').cx && o.sent[1].body.reason === 'create' && o.sent[1].body.history === true, o.sent.map((s) => [s.type, s.cx]));
     ok('the question came first, and said private and with its past', eq(o.order, ['ask', 'send:genesis', 'send:epoch']) && o.asked[0].sealed === true && o.asked[0].history === true && o.asked[0].ephemeral === true);
     ok('the answer says the room is private and keyed', out.sealed === true && out.keyed === true && out.problem === null && out.parent === HOST + '/c/vault', out);
+    // a room that keeps no chat takes no post, so nobody announces a call in it (the words say why; the parent, which does keep its chat, still can)
+    { const n = o.sent.length; const m = await rejected(o.w.signal({ address: HOST + '/c/vault-chat', what: 'started' }));
+      ok('an announcement in a private room that keeps no chat is refused in words that say so, with nothing sent', /does not keep its chat/.test(m) && o.sent.length === n, m);
+      const okp = await o.w.signal({ address: HOST + '/c/vault', what: 'started' });
+      ok('and the parent constellation takes one', okp.address === HOST + '/c/vault' && o.sent.length === n + 1); }
     const kept = await o.store.get(w.get('vault-chat').cx, 1);
     ok('the room\'s key is kept, for the room and not for its parent', !!kept && kept.length === 32 && (await o.store.get(w.get('vault').cx, 1)) !== null && (await o.store.get(w.get('vault-chat').cx, 2)) === null);
     const r = await w.read('vault-chat');

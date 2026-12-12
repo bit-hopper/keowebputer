@@ -56,7 +56,8 @@
   // Opens every post the reader holds. o: { reader, keys: { get(space, epoch) -> a key (a Uint8Array to overwrite) or null }, post: keo-cxpost.js }.
   // -> { name, sealed, items, dropped, waiting, broken, texts? }, and for a constellation that is not private (sealed false) the items are its cards in the clear, every one
   //    state 'open' or 'broken' (never 'wait': there is no key to wait for), epoch null, and `texts` is how many plain text posts there are (not cards: not shown)
-  //    items    every post the reader holds, oldest first: { id, seq, author, at (ms), epoch, state: 'open' | 'wait' | 'broken', card? (state open), why? (the others) }
+  //    items    every post the reader holds, oldest first: { id, seq, author, at (ms), epoch, state: 'open' | 'signal' | 'wait' | 'broken', card? (state open), signal? ('started' |
+  //             'ended', state signal: a call announcement, see callsOf), why? (the others) }
   //    waiting  how many are under a key this device does not hold; broken how many are held but do not open to a card; dropped how many older ones the reader let go
   async function gather(o) {
     var reader = o.reader, P = o.post, info = reader.info(), space = spaceOf(info, o.viewer);
@@ -81,7 +82,11 @@
           var p = byEpoch[n][i], it = { id: p.id, seq: p.seq, author: p.author, at: Date.parse(p.receivedAt), epoch: n };
           if (!key) { it.state = 'wait'; it.why = trouble ? WORDS.keyless : null; waiting++; }
           else {
-            try { it.card = await P.openPost({ kind: 'sealed', sealed: p.sealed }, key, { space: info.cx, author: p.author, epoch: n }); it.state = 'open'; }
+            try {
+              // a sealed post is a card or a call announcement (keo-cxpost.js openAny); an announcement is kept apart, never drawn and never counted as broken
+              var got = await P.openAny({ kind: 'sealed', sealed: p.sealed }, key, { space: info.cx, author: p.author, epoch: n });
+              if (got.signal) { it.signal = got.signal; it.state = 'signal'; } else { it.card = got.card; it.state = 'open'; }
+            }
             catch (err) {
               it.state = 'broken'; broken++;
               it.why = err && err.code === 'card' && typeof err.message === 'string' ? err.message : err && err.code === 'damaged' ? WORDS.damaged : WORDS.other;
@@ -149,6 +154,21 @@
     return { byId: byId, kids: kids, top: top };
   }
 
+  // WHO IS IN A CALL, from the announcements in what was opened. Each person's LATEST announcement decides: 'started' means they are in the call, 'ended' that they left. An
+  // announcement older than ttlMs (by the host's own time, a claim of its clock) is let go, so a person whose device died in the middle of a call is not shown for ever.
+  // Only a private constellation has any (a call is only made in one). -> { people: [{ author (DID), at (ms), id (the announcement's id), seq }] in the order they began, newest
+  // last, count }. Never a key or a sealed body; the authors are the DIDs of the checked statements, as for any post. `now` is passed in so a test can fix it.
+  function callsOf(res, now, ttlMs) {
+    var latest = Object.create(null), out = [];
+    res.items.forEach(function (it) { if (it.state === 'signal' && (!latest[it.author] || it.seq > latest[it.author].seq)) latest[it.author] = it; });
+    Object.keys(latest).forEach(function (a) {
+      var it = latest[a];
+      if (it.signal === 'started' && Number.isFinite(it.at) && now - it.at < ttlMs && now - it.at > -ttlMs) out.push({ author: a, at: it.at, id: it.id, seq: it.seq });
+    });
+    out.sort(function (x, y) { return x.seq - y.seq; });
+    return { people: out, count: out.length };
+  }
+
   function envelopeOf(it, res, P) { return P.viewEnvelope(it.card, { id: it.id, author: it.author, at: it.at, constellation: res.name }); }
   function rowOf(it, th, res, P) { return { objId: it.id, replies: (th.kids[it.id] || []).length, envelope: envelopeOf(it, res, P) }; }
 
@@ -188,6 +208,7 @@
     if (!it) return { error: 'There is no such post in this constellation, or this device no longer holds it.' };
     if (it.state === 'wait') return { error: it.why || 'This post is under a key this device does not hold yet. If a key is waiting for you, Approve in the Constellations window opens it.' };
     if (it.state === 'broken') return { error: it.why };
+    if (it.state !== 'open') return { error: 'That post is not a postcard.' };
     return { postcard: rowOf(it, threads(res), res, P) };
   }
   // The direct replies to one post, oldest first. a: { limit?, cursor? }. -> { postcards, cursor, text } or { error }
@@ -222,7 +243,7 @@
     return page;
   }
 
-  var logic = { roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE };
+  var logic = { roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, callsOf: callsOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE };
   if (node) { module.exports = logic; return; }
   root.keoCxFeedLogic = logic;
 
@@ -306,6 +327,20 @@
     feed: function (a) { a = a || {}; return load(a.address, a.cursor == null ? FRESH_MS : KEEP_MS).then(function (res) { return finish(res, a, feedPage(res, root.keoCxPost, a)); }); },
     card: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return finish(res, a, cardOf(res, root.keoCxPost, a.id)); }); },
     replies: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return finish(res, a, repliesPage(res, root.keoCxPost, a.id, a)); }); },
+    // WHO IS IN A CALL right now in a private constellation, for the notice that tells the others: [{ did, at, id, seq, name? }] from the announcements the members made (callsOf), `name`
+    // the name@host the host has given that person, checked, when there is one. Reads the log of the constellation like every other read here (the 5-second memory is shared),
+    // asks for no key but those held and no passkey. For this page only (keo-cxcalls.js): the DIDs are not for the world. a: { address, ttlMs }
+    calls: function (a) {
+      a = a || {};
+      return load(a.address, FRESH_MS).then(function (res) {
+        if (!res.space.isPrivate) return { address: res.address, people: [] };
+        var c = callsOf(res, Date.now(), a.ttlMs > 0 ? a.ttlMs : 2 * 60 * 60 * 1000);
+        var dids = c.people.map(function (p) { return p.author; });
+        return resolveNames(res, dids).then(function (m) {
+          return { address: res.address, name: res.name, people: c.people.map(function (p) { var o = { did: p.author, at: p.at, id: p.id, seq: p.seq }; if (m[p.author]) o.name = m[p.author]; return o; }) };
+        });
+      });
+    },
     // a room's settings and look: { address, parent, join, sealed, voice, video, ephemeral, look, lookState, why? } (roomView above). Nothing is asked of the host but the log.
     room: function (a) {
       a = a || {};

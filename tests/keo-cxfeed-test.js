@@ -354,6 +354,58 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     ok('an answer with an error and no postcards is left alone', eq(FD.nameEnvelopes({ error: 'x' }, { a: 'b' }), { error: 'x' }));
   });
 
+  // ------------------------------------------------------------------------------------------------------------------------------------------------
+  // CALL ANNOUNCEMENTS: sealed posts { v: 1, kind: 'call-started' | 'call-ended' }, read apart from the cards, and who is in a call worked out from them
+  await section('call announcements: kept apart from the cards, never broken or drawn, and who is in a call from each person\'s latest', async () => {
+    const h = newHost('vault'), MARK = 2 * MIN;
+    await take(h, O, 'genesis', { name: 'vault', host: HOST, policy: { join: 'invite', sealed: true } });
+    await take(h, O, 'member-add', { did: A.did }); await take(h, O, 'member-add', { did: B.did });
+    const cx = h.cx;
+    const st = await cs.replay(HOST, h.entries.map((e) => ({ id: e.receipt.event, type: e.msg.hello.type, cx: e.msg.hello.cx, who: e.msg.hello.did, body: e.msg.hello.body })));
+    const m1 = await ep.makeEpoch({ space: cx, epoch: 1, prev: null, reason: 'create', history: false, recipients: sealTo(cs.plan(st.state).sealedTo) });
+    await take(h, O, 'epoch', m1.body, { copies: m1.copies });
+    const id = {};
+    const sig = async (label, P, what, o) => { h.tick(MARK); const body = await PX.sealSignal(m1.key, { space: cx, epoch: 1, author: (o && o.sealAs) || P.did }, what); id[label] = (await take(h, P, 'post', body)).id; };
+    const cardPost = async (label, P, text) => { h.tick(MARK); id[label] = (await take(h, P, 'post', await PX.sealPost(m1.key, { space: cx, epoch: 1, author: P.did }, card(text)))).id; };
+    await sig('a1', A, 'started');
+    await cardPost('c1', B, 'a card between them');
+    await sig('b1', B, 'started');
+    await sig('a2', A, 'ended');
+    await sig('o1', O, 'started');
+    await sig('o2', O, 'started');                                                  // started twice: still one person
+    await sig('x1', A, 'started', { sealAs: B.did });                               // signed by A, sealed as B: does not open
+    const got = await readHost(h, 'vault');
+    ok('(setup) the log with the announcements is read to the end', got.ok === true, got);
+    const keys = { get: async (space, n) => (n === 1 ? new Uint8Array(m1.key) : null) };
+    const res = await FD.gather({ reader: got.reader, keys, post: PX, viewer: A.did });
+    const by = (k) => res.items.find((i) => i.id === id[k]);
+    ok('an announcement is an item of its own state with what it says, and no card', by('a1').state === 'signal' && by('a1').signal === 'started' && !('card' in by('a1')) && by('a2').signal === 'ended' && by('b1').signal === 'started', [by('a1'), by('a2')]);
+    ok('a card among them is still a card', by('c1').state === 'open' && textOf(by('c1').card) === 'a card between them');
+    ok('an announcement sealed as somebody else is broken and not an announcement', by('x1').state === 'broken' && by('x1').signal === undefined, by('x1'));
+    ok('announcements are not counted as broken, not as waiting and not as dropped: only the one that does not open is', res.broken === 1 && res.waiting === 0 && res.dropped === 0, [res.broken, res.waiting, res.dropped]);
+    const th = FD.threads(res);
+    ok('the threads and the feed hold only the card: no announcement is drawn as a post', th.top.length === 1 && th.top[0].id === id.c1 && FD.feedPage(res, PX, {}).postcards.length === 1);
+    ok('the note under the feed says nothing of announcements (only of the post that did not open)', !/announce|call/i.test(FD.noteOf(res)) && /1 post was left out/.test(FD.noteOf(res)), FD.noteOf(res));
+    ok('asking for an announcement as a card says it is not a postcard, and does not throw', (() => { try { return FD.cardOf(res, PX, id.a1).error; } catch (e) { return 'threw: ' + e.message; } })() === 'That post is not a postcard.');
+    ok('and its replies are not a thing: there is no readable post of that id', FD.repliesPage(res, PX, id.a1, {}).error === 'There is no post of that id that can be read here.');
+
+    const now = h.clock + MIN, TTL = 2 * HOUR;
+    const c = FD.callsOf(res, now, TTL);
+    ok('who is in the call: each person\'s latest announcement decides: B and O are in (A left, O twice is one person)', c.count === 2 && c.people.length === 2 && eq(c.people.map((p) => p.author).sort(), [B.did, O.did].sort()), c);
+    ok('they are listed in the order they began, with the id of the latest announcement of each', c.people[0].author === B.did && c.people[0].id === id.b1 && c.people[1].author === O.did && c.people[1].id === id.o2 && c.people[0].seq < c.people[1].seq, c);
+    ok('each entry holds a time in ms, the host\'s', c.people.every((p) => Number.isFinite(p.at) && p.at === by(p.author === B.did ? 'b1' : 'o2').at));
+    ok('after the TTL the people are let go: announcements older than it do not count', FD.callsOf(res, h.clock + TTL + HOUR, TTL).count === 0);
+    ok('only the older announcements are let go: a TTL that covers one but not the other keeps the newer', (() => { const r = FD.callsOf(res, by('o2').at + MIN, 5 * MIN); return r.count === 1 && r.people[0].author === O.did; })());
+    ok('a time in the far future (the host\'s clock wrong) is not counted either', FD.callsOf(res, h.clock - 3 * TTL, TTL).count === 0);
+    ok('a constellation with no announcement has nobody in a call', FD.callsOf({ items: [{ state: 'open', author: A.did, seq: 1, at: now, card: card('x') }] }, now, TTL).count === 0);
+    ok('a card posted after the announcement by the same person does not end their call (only an announcement does)', (() => { const r = FD.callsOf({ items: [{ state: 'signal', signal: 'started', author: A.did, seq: 1, at: now, id: 'a' }, { state: 'open', author: A.did, seq: 2, at: now, card: card('x'), id: 'b' }] }, now, TTL); return r.count === 1 && r.people[0].id === 'a'; })());
+    ok('an item with no time is not counted', FD.callsOf({ items: [{ state: 'signal', signal: 'started', author: A.did, seq: 1, at: NaN, id: 'x' }] }, now, TTL).count === 0);
+    ok('the answer holds no key and no sealed body', !/ct|salt|suite/.test(JSON.stringify(c)));
+    // a device that does not hold the key: the announcements wait like any post and nobody is in a call
+    const none = await FD.gather({ reader: got.reader, keys: { get: async () => null }, post: PX });
+    ok('a device with no key sees nobody in a call and counts the posts as waiting, not broken', FD.callsOf(none, now, TTL).count === 0 && none.waiting === 7 && none.broken === 0, [none.waiting, none.broken]);
+  });
+
   console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error('the test stopped: ' + (e && e.stack)); process.exit(1); });
