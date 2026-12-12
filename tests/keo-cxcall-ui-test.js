@@ -159,11 +159,26 @@ const COUNTERS = `(() => { if (window.__cc) return; window.__cc = { gum: [], str
 
     // ---- the button asks the shell; the shell's panel takes the click that starts the sound --------------------------------------------------------
     phase = 'D';
-    await click(page, jb, 'Join call');
+    // TWO presses on the button while the shell has not answered the first yet. What the world sends is only COUNTED, and its answer is held back 1.5 s (the wrapper calls the real
+    // function with the same arguments after the wait), so the second press comes at a fixed moment after the first, while the button is waiting ("Asking…"): the button's own
+    // guard must turn it into nothing, so that one request goes to the shell. (A real double click is too quick to reach this: the page redraws between the two presses.)
+    await frame.evaluate(() => { window.__presses = 0; window.__asks = 0; document.addEventListener('mousedown', () => { window.__presses++; }, true); const real = window.keo.call; window.keo.call = function (op) { if (op !== 'cx.call') return real.apply(window.keo, arguments); window.__asks++; const a = arguments; return new Promise((r) => setTimeout(r, 1500)).then(() => real.apply(window.keo, a)); }; });
+    await page.mouse.click(jb.x + jb.w / 2, jb.y + jb.h / 2);
+    await sleep(300);
+    // the page was redrawn by the first press: the button is looked for again where it is now (it reads "Asking…" while the shell has not answered)
+    const waiting = await rectOfButton(frame, 'Asking…', '.lounge-cluster-detail');
+    const second = waiting || await rectOfButton(frame, 'Join call', '.lounge-cluster-detail');
+    check('while the shell has not answered, the button reads "Asking…"', !!waiting);
+    await page.mouse.click(second.x + second.w / 2, second.y + second.h / 2);
     const up = await until(async () => await panel(), 20000);
     if (!up) console.log('NOTE no panel; the cluster page says: ' + JSON.stringify(await detailWords()).slice(0, 400) + '; cx.call.state: ' + JSON.stringify(await keoCall(frame, 'cx.call.state')) + '; shell requests since: ' + JSON.stringify(outside.slice(-6))); if (!up) { await page.screenshot({ path: path.join(WORK, 'cu-fail.png') }); throw new Error('the shell raised no panel'); }
     check('a click on Join call raises the SHELL\'s panel (outside the world frame), naming the cluster, with Join and Cancel', !!up && up.title === H.host + '/c/talk' && eq(up.buttons, ['Join', 'Cancel']), up);
     check('nothing is captured and no ticket is asked for until the person clicks Join in that panel', (await gums()).length === 0 && tickets().length === 0, [await gums(), tickets()]);
+    await sleep(2500);
+    words = await detailWords();
+    const counted = await frame.evaluate(() => ({ presses: window.__presses, asks: window.__asks }));
+    check('two presses reached the page and the world asked the shell for a call ONCE (the guard on the button turned the second press into nothing)', counted.presses === 2 && counted.asks === 1, counted);
+    check('the second press raised no second panel and no sentence about "already in a call" appeared under the button (it was turned into nothing)', !/already in a call/i.test(words) && eq(await panel(), up), [words, await panel()]);
     await page.click('#keo-cxcall button.join');
     const active = await until(async () => { const s = (await keoCall(frame, 'cx.call.state')).r; return s && s.state === 'active'; }, 30000);
     check('a real click on Join in the shell\'s panel joins the call: the microphone was asked for once, for sound only, one ticket, one person in the relay\'s room', active && (await gums()).length === 1 && /"video":false/.test((await gums())[0]) && tickets().length === 1 && relay.rooms.size === 1 && [...relay.rooms.values()][0].size === 1, [active, await gums(), tickets().length]);

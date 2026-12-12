@@ -11,6 +11,7 @@
 // host's copy); a listener with the wrong key gets packets and no sound; the page takes no video the other person sends; the world may mute and never unmute, and a real click
 // on Unmute brings the sound back; the other person leaving and the page leaving by a real click; the microphone is let go; the sign-out ends a call; nothing the world is
 // told holds an identity, a key or a ticket.
+// Phase N: the host's real ticket answer is changed on the way (another name or host, a relay address keo will not send a ticket to, a damaged or expired ticket): the call ends in words, the microphone is let go, no relay is asked; then the connection to the relay is cut in the middle of a call through a TCP pipe the test sits in.
 // NOT shown: a real authenticator, a real microphone or speech (a beep and a tone), more than two people at once, a key change in the middle of a call, a person removed from the
 // constellation being cut off, TLS or a relay on another machine, a headed run, what the panel looks like to a person (the panel's words and buttons are read, not judged).
 // Usage: [KEO_HEADLESS=1] node tests/keo-cxcall-wire-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
@@ -238,8 +239,10 @@ const COUNTERS = `(() => {
     check('the panel says the microphone will be turned on and that the sound is sealed, with Join and Cancel', !!pn && pn.title === H.host + '/c/vault' && /microphone will be turned on/.test(pn.status) && /sealed/.test(pn.status) && eq(pn.buttons, ['Join', 'Cancel']), pn);
     await sleep(800);
     check('nothing was captured and no ticket was asked for while the panel waits', (await gums()).length === 0 && tickets().length === 0, [await gums(), tickets()]);
+    const reqsBeforeAgain = hostReqs().length;
     const again = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault' });
     check('a second request while the panel is up is refused in words', again.ok === false && /already in a call/.test(again.e), again);
+    check('and it is refused before the host is asked anything', hostReqs().length === reqsBeforeAgain, hostReqs().slice(reqsBeforeAgain));
     await page.click('#keo-cxcall button.cancel');
     pn = await panel();
     check('Cancel ends it: the panel says so and offers Close; still no microphone and no ticket', !!pn && /did not join/.test(pn.status) && eq(pn.buttons, ['Close']) && (await gums()).length === 0 && tickets().length === 0, pn);
@@ -339,6 +342,70 @@ const COUNTERS = `(() => {
     check('the relay holds no room any more', await until(async () => relay.rooms.size === 0, 8000), relay.rooms.size);
     await page.click('#keo-cxcall button.close');
 
+    // ---- a host that answers the ticket request wrongly; a relay that is cut ---------------------------------------------------------------------------
+    // The host is the real one; the test changes ITS ANSWER on the way (the browser's own request interception), so the page meets a host that says something false. The
+    // microphone is captured BEFORE the ticket is asked for, so each of these leaves a microphone that only the module itself can let go (no call exists to do it).
+    phase = 'N';
+    await sleep(500);
+    p1 = keoCall(frame, 'cx.keychange', { address: H.host + '/c/vault' }); await ask(true); r = await p1;
+    check('(setup) the page gives the key to the third member who came in (the key was due)', r.ok, r);
+    let mode = null;
+    await ctx.route((u) => { try { return /\/c\/vault\/call$/.test(new URL(u).pathname); } catch (e) { return false; } }, async (route) => {
+      if (!mode || route.request().method() !== 'POST') return route.continue();
+      const real = await route.fetch(); const j = await real.json();
+      return route.fulfill({ response: real, json: mode(j) });
+    });
+    const endedPanel = async () => until(async () => { const q = await panel(); return q && eq(q.buttons, ['Close']); }, 25000);
+    const bads = [
+      ['an answer for another constellation\'s name', (j) => Object.assign({}, j, { name: 'vault-x' }), /answer is for another constellation/],
+      ['an answer for another host', (j) => Object.assign({}, j, { host: 'other.example' }), /answer is for another constellation/],
+      ['a relay at a plain web address on another machine', (j) => Object.assign({}, j, { relay: 'http://relay.example:8080' }), /will not send a ticket to/],
+      ['a relay address with a path', (j) => Object.assign({}, j, { relay: relay.url + '/x' }), /will not send a ticket to/],
+      ['a relay address with a password in it', (j) => Object.assign({}, j, { relay: 'http://user:pass@' + relay.url.replace(/^http:\/\//, '') }), /will not send a ticket to/],
+      ['something that is not a ticket', (j) => Object.assign({}, j, { ticket: 'nope' }), /holds no ticket this version can use/],
+      ['a ticket that has already run out', (j) => Object.assign({}, j, { expires: new Date(Date.now() - 3600000).toISOString() }), /already run out/]
+    ];
+    for (const [label, f, re] of bads) {
+      mode = f;
+      const nReq = outside.length, nStreams = await page.evaluate(() => window.__cc.streams.length);
+      const o = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault' });
+      if (!o.ok) throw new Error('cx.call refused before the case "' + label + '": ' + JSON.stringify(o));
+      await page.click('#keo-cxcall button.join');
+      const done = await endedPanel();
+      pn = await panel();
+      check('the host answers with ' + label + ': the call ends in the page\'s own words and offers Close', o.ok && done && re.test(pn.status), pn);
+      const st2 = await page.evaluate(() => ({ n: window.__cc.streams.length, live: window.__cc.streams.filter((s) => s.getTracks().some((t) => t.readyState !== 'ended')).length }));
+      check('  the microphone it had captured is let go (one stream was made and none is live)', st2.n === nStreams + 1 && st2.live === 0, [nStreams, st2]);
+      const toRelay = outside.slice(nReq).filter((x) => x.indexOf(relay.url) >= 0 || /relay\.example/.test(x));
+      check('  nothing was sent to any relay, and the real relay holds no room', toRelay.length === 0 && relay.rooms.size === 0, toRelay);
+      await page.click('#keo-cxcall button.close');
+    }
+    mode = null;
+    // a relay that is cut in the middle of a call: the test sits between the page and the relay (a plain TCP pipe) and breaks the connections. Only what the page asks the relay
+    // for goes through it: the host's real ticket is given a new relay address.
+    const pipes = new Set();
+    const proxy = net.createServer((c) => {
+      const u = net.connect(relayPort, '127.0.0.1'); pipes.add(c); pipes.add(u); c.pipe(u); u.pipe(c);
+      const gone = () => { c.destroy(); u.destroy(); }; c.on('error', gone); u.on('error', gone); c.on('close', gone); u.on('close', gone);
+    });
+    await new Promise((res) => proxy.listen(0, '127.0.0.1', res));
+    toClose.push({ close: () => { pipes.forEach((s) => s.destroy()); return new Promise((res) => proxy.close(res)); } });
+    const proxyUrl = 'http://127.0.0.1:' + proxy.address().port;
+    mode = (j) => Object.assign({}, j, { relay: proxyUrl });
+    r = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault' });
+    await page.click('#keo-cxcall button.join');
+    const onProxy = await until(async () => { const s = (await keoCall(frame, 'cx.call.state')).r; return s && s.state === 'active'; }, 30000);
+    check('a call is joined through the test\'s pipe to the relay (the relay holds one person)', onProxy && pipes.size > 0 && relay.rooms.size === 1, [onProxy, pipes.size, relay.rooms.size]);
+    pipes.forEach((s) => s.destroy());
+    const lost = await endedPanel();
+    pn = await panel();
+    check('when the connection to the relay breaks with no word the call ends and the panel says it was lost', lost && /connection to the call was lost/.test(pn.status), pn);
+    check('  the world was told it ended, and the microphone was let go', (await keoCall(frame, 'cx.call.state')).r.state === 'ended' && await page.evaluate(() => window.__cc.streams.every((s) => s.getTracks().every((t) => t.readyState === 'ended'))));
+    check('  the relay holds no room any more', await until(async () => relay.rooms.size === 0, 10000), relay.rooms.size);
+    await page.click('#keo-cxcall button.close');
+    mode = null;
+    const tL = tickets().length;
+
     // ---- signing out ends a call --------------------------------------------------------------------------------------------------------------------
     phase = 'L';
     p1 = keoCall(frame, 'cx.create', { name: 'vault-b', host: H.host, join: 'invite', sealed: true }); await ask(true); r = await p1;
@@ -346,7 +413,7 @@ const COUNTERS = `(() => {
     r = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault-b' });
     await page.click('#keo-cxcall button.join');
     const again2 = await until(async () => { const s = (await keoCall(frame, 'cx.call.state')).r; return s && s.state === 'active'; }, 30000);
-    check('a second call is joined with a new ticket', again2 && eq(tickets().map((x) => x.replace(origin, '')), ['POST /c/vault/call', 'POST /c/vault-b/call']), tickets());
+    check('a second call is joined with a new ticket', again2 && eq(tickets().slice(tL).map((x) => x.replace(origin, '')), ['POST /c/vault-b/call']), tickets().slice(tL));
     await inPage(page, () => window.keoIdentity.signOut());
     await sleep(1500);
     check('signing out ends the call: the panel is gone and the microphone is let go', (await panel()) === null && await page.evaluate(() => window.__cc.streams.every((s) => s.getTracks().every((t) => t.readyState === 'ended'))));
