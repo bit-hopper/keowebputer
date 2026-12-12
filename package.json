@@ -17,6 +17,7 @@
     "test:linkcheck": "node tests/keo-linkcheck-test.js",
     "refresh-kernel": "node extension/refresh-kernel.js",
     "dev-cycle": "node extension/dev-cycle.js",
+    "dev:ext": "node extension/dev-ext.js",
     "test:qr": "node tests/keo-qr-test.js",
     "test:sha256": "node tests/keo-sha256-test.js",
     "test:hash": "node tests/keo-hash-test.js",
