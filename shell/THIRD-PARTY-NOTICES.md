@@ -62,3 +62,16 @@ claims), and it is plain JavaScript with no promise of constant-time execution. 
 ML-KEM-768 against the published test sets (Wycheproof, NIST ACVP, the C2SP CCTV negative keys), its X-Wing against the draft's vectors and against two
 other implementations on the same inputs (see `dev.md`). `tests/keo-mailkey-test.js` repeats the X-Wing known answers on the built copy. The file is
 not listed in the package build yet: nothing in the shell page loads it until mail exists.
+
+## `keo-callclient.js` (a built copy of the call relay's browser client, with its media library)
+
+The browser client of the keo call relay (keo-server, `sfu/client/keo-sfu-client.mjs`) together with the media library it uses, bundled into one plain script by
+`extension/vendor-call.js` with esbuild 0.28.2 (iife, minified, global `keoRelayClient`). The libraries inside, each with the licence text kept at the top of the
+file: mediasoup-client 3.27.0 (ISC), awaitqueue 3.3.1 (ISC), fake-mediastreamtrack 2.2.1 (ISC), h264-profile-level-id 2.3.3 (ISC), sdp-transform 3.0.0 (MIT),
+debug 4.4.3 (MIT), ms 2.1.3 (MIT), events 3.3.0 (MIT) and @lukeed/uuid 2.0.1 (MIT). The relay client's own code is keo's. The page that loads it is the shell page,
+never a world: a world is never handed this script, a stream or a key.
+
+## `keo-callworker.js` (a built copy of the call's frame worker)
+
+keo's own worker (keo-server, `sfu/client/keo-frame-worker.mjs` and `keo-frame-crypto.mjs`) that seals and opens the frames of a call, bundled into one plain script
+by `extension/vendor-call.js`. It holds no other library.

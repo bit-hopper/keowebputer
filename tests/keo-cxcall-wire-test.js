@@ -1,0 +1,372 @@
+// A CALL IN A PRIVATE CONSTELLATION (audio), IN THE SHELL PAGE (shell/keo-cxcall.js, keo-hostclient.js callTicket, the bridge ops cx.call, cx.call.state, cx.call.lower,
+// cx.call.end; shell/keo-callclient.js and keo-callworker.js, the built copies of the relay's browser client and frame worker) against a REAL keo-server host with a call
+// relay, a REAL keo-sfu relay with the real media worker (the sibling repository's own code), a second person made in Node who joins from a plain browser tab, and a
+// virtual authenticator for the shell page's own identity. Real WebRTC over loopback, the browser's fake microphone (a beep) for the shell page and a tone for the tab.
+//
+// What it shows: the new files are in the package and loaded in order; every refusal that can be said up front is said in words with no panel, no microphone and no ticket
+// asked for (nobody signed in, a bad address, an address the host does not hold, not a member, a constellation that is not private, a room with no calls, a private
+// constellation with no key yet, a key that is due, a key this device does not hold); a good request raises the shell's panel that names the constellation as the shell parsed
+// it and captures NOTHING until a real click on Join; Cancel ends it; Join captures the microphone (audio only, once), asks the host for ONE ticket and joins the relay;
+// the other person hears the page and the page hears them, which only works when both seal under the same group key (the key the page holds and the one Node opened from the
+// host's copy); a listener with the wrong key gets packets and no sound; the page takes no video the other person sends; the world may mute and never unmute, and a real click
+// on Unmute brings the sound back; the other person leaving and the page leaving by a real click; the microphone is let go; the sign-out ends a call; nothing the world is
+// told holds an identity, a key or a ticket.
+// NOT shown: a real authenticator, a real microphone or speech (a beep and a tone), more than two people at once, a key change in the middle of a call, a person removed from the
+// constellation being cut off, TLS or a relay on another machine, a headed run, what the panel looks like to a person (the panel's words and buttons are read, not judged).
+// Usage: [KEO_HEADLESS=1] node tests/keo-cxcall-wire-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
+// Use a FRESH work dir for every run. Declined questions are not asked again for ten seconds, so the run takes a few minutes.
+const fs = require('fs');
+const http = require('http');
+const net = require('net');
+const path = require('path');
+const crypto = require('crypto');
+const { REPO, EXT, WORK } = require('./args.js')();
+const SERVER = path.resolve(process.argv[5] || '');
+if (!process.argv[5] || !fs.existsSync(path.join(SERVER, 'lib', 'server.js'))) { console.error('usage: node tests/keo-cxcall-wire-test.js <repo root> <package> <work dir> <keo-server folder>'); process.exit(2); }
+const SFU = path.join(SERVER, 'sfu');
+const { chromium } = require(path.join(REPO, 'node_modules', 'playwright-core'));
+const { idOfPackage } = require('./two-origins.js');
+const { start } = require(path.join(SERVER, 'lib', 'server.js'));
+const { build } = require(path.join(SFU, 'node_modules', 'esbuild'));
+const { MediasoupEngine } = require(path.join(SFU, 'lib', 'engine-mediasoup.js'));
+const { createRelay } = require(path.join(SFU, 'lib', 'relay.js'));
+const workerBin = require(path.join(SFU, 'lib', 'worker-bin.js'));
+const sh = (f) => require(path.join(REPO, 'shell', f));
+const ep = sh('keo-epoch.js'), cl = sh('keo-cxlog.js');
+const F = require('./cxlog-fixtures.js');
+const claimNameElsewhere = require('./claim-name.js');
+const headless = !!process.env.KEO_HEADLESS;
+const ID = idOfPackage(EXT);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let passed = 0, failed = 0, phase = 'start';
+function check(name, ok, detail) { if (ok) passed++; else failed++; console.log((ok ? 'PASS ' : 'FAIL ') + '[' + phase + '] ' + name + (detail !== undefined && !ok ? '  -> ' + JSON.stringify(detail).slice(0, 900) : '')); }
+const note = (s) => console.log('NOTE ' + s);
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const errors = [];
+const until = async (f, ms) => { const t0 = Date.now(); while (Date.now() - t0 < (ms || 8000)) { try { if (await f()) return true; } catch (e) { /* not yet */ } await sleep(150); } return false; };
+const freePort = () => new Promise((res) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
+
+const worldFrame = (page) => page.frames().find((f) => /world\.html$/.test(f.url()));
+async function waitForGate(page) {
+  for (let i = 0; i < 200; i++) {
+    const fr = worldFrame(page);
+    if (fr) { try { if (await fr.evaluate(() => !!(window.$world && window.keo && window.keo.init && window.keo.init.startup))) { await sleep(1500); return fr; } } catch (e) { /* not ready */ } }
+    await sleep(300);
+  }
+  throw new Error('the world did not start');
+}
+const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(o, a, 120000).then((r) => ({ ok: true, r }), (e) => ({ ok: false, e: e.message })), [op, args || {}]);
+const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
+  try { return { ok: true, r: await (new Function('return (' + src + ')')())(a) }; }
+  catch (e) { return { ok: false, e: (e && e.message) || String(e) }; }
+}, [fn.toString(), arg]);
+const hex = (b) => Buffer.from(b).toString('hex');
+
+// What the test counts in the shell page, installed before any page script runs: how often the microphone was asked for (and with what), the streams handed out, and the
+// peer connections made (so their statistics can be read). It only COUNTS and keeps references: it does not change what a call returns.
+const COUNTERS = `(() => {
+  if (window.__cc) return; window.__cc = { gum: [], streams: [], pcs: [] };
+  const md = navigator.mediaDevices, gum = md && md.getUserMedia && md.getUserMedia.bind(md);
+  if (gum) md.getUserMedia = async (c) => { window.__cc.gum.push(JSON.stringify(c)); const s = await gum(c); window.__cc.streams.push(s); return s; };
+  const PC = window.RTCPeerConnection;
+  if (PC) window.RTCPeerConnection = function (...a) { const pc = new PC(...a); window.__cc.pcs.push(pc); return pc; }, window.RTCPeerConnection.prototype = PC.prototype;
+})();`;
+
+(async () => {
+  fs.mkdirSync(WORK, { recursive: true });
+  console.log('MODE ' + (headless ? 'HEADLESS (newer headless mode, channel chromium)' : 'headed') + '; package ' + path.basename(EXT) + ' (extension id ' + ID + ')');
+
+  // ---- the package -----------------------------------------------------------------------------------------------------------------
+  phase = 'A';
+  for (const f of ['keo-cxcall.js', 'keo-callclient.js', 'keo-callworker.js', 'keo-hostclient.js', 'shell.js']) {
+    check('the package holds ' + f + ', byte for byte the repository\'s', fs.existsSync(path.join(EXT, f)) && fs.readFileSync(path.join(EXT, f)).equals(fs.readFileSync(path.join(REPO, 'shell', f))));
+  }
+  const html = fs.readFileSync(path.join(EXT, 'start.html'), 'utf8'), at = (f) => html.indexOf('<script src="' + f + '"></script>');
+  check('start.html loads the relay client and then the call module, both before shell.js and after the host client', at('keo-hostclient.js') > 0 && at('keo-hostclient.js') < at('keo-callclient.js') && at('keo-callclient.js') < at('keo-cxcall.js') && at('keo-cxcall.js') < at('shell.js'), [at('keo-hostclient.js'), at('keo-callclient.js'), at('keo-cxcall.js'), at('shell.js')]);
+
+  // ---- a real host with a relay, and the media worker ------------------------------------------------------------------------------------
+  phase = 'B';
+  const chk = workerBin.check();
+  if (!chk.ok) { console.error(chk.error); process.exit(1); }
+  const secret = crypto.randomBytes(32), hostPort = await freePort(), relayPort = await freePort();
+  const engine = await MediasoupEngine.create({ workerBin: chk.path, listenIp: '127.0.0.1', rtcMinPort: 43000, rtcMaxPort: 43999, logLevel: 'warn' });
+  const relayLog = [];
+  const relay = await createRelay({ host: 'localhost:' + hostPort, secret, engine, maxPeers: 8, port: relayPort, allowUnencryptedMedia: true, log: (l, t) => relayLog.push(l + ' ' + t) });
+  const H = await start({ dataDir: path.join(WORK, 'cc-host-' + process.pid), dev: true, port: hostPort, relay: { secret, url: relay.url } });
+  const origin = 'http://' + H.host;
+  const toClose = [{ close: () => relay.close() }, H];
+  check('the host and the relay agree on the host\'s name', H.host === 'localhost:' + hostPort, H.host);
+
+  // the tab of the person made in Node: the sfu test page and its frame worker, built here and served over loopback
+  const scratch = path.join(WORK, 'cc-tab'); fs.mkdirSync(scratch, { recursive: true });
+  await build({ entryPoints: [path.join(SFU, 'tests', 'page', 'real-call-page.mjs')], bundle: true, format: 'iife', outfile: path.join(scratch, 'page.js'), logLevel: 'error' });
+  await build({ entryPoints: [path.join(SFU, 'client', 'keo-frame-worker.mjs')], bundle: true, format: 'iife', outfile: path.join(scratch, 'frame-worker.js'), logLevel: 'error' });
+  const tabSrv = http.createServer((q, s) => { if (q.url === '/frame-worker.js') { s.setHeader('content-type', 'text/javascript'); return s.end(fs.readFileSync(path.join(scratch, 'frame-worker.js'))); } s.setHeader('content-type', 'text/html'); s.end('<!doctype html><title>call</title>'); });
+  await new Promise((r) => tabSrv.listen(0, '127.0.0.1', r)); toClose.push({ close: () => new Promise((r) => tabSrv.close(r)) });
+  const tabOrigin = 'http://127.0.0.1:' + tabSrv.address().port;
+
+  // ---- the browser ----------------------------------------------------------------------------------------------------------------------
+  phase = 'C';
+  const ctx = await chromium.launchPersistentContext(path.join(WORK, 'cc-profile-' + process.pid), Object.assign({ headless, viewport: { width: 1100, height: 760 },
+    args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required',
+      '--allow-loopback-in-peer-connection', '--disable-features=WebRtcHideLocalIpsWithMdns'] }, headless ? { channel: 'chromium' } : {}));
+  console.log('browser ' + (ctx.browser() ? ctx.browser().version() : 'unknown'));
+  const outside = [], worldSide = [];
+  await ctx.route((u) => { try { return new URL(u).port === '9001'; } catch (e) { return false; } }, (r) => r.abort());
+  ctx.on('request', (r) => {
+    const u = r.url(); if (/^(chrome-extension|data|blob|about|chrome):/.test(u)) return;
+    let own = false; try { own = /start.html/.test(r.frame().url()); } catch (e) { /* no frame */ }
+    (own ? outside : worldSide).push(r.method() + ' ' + u);
+  });
+  try {
+    await sleep(2500);
+    const page = await ctx.newPage();
+    await page.addInitScript(COUNTERS);
+    page.on('pageerror', (e) => errors.push('PAGEERROR ' + e.message.slice(0, 200)));
+    page.on('console', (m) => { if (m.type() === 'error' && !/compute-pressure|ERR_FILE_NOT_FOUND|Failed to load resource/.test(m.text())) errors.push('console: [' + phase + '] ' + m.text().slice(0, 200)); });
+    const cdp = await ctx.newCDPSession(page);
+    await cdp.send('WebAuthn.enable', { enableUI: false });
+    const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true,
+      hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
+    const signCount = async () => (await cdp.send('WebAuthn.getCredentials', { authenticatorId })).credentials.map((c) => c.signCount).reduce((a, b) => a + b, 0);
+    await page.goto(`chrome-extension://${ID}/start.html`);
+    const frame = await waitForGate(page);
+    const world = (e) => /youtube\.com\/iframe_api|Geolocation access has been blocked/.test(e);
+    check('the page has the call module and raised no error while loading its scripts', await page.evaluate(() => typeof window.keoCxCall === 'object' && typeof window.keoRelayClient.joinCall === 'function' && typeof window.keoHostClient.callTicket === 'function') && errors.filter((e) => !world(e)).length === 0, errors);
+    check('the counters were installed in the shell page before its own scripts', await page.evaluate(() => !!window.__cc && typeof window.__cc.gum.push === 'function'));
+
+    const ask = async (yes) => {
+      await page.bringToFront();
+      await page.waitForSelector('#keo-confirm:not([hidden])', { timeout: 30000 });
+      const q = await page.evaluate(() => ({ title: document.querySelector('#keo-confirm .title').textContent, text: document.querySelector('#keo-confirm .text').textContent }));
+      await page.click('#keo-confirm button[data-ans="' + (yes ? 'yes' : 'no') + '"]');
+      return q;
+    };
+    const questionUp = () => page.evaluate(() => { const e = document.querySelector('#keo-confirm'); return !!e && !e.hidden; });
+    const panel = () => page.evaluate(() => { const e = document.querySelector('#keo-cxcall'); return e && !e.hidden ? { title: e.querySelector('.title').textContent, status: e.querySelector('.status').textContent, buttons: [...e.querySelectorAll('button')].map((b) => b.textContent), people: [...e.querySelectorAll('.person')].map((p) => p.textContent) } : null; });
+    const gums = () => page.evaluate(() => window.__cc.gum.slice());
+    const hostReqs = () => outside.filter((x) => x.indexOf(origin) >= 0);
+    const tickets = () => hostReqs().filter((x) => /\/call$/.test(x));
+
+    // world events: the world frame hears every cxcall event (a listener added here only reads what arrives)
+    await frame.evaluate(() => { window.__ev = []; window.addEventListener('message', (e) => { if (e.data && e.data.keo === 1 && e.data.event === 'cxcall') window.__ev.push(JSON.stringify(e.data.data)); }); });
+
+    // ---- nobody signed in --------------------------------------------------------------------------------------------------------------------
+    const out0 = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault' });
+    check('with nobody signed in the call is refused with "Sign in", with no panel and no microphone', out0.ok === false && /Sign in/.test(out0.e) && (await panel()) === null && (await gums()).length === 0, out0);
+
+    const made = await inPage(page, () => window.keoIdentity.create({ label: 'Caller' }).then((x) => ({ did: x.did })));
+    const DID = made.ok && made.r.did;
+    check('(setup) an identity is made and signed in', /^did:keo:/.test(DID), made);
+
+    // ---- people made in Node, and the constellations --------------------------------------------------------------------------------------------
+    phase = 'D';
+    const people = {};
+    for (const [n, k] of [['E', 'inception'], ['O', 'inception'], ['S', 'inception']]) people[n] = await F.makePerson(k);
+    const { E, O, S } = people;
+    const certs = {};
+    for (const p of Object.values(people)) certs[p.did] = await F.cert(p, { aud: origin, now: Date.now() - 5 * 60000 });
+    const cxOf = {};
+    const post = async (name, P, type, body) => {
+      const st = await F.statement(P, certs[P.did], { purpose: 'keo-cx-event', aud: origin, cx: type === 'genesis' ? null : cxOf[name], type, body }, { time: Date.now() });
+      const id = await F.helloHash(st.msg.hello);
+      if (type === 'genesis') cxOf[name] = id;
+      const res = await fetch(origin + '/c/' + name + '/events', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ msg: st.msg, bundle: st.bundle }) });
+      const j = await res.json().catch(() => null);
+      if (!(res.ok && j && j.ok)) throw new Error('the host refused ' + type + ' in ' + name + ': ' + JSON.stringify(j));
+      return id;
+    };
+    const summary = async (name) => { const r = await fetch(origin + '/c/' + name); return r.ok ? r.json() : null; };
+    const nodeGet = async (u) => { const r = await fetch(u); return { status: r.status, ok: r.ok, body: await r.json().catch(() => null) }; };
+    const readNode = async (name) => { const r = await cl.read({ host: H.host, origin, hostKey: H.hostKey.publicZ32, name, get: nodeGet }); if (!r.ok) throw new Error('Node could not read ' + name + ': ' + r.error); return r.reader; };
+    const ticketFor = async (P, name) => {
+      const st = await F.statement(P, certs[P.did], { purpose: 'keo-call-join', aud: origin, name }, { time: Date.now() });
+      const res = await fetch(origin + '/c/' + name + '/call', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ msg: st.msg, bundle: st.bundle }) });
+      return res.json();
+    };
+    const registrar = await claimNameElsewhere({ start, work: WORK, page, frame, keoCall });
+    toClose.push(registrar);
+    const noWait = 10500;
+
+    // the refusals: each said in words, with no panel, no microphone and no ticket
+    await post('node-plain', O, 'genesis', { name: 'node-plain', host: H.host, policy: { join: 'open' } });
+    await post('node-plain', O, 'member-add', { did: DID, role: 'member' });
+    await post('node-other', O, 'genesis', { name: 'node-other', host: H.host, policy: { join: 'invite', sealed: true } });
+    await post('node-nokey', O, 'genesis', { name: 'node-nokey', host: H.host, policy: { join: 'invite', sealed: true } });
+    await post('node-nokey', O, 'member-add', { did: DID, role: 'member' });
+    let p1 = keoCall(frame, 'cx.create', { name: 'vault', host: H.host, join: 'open', sealed: true }); await ask(true); let r = await p1;
+    check('(setup) the page makes the private constellation vault and holds its first key', r.ok && r.r.keyed === true, r);
+    cxOf.vault = (await summary('vault')).cx;
+    p1 = keoCall(frame, 'cx.makeroom', { parent: H.host + '/c/vault', name: 'vault-quiet', join: 'open' }); await ask(true); r = await p1;
+    check('(setup) a private room of it with no calls', r.ok && r.r.keyed === true, r);
+
+    phase = 'E';
+    const refuse = async (address, re, label) => {
+      const before = (await gums()).length, t0 = tickets().length;
+      const o = await keoCall(frame, 'cx.call', { address });
+      check(label, o.ok === false && re.test(o.e) && (await panel()) === null && (await gums()).length === before && tickets().length === t0 && !(await questionUp()), o);
+    };
+    await refuse('not an address', /address|constellation/i, 'an address that is not a constellation\'s is refused in words');
+    await refuse(H.host + '/c/nowhere', /has no constellation named nowhere/, 'an address the host does not hold is refused in words');
+    await refuse(H.host + '/c/node-other', /Only a member/, 'a constellation the person is not in is refused in words');
+    await refuse(H.host + '/c/node-plain', /not private/, 'a constellation that is not private is refused in words (it has no key to seal the sound with)');
+    await refuse(H.host + '/c/vault-quiet', /no calls/, 'a room that has no voice is refused in words');
+    await refuse(H.host + '/c/node-nokey', /no key yet/, 'a private constellation with no key yet is refused in words');
+    await post('vault', E, 'member-join', {});
+    await refuse(H.host + '/c/vault', /key must be renewed/, 'a private constellation whose key is due (somebody came in) is refused in words');
+    await sleep(500);
+    p1 = keoCall(frame, 'cx.keychange', { address: H.host + '/c/vault' }); await ask(true); r = await p1;
+    check('(setup) the page gives the key to the person who came in (epoch 2)', r.ok && r.r.reason === 'add', r);
+    // the key Node opens from the host's copy: the one the page holds
+    const nodeR = await readNode('vault'), e2 = nodeR.epoch(2), dl = await cl.fetchCopy({ origin, name: 'vault', get: nodeGet, reader: nodeR, epoch: 2, did: E.did });
+    const opened = dl.ok && await ep.openEpoch(e2.body, E.ctx, { sealedTo: e2.sealedTo, download: dl.download });
+    const K2 = opened && hex(opened.key);
+    const pageK2 = await inPage(page, async (cx) => Array.from(await window.keoEpochKeys.get(cx, 2), (x) => x.toString(16).padStart(2, '0')).join(''), cxOf.vault);
+    check('(setup) the person made in Node opens their copy of the key to the one the page holds', !!K2 && pageK2.ok && pageK2.r === K2, [!!K2, pageK2]);
+    // a key this device does not hold: a second private constellation whose key is forgotten
+    p1 = keoCall(frame, 'cx.create', { name: 'vault2', host: H.host, join: 'invite', sealed: true }); await ask(true); r = await p1;
+    cxOf.vault2 = (await summary('vault2')).cx;
+    await inPage(page, (sp) => window.keoEpochKeys.forget(sp), cxOf.vault2);
+    await refuse(H.host + '/c/vault2', /does not hold the group's current key/, 'a key this device does not hold is refused in words, pointing at Approve');
+
+    // ---- the panel: nothing captured until a click; Cancel ----------------------------------------------------------------------------------
+    phase = 'F';
+    const signs0 = await signCount();
+    r = await keoCall(frame, 'cx.call', { address: 'http://' + H.host.toUpperCase() + '/c/Vault/' });
+    check('a good request answers "asking" and raises the panel, which names the constellation as the shell parsed it and offers Join and Cancel', r.ok && eq(r.r, { address: H.host + '/c/vault', state: 'asking' }), r);
+    let pn = await panel();
+    check('the panel says the microphone will be turned on and that the sound is sealed, with Join and Cancel', !!pn && pn.title === H.host + '/c/vault' && /microphone will be turned on/.test(pn.status) && /sealed/.test(pn.status) && eq(pn.buttons, ['Join', 'Cancel']), pn);
+    await sleep(800);
+    check('nothing was captured and no ticket was asked for while the panel waits', (await gums()).length === 0 && tickets().length === 0, [await gums(), tickets()]);
+    const again = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault' });
+    check('a second request while the panel is up is refused in words', again.ok === false && /already in a call/.test(again.e), again);
+    await page.click('#keo-cxcall button.cancel');
+    pn = await panel();
+    check('Cancel ends it: the panel says so and offers Close; still no microphone and no ticket', !!pn && /did not join/.test(pn.status) && eq(pn.buttons, ['Close']) && (await gums()).length === 0 && tickets().length === 0, pn);
+    await page.click('#keo-cxcall button.close');
+    check('Close takes the panel away', (await panel()) === null && (await keoCall(frame, 'cx.call.state')).r === null);
+
+    // ---- joining ---------------------------------------------------------------------------------------------------------------------------------
+    phase = 'G';
+    r = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault' });
+    await page.click('#keo-cxcall button.join');
+    const active = await until(async () => { const s = (await keoCall(frame, 'cx.call.state')).r; return s && s.state === 'active'; }, 30000);
+    const st = (await keoCall(frame, 'cx.call.state')).r;
+    check('a real click on Join joins the call: the state is active, the microphone is on and the person is alone in it', active && st.mic === true && st.people === 1 && eq(st.names, ['You']), st);
+    const g = await gums();
+    check('the microphone was asked for once, for sound only', g.length === 1 && /"audio"/.test(g[0]) && /"video":false/.test(g[0]), g);
+    check('exactly one ticket was asked of the host, by one POST to the call route of this constellation', eq(tickets().map((x) => x.replace(origin, '')), ['POST /c/vault/call']), tickets());
+    check('the authenticator was not asked for it (the host\'s certificate was already held)', (await signCount()) === signs0, [signs0, await signCount()]);
+    pn = await panel();
+    check('the panel now says the call is on with the microphone on, and offers Mute and Leave', !!pn && /In the call/.test(pn.status) && /microphone on/.test(pn.status) && eq(pn.buttons, ['Mute', 'Leave']) && eq(pn.people, ['You']), pn);
+    check('the relay holds one room with one person', relay.rooms.size === 1 && [...relay.rooms.values()][0].size === 1);
+    const second = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault' });
+    check('a second request while the call is on is refused in words, and the call goes on', second.ok === false && /already in a call/.test(second.e) && (await keoCall(frame, 'cx.call.state')).r.state === 'active', second);
+    // a call over a connection with a friend (keo-call.js) cannot be started here for want of a friend: its state is stood in for, for the length of one request, by a page-side stub
+    // of the one thing the module reads (keoCall.state), then put back. The stub changes nothing else.
+    const busy = await page.evaluate(async (addr) => { const real = window.keoCall.state; window.keoCall.state = () => ({ state: 'active' }); try { await window.keoCxCall.start({ address: addr }); return 'started'; } catch (e) { return e.message; } finally { window.keoCall.state = real; } }, H.host + '/c/vault');
+    check('while a call over a connection is going (its state stood in for) the request is refused in words', /call over a connection is going/.test(busy), busy);
+
+    // ---- the other person joins from a tab ---------------------------------------------------------------------------------------------------
+    phase = 'H';
+    const mkTab = async () => { const c = await ctx.browser().newContext(); const t = await c.newPage(); t.on('pageerror', (e) => errors.push('TABERROR ' + String(e).slice(0, 200))); await t.goto(tabOrigin); await t.addScriptTag({ path: path.join(scratch, 'page.js') }); return t; };
+    const tabE = await mkTab();
+    const tk = await ticketFor(E, 'vault');
+    check('the host gives the person made in Node a ticket naming this relay', tk.ok === true && tk.relay === relay.url, tk);
+    const jE = await tabE.evaluate((o) => window.go(o), { relay: relay.url, ticket: tk.ticket, who: 'E', send: true, w: 320, h: 180, kbps: [80, 150, 250], sim: false, e2ee: { space: cxOf.vault, epoch: 2, keyHex: K2 }, follow: {} }).catch((e) => ({ error: String(e).slice(0, 200) }));
+    check('the tab joined and is sending sound and a picture, sealed under the group key', jE && jE.sending === true, jE);
+    // the shell page hears them: its receiver's decoded audio energy rises (only possible if the page opened the frames with the right key)
+    const heard = async () => page.evaluate(async () => { let best = 0, n = 0; for (const pc of window.__cc.pcs) { if (pc.connectionState === 'closed') continue; for (const r of (await pc.getStats()).values()) if (r.type === 'inbound-rtp' && r.kind === 'audio') { n++; best = Math.max(best, r.totalAudioEnergy || 0); } } return { best, n }; });
+    const gotAudio = await until(async () => (await heard()).best > 0, 20000);
+    check('the page hears the other person: decoded sound arrives from them', gotAudio, await heard());
+    const tabHears = async () => tabE.evaluate(async () => { const s = await window.stats(); return { best: Math.max(0, ...s.inA.map((a) => a.energy || 0)), n: s.inA.length }; });
+    const tabGot = await until(async () => (await tabHears()).best > 0, 20000);
+    check('the other person hears the page: decoded sound arrives from the page, which holds the same key', tabGot, await tabHears());
+    const stNow = (await keoCall(frame, 'cx.call.state')).r;
+    check('the page now shows two people: "You" and "Someone" (the person has no name on the host)', stNow.people === 2 && eq(stNow.names.slice().sort(), ['Someone', 'You']), stNow);
+    pn = await panel();
+    check('the panel lists them', !!pn && eq(pn.people.slice().sort(), ['Someone', 'You']), pn);
+    const shellStats = await page.evaluate(async () => { const out = { inA: 0, inV: 0, outA: 0, outV: 0 }; for (const pc of window.__cc.pcs) { if (pc.connectionState === 'closed') continue; for (const r of (await pc.getStats()).values()) { if (r.type === 'inbound-rtp' && r.ssrc !== 1234) out[r.kind === 'audio' ? 'inA' : 'inV']++; if (r.type === 'outbound-rtp') out[r.kind === 'audio' ? 'outA' : 'outV']++; } } return out; });
+    check('the page takes the other person\'s sound and none of their video, and sends sound and no video', shellStats.inA === 1 && shellStats.inV === 0 && shellStats.outA === 1 && shellStats.outV === 0, shellStats);
+    check('one audio element plays the other person\'s sound, placed by the shell page', (await page.evaluate(() => document.querySelectorAll('audio[data-keo-cxcall-audio]').length)) === 1);
+    const evs = await frame.evaluate(() => window.__ev.slice());
+    check('the world heard the call\'s states as text: asking, ended, asking, joining, active, with names and counts and no identity, key or ticket', evs.length >= 5 && !/did:keo|ticket|"key"|k1\./.test(evs.join('')) && JSON.parse(evs[evs.length - 1]).people === 2, evs.slice(-3));
+
+    // ---- a listener with the wrong key hears nothing ----------------------------------------------------------------------------------
+    phase = 'I';
+    await post('vault', S, 'member-join', {});
+    const tabW = await mkTab();
+    const tk2 = await ticketFor(S, 'vault');
+    const wrong = crypto.randomBytes(32).toString('hex');
+    const jW = await tabW.evaluate((o) => window.go(o), { relay: relay.url, ticket: tk2.ticket, who: 'W', send: false, e2ee: { space: cxOf.vault, epoch: 2, keyHex: wrong }, follow: {} }).catch((e) => ({ error: String(e).slice(0, 200) }));
+    check('a third member (who has not been given the key) joins from another tab with a WRONG key', jW && !jW.error, jW);
+    await sleep(9000);
+    const wSt = await tabW.evaluate(async () => { const f = await window.followState(); const c = await window.workerCounts(); return { f, c: c.counts }; });
+    const wAudio = wSt.f.filter((x) => x.kind === 'audio');
+    check('it is given the packets of both people and decodes no sound: its worker drops every frame it cannot open (a bad tag)', wAudio.length >= 1 && wAudio.every((x) => x.packets > 20 && (x.level || 0) === 0) && (wSt.c.dropped.tag || 0) > 20 && wSt.c.opened === 0, wSt);
+    await tabW.evaluate(() => window.leave());
+
+    // ---- the world may mute, never unmute; a real click unmutes -------------------------------------------------------------------------------
+    phase = 'J';
+    const bad = await keoCall(frame, 'cx.call.lower', { what: 'camera' });
+    check('the world may only turn the microphone off: another request is refused in words', bad.ok === false && /only turn the microphone off/.test(bad.e), bad);
+    const lowered = await keoCall(frame, 'cx.call.lower', { what: 'mic' });
+    check('the world turns the microphone off and is told so', lowered.ok && lowered.r.mic === false, lowered);
+    pn = await panel();
+    check('the panel shows it: microphone off, and the button now says Unmute', !!pn && /microphone off/.test(pn.status) && eq(pn.buttons, ['Unmute', 'Leave']), pn);
+    const level = async (secs) => { let best = 0; const t0 = Date.now(); while (Date.now() - t0 < secs * 1000) { const s = await tabE.evaluate(async () => { const x = await window.followState(); return x.filter((e) => e.kind === 'audio').map((e) => e.level); }); best = Math.max(best, ...s, 0); await sleep(200); } return best; };
+    await sleep(1500);
+    const muted = await level(4);
+    check('while muted the other person hears no sound from the page', muted === 0, muted);
+    r = await keoCall(frame, 'cx.call.lower', { what: 'mic' });
+    check('lowering again changes nothing and the world has no way to turn it on', r.ok && r.r.mic === false);
+    await page.click('#keo-cxcall button.mute');
+    check('a real click on Unmute turns the microphone on', (await keoCall(frame, 'cx.call.state')).r.mic === true && /microphone on/.test((await panel()).status));
+    const unmuted = await until(async () => (await level(2)) > 0, 20000);
+    check('and the other person hears the page again', unmuted);
+
+    // ---- the other person leaves; the page leaves ---------------------------------------------------------------------------------------------
+    phase = 'K';
+    await tabE.evaluate(() => window.leave());
+    const alone = await until(async () => { const s = (await keoCall(frame, 'cx.call.state')).r; return s && s.people === 1; }, 15000);
+    check('when the other person leaves the page shows one person again and its audio element is taken away', alone && (await page.evaluate(() => document.querySelectorAll('audio[data-keo-cxcall-audio]').length)) === 0);
+    const streams = await page.evaluate(() => window.__cc.streams.length);
+    await page.click('#keo-cxcall button.hang');
+    pn = await panel();
+    check('a real click on Leave ends the call: the panel says so and offers Close', !!pn && /You left the call/.test(pn.status) && eq(pn.buttons, ['Close']), pn);
+    const ended = await page.evaluate(() => window.__cc.streams.every((s) => s.getTracks().every((t) => t.readyState === 'ended')));
+    check('the microphone was let go (every track of every stream handed out has ended)', streams === 1 && ended, streams);
+    check('the relay holds no room any more', await until(async () => relay.rooms.size === 0, 8000), relay.rooms.size);
+    await page.click('#keo-cxcall button.close');
+
+    // ---- signing out ends a call --------------------------------------------------------------------------------------------------------------------
+    phase = 'L';
+    p1 = keoCall(frame, 'cx.create', { name: 'vault-b', host: H.host, join: 'invite', sealed: true }); await ask(true); r = await p1;
+    check('(setup) the page makes a second private constellation, vault-b', r.ok && r.r.keyed === true, r);
+    r = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault-b' });
+    await page.click('#keo-cxcall button.join');
+    const again2 = await until(async () => { const s = (await keoCall(frame, 'cx.call.state')).r; return s && s.state === 'active'; }, 30000);
+    check('a second call is joined with a new ticket', again2 && eq(tickets().map((x) => x.replace(origin, '')), ['POST /c/vault/call', 'POST /c/vault-b/call']), tickets());
+    await inPage(page, () => window.keoIdentity.signOut());
+    await sleep(1500);
+    check('signing out ends the call: the panel is gone and the microphone is let go', (await panel()) === null && await page.evaluate(() => window.__cc.streams.every((s) => s.getTracks().every((t) => t.readyState === 'ended'))));
+    check('the relay holds no room after the sign-out', await until(async () => relay.rooms.size === 0, 8000), relay.rooms.size);
+
+    // ---- what the page did and what the world was told --------------------------------------------------------------------------------------
+    phase = 'M';
+    const own = hostReqs();
+    const okReq = (x) => /^GET /.test(x) || /^POST \S+\/c\/[a-z0-9-]+\/events$/.test(x) || /^POST \S+\/c\/vault(-b)?\/call$/.test(x);
+    check('the page asked the host only for plain reads, event posts and the two tickets', own.length > 0 && own.every(okReq), own.filter((x) => !okReq(x)));
+    const relayReqs = outside.filter((x) => x.indexOf(relay.url) >= 0);
+    check('the page talked to the relay only with the relay client\'s own requests (the event stream and the calls)', relayReqs.length > 0 && relayReqs.every((x) => /^(GET|POST) \S+\/v1\/(events|rpc)$/.test(x)), relayReqs.filter((x) => !/^(GET|POST) \S+\/v1\/(events|rpc)$/.test(x)));
+    check('the world frame itself asked neither the host nor the relay for anything', worldSide.filter((x) => x.indexOf(origin) >= 0 || x.indexOf(relay.url) >= 0).length === 0, worldSide.filter((x) => x.indexOf(origin) >= 0 || x.indexOf(relay.url) >= 0));
+    const allEvents = (await frame.evaluate(() => window.__ev.slice())).join('');
+    check('nothing the world was told holds an identity, a key, a ticket or the constellation\'s id', !/did:keo|k1\./.test(allEvents) && allEvents.indexOf(cxOf.vault) < 0 && allEvents.indexOf(K2) < 0, allEvents.slice(0, 200));
+    check('no page error was raised in the whole run', errors.filter((e) => !world(e)).length === 0, errors);
+  } finally {
+    for (const h of toClose) { try { await h.close(); } catch (e) { /* closed */ } }
+    await ctx.close().catch(() => {});
+  }
+  console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed (' + (headless ? 'headless' : 'headed') + ')');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error('the test stopped: ' + (e && e.stack)); process.exit(1); });

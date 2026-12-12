@@ -741,6 +741,40 @@
     return { address: host + '/c/' + name, listed: args.listed };
   }
 
+  // ---- A TICKET TO JOIN A CALL (keo-server POST /c/<name>/call, section 20 of its DESIGN.md; keo-cxcall.js decides WHETHER to ask and what is done with the answer).
+  //      One statement made as a claim is (this device's key, a certificate that names THIS host: one passkey prompt, none while the session already holds one), sent only to a
+  //      host whose key is the pinned one. The host answers { ok, ticket, relay, expires, name, host } with no signature of its own, so the answer is read strictly: the name and
+  //      the host must be the ones asked, the ticket must look like one, and the relay's address must be a web address that is safe to send a ticket to (https, or http on this
+  //      machine for a developer). The ticket is opaque here (the relay checks it with a secret it shares with the host) and good for a minute or so; it holds no key.
+  //      What it must NOT be used for: anything but handing it to the relay at `relay`. It is not kept.
+  var CALL_PURPOSE = 'keo-call-join';
+  function relayUrl(text) {
+    var u;
+    try { u = new URL(text); } catch (e) { return null; }
+    if (u.username || u.password || u.search || u.hash || (u.pathname !== '/' && u.pathname !== '')) return null;
+    if (u.protocol === 'https:' || (u.protocol === 'http:' && isLoopback(u.hostname))) return u.origin;
+    return null;
+  }
+  // args: { host, name, via? } -> { address, host, name, ticket, relay, expires (ms) }
+  async function callTicket(args) {
+    var s = await signedIn();
+    args = args || {};
+    var name = canonicalName(args.name), host = typeof args.host === 'string' ? args.host.trim().toLowerCase() : args.host;
+    var e = nameError(name) || hostError(host);
+    if (e) throw fail(e);
+    if (args.via !== undefined && args.via !== 'inception') throw fail('That kind of certificate is not known.');
+    var origin = originOf(host);
+    await checkedHostKey(s, host, origin);
+    var st = await statementWith(s, origin, CALL_PURPOSE, { name: name }, args.via);
+    var r = await post(origin + '/c/' + encodeURIComponent(name) + '/call', st);
+    var b = r.body, url = relayUrl(b.relay), until = typeof b.expires === 'string' ? Date.parse(b.expires) : NaN;
+    if (b.name !== name || b.host !== host) throw fail("The host's answer is for another constellation.");
+    if (typeof b.ticket !== 'string' || !/^k1.[A-Za-z0-9_-]+.[A-Za-z0-9_-]+$/.test(b.ticket) || b.ticket.length > 2000) throw fail("The host's answer holds no ticket this version can use.");
+    if (!url) throw fail("The host's call relay is at an address keo will not send a ticket to (it must be a secure web address).");
+    if (!(until > Date.now() - SKEW_MS)) throw fail("The host's ticket has already run out (check the clock).");
+    return { address: host + '/c/' + name, host: host, name: name, ticket: b.ticket, relay: url, expires: until };
+  }
+
   // ---- HOW A HOST TAKES IN NEW NAMES, and RUNNING A HOST (keo-server lib/admin.js)
   // `registration` is one plain GET of the host's public /registration: no certificate, no statement, no passkey, nothing kept, the host's key not checked. The answer is
   // the host's own word and is for a person to read before a click; the host's rule is applied by the host when a claim arrives, whatever it said here.
@@ -944,7 +978,7 @@
   }
 
   root.keoHostClient = {
-    claim: claim, release: release, move: move, records: records, readConstellation: readConstellation, sendEvent: sendEvent, lookup: lookup, search: search, listed: listed, setListing: setListing,
+    claim: claim, release: release, move: move, records: records, readConstellation: readConstellation, sendEvent: sendEvent, lookup: lookup, search: search, listed: listed, setListing: setListing, callTicket: callTicket,
     registration: registration, rooms: rooms, admin: admin, adminInput: adminInput, holdsCertificate: holdsCertificate, pendingText: pendingText, closedText: closedText,
     nameError: nameError, canonicalName: canonicalName, hostError: hostError, originOf: originOf,
     // Removes what this device kept for an identity (it needs no key). Not a way to leave a name: the host still holds it for them.

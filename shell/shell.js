@@ -703,6 +703,16 @@
     'p2p.save': function (a) { return window.keoP2p.save({ id: a.id, fid: a.fid }); },
     'p2p.close': function (a) { return window.keoP2p.close({ id: a.id }); },
     'p2p.list': function () { return window.keoP2p.list(); },
+    // A call in a private constellation or room (keo-cxcall.js, audio). The world can only ASK, as for a call over a connection: cx.call refuses in words what cannot be done
+    // and then puts a panel in front of the person, in this page; nothing is captured until they click Join there, and there is no op that joins, answers or unmutes for
+    // them. cx.call.end and cx.call.lower (the microphone off, never on) only lower what the world can do; cx.call.state reads. The events carry names and counts, never a
+    // stream, a key, a ticket or somebody's identity.
+    //   cx.call { address } -> { address, state: 'asking' }          cx.call.state -> { type, address, state, mic, people, names, why? } | null
+    //   cx.call.lower { what: 'mic' }      cx.call.end
+    'cx.call': function (a) { return window.keoCxCall.start({ address: a && a.address }); },
+    'cx.call.state': function () { return window.keoCxCall.state(); },
+    'cx.call.lower': function (a) { return window.keoCxCall.lower({ what: a && a.what }); },
+    'cx.call.end': function () { return window.keoCxCall.end(); },
     // Calls over a connection (keo-call.js). The world can only ASK: call.start puts a prompt in front of the person, in this page,
     // and nothing is captured until they click it; there is deliberately no op to accept, answer, move or hide anything. call.end
     // and call.state only lower or read what the world can do. The events below carry text only, never a stream.
@@ -771,6 +781,7 @@
   window.keoP2p.onEvent(function (data) { toWorld({ keo: 1, event: 'p2p', data: data }); });
   // Call events go the same way, as {keo:1, event:'call', data}; ask call.state for the call at hand when a listener starts.
   window.keoCall.onEvent(function (data) { toWorld({ keo: 1, event: 'call', data: data }); });
+  window.keoCxCall.onEvent(function (data) { toWorld({ keo: 1, event: 'cxcall', data: data }); });
   window.keoDm.onEvent(function (data) { toWorld({ keo: 1, event: 'dm', data: data }); });
   window.keoFriend.onEvent(function (data) { toWorld({ keo: 1, event: 'friend', data: data }); });
   window.keoIntro.onEvent(function (data) { toWorld({ keo: 1, event: 'friend', data: data }); });   // adding a friend from an introduction is told the same way
@@ -787,7 +798,7 @@
   // Connections, a call under way (closing its connection ends it and stops the camera and microphone) and messages nobody has taken
   // yet belong to the identity that was signed in. However its session ends (sign-out, expiry, removal), they go with it: the
   // connections were proven with that identity's device key, and the next one to sign in must not inherit them.
-  window.keoIdentity.onEnd(function () { window.keoP2p.closeAll(); window.keoDm.clear(); window.keoFriend.reset(); window.keoCards.reset(); window.keoIntro.reset(); window.keoLan.reset(); window.keoPoint.reset(); window.keoPhone.reset(); window.keoEnroll.reset(); window.keoTransfer.reset(); window.keoLibrary.reset(); window.keoContacts.clear(); window.keoWiki.reset(); window.keoHostClient.reset(); });
+  window.keoIdentity.onEnd(function () { window.keoP2p.closeAll(); window.keoCxCall.reset(); window.keoDm.clear(); window.keoFriend.reset(); window.keoCards.reset(); window.keoIntro.reset(); window.keoLan.reset(); window.keoPoint.reset(); window.keoPhone.reset(); window.keoEnroll.reset(); window.keoTransfer.reset(); window.keoLibrary.reset(); window.keoContacts.clear(); window.keoWiki.reset(); window.keoHostClient.reset(); });
 
   window.addEventListener('message', function (ev) {
     var m = ev.data;

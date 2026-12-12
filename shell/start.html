@@ -26,6 +26,19 @@
   #keo-call .hold { object-fit: contain; image-rendering: pixelated; padding: 20%; box-sizing: border-box; }
   #keo-call .self { position: absolute; right: 6px; bottom: 6px; width: 30%; border-radius: 6px; border: 2px solid rgba(255,255,255,.6); background: #000; }
   #keo-call [hidden] { display: none; }
+  /* The call of a private constellation or room (keo-cxcall.js): drawn here and placed here, to the left of the call over a connection's panel. */
+  #keo-cxcall { position: fixed; right: 332px; bottom: 16px; width: 300px; box-sizing: border-box; padding: 12px; z-index: 2147483000;
+    background: #1b1e29; color: #eceef5; border: 1px solid #343847; border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.45); font: 14px system-ui, sans-serif; }
+  #keo-cxcall[hidden] { display: none; }
+  #keo-cxcall .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #keo-cxcall .status { margin: 8px 0; color: #d6d9e4; line-height: 1.4; }
+  #keo-cxcall .people { max-height: 140px; overflow-y: auto; color: #d6d9e4; }
+  #keo-cxcall .person { padding: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #keo-cxcall .btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  #keo-cxcall button { font: inherit; border: 0; border-radius: 8px; padding: 7px 12px; cursor: pointer; background: #343847; color: #fff; }
+  #keo-cxcall button:hover { background: #444a5e; }
+  #keo-cxcall button.join { background: #2f9e5b; }
+  #keo-cxcall button.hang { background: #c0392b; }
   #keo-call .note { margin-top: 8px; font-size: 12px; color: #f1c27d; }
   #keo-call .btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   #keo-call button { font: inherit; border: 0; border-radius: 8px; padding: 7px 12px; cursor: pointer; background: #343847; color: inherit; }
@@ -255,6 +268,8 @@
 <script src="keo-host.js"></script>
 <script src="keo-hostclient.js"></script>
 <script src="keo-cxwrite.js"></script>
+<script src="keo-callclient.js"></script>
+<script src="keo-cxcall.js"></script>
 <script src="keo-cxfeed.js"></script>
 <script src="keo-lan.js"></script>
 <script src="keo-point.js"></script>
