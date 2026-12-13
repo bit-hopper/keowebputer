@@ -128,6 +128,50 @@
     });
   }
 
+  // The two questions of a key change and of opening the keys that wait, shared by the world's ops (cx.keychange, cx.approve) and by the call panel's own buttons
+  // (window.keoCxCallOps, below): the same question, the same refusals; only the first words say who asked.
+  function cxApprove(own) {
+      var v = window.keoCxView;
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        return window.keoConfirm.ask({
+          title: 'Open the keys waiting for you?', did: s.did, label: s.label, yes: 'Open keys', no: 'Cancel', safe: true,
+          text: (own ? 'You pressed Approve new key in the call panel. If you did not, press Cancel. ' : 'The world you are in asked for this. If you did not just press Approve, press Cancel. ') + 'keo asks for your passkey once, then opens the keys that were made for you in the constellations on your list. ' +
+            'Each host is asked for the copy made for you, so it sees which identity asks.'
+        });
+      }).then(function (yes) {
+        if (!yes) throw new Error('Not opened: it was not confirmed.');
+        return window.keoIdentity.approveGroupKeys();
+      }).then(function (run) {
+        return v.fromRun(run).then(function (view) { return { summary: v.summary(run), view: view }; });
+      });
+    }
+  function cxKeychange(a, own) {
+      var v = window.keoCxView, p = v.parse(a && a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      if (own) v.forget();      // the call panel has just read this constellation itself: a status kept a few seconds ago must not say no key is due
+      return v.survey(0).then(function (view) {
+        var row = (view.rows || []).filter(function (r) { return r.address === p.address; })[0];
+        if (!row || !row.due) throw new Error('No key change is waiting for you to make in ' + p.address + '.');
+        return window.keoIdentity.current().then(function (s) {
+          if (!s) throw new Error('Sign in first.');
+          var n = row.due.people, people = n === 1 ? '1 person' : n + ' people';
+          var what = row.due.reason === 'create' ? 'makes the first key of the constellation, for you' : row.due.reason === 'remove' ? 'makes a new key for the ' + people + ' still in, so the person who left cannot read what is posted next'
+            : 'gives the key to ' + people + ' who came in since the last one, so they can read';
+          return window.keoConfirm.ask({
+            title: 'Give out the key of ' + p.address + '?', did: s.did, label: s.label, yes: 'Give the key', no: 'Cancel', safe: true,
+            text: (own ? 'You pressed Renew key in the call panel. If you did not, press Cancel. keo ' : 'The world you are in asked for this. If you did not just press Give the key, press Cancel. keo ') + what + '. The key is sealed to each person\'s own mail key before it is sent, so the host never holds it. ' +
+              'Your passkey is asked at most once, to vouch for this device to the host ' + p.host + '.'
+          });
+        });
+      }).then(function (yes) {
+        if (!yes) throw new Error('Not given: it was not confirmed.');
+        return window.keoCxWrite.keychange({ address: p.address });
+      });
+    }
+
+  window.keoCxCallOps = { renew: function (a) { return cxKeychange(a, true); }, approve: function () { return cxApprove(true); } };
+
   var OPS = {
     init: function () {
       // The overlay is read-only for the world: this is the only way it gets one, and no op writes it. If it cannot be read the
@@ -445,22 +489,7 @@
     'cx.remove': function (a) { return window.keoCxView.remove(a && a.address); },
     // Opening the keys that wait for the person's passkey. The question comes first (it is also the click the passkey prompt needs); the passkey is
     // asked ONCE; the answer is what was opened and the screen as that run found it. The world never sees a key.
-    'cx.approve': function () {
-      var v = window.keoCxView;
-      return window.keoIdentity.current().then(function (s) {
-        if (!s) throw new Error('Sign in first.');
-        return window.keoConfirm.ask({
-          title: 'Open the keys waiting for you?', did: s.did, label: s.label, yes: 'Open keys', no: 'Cancel', safe: true,
-          text: 'The world you are in asked for this. If you did not just press Approve, press Cancel. keo asks for your passkey once, then opens the keys that were made for you in the constellations on your list. ' +
-            'Each host is asked for the copy made for you, so it sees which identity asks.'
-        });
-      }).then(function (yes) {
-        if (!yes) throw new Error('Not opened: it was not confirmed.');
-        return window.keoIdentity.approveGroupKeys();
-      }).then(function (run) {
-        return v.fromRun(run).then(function (view) { return { summary: v.summary(run), view: view }; });
-      });
-    },
+    'cx.approve': function () { return cxApprove(false); },
     // WRITING to a constellation (keo-cxwrite.js). Each op puts the shell's own question first, built from what THIS page parsed and not from text the world sent,
     // and the passkey (if the session holds no certificate for the host yet) is asked only after a "yes". The world is handed addresses, counts and sentences only.
     'cx.create': function (a) {
@@ -534,28 +563,7 @@
         });
       });
     },
-    'cx.keychange': function (a) {
-      var v = window.keoCxView, p = v.parse(a && a.address);
-      if (!p.ok) return Promise.reject(new Error(p.error));
-      return v.survey(0).then(function (view) {
-        var row = (view.rows || []).filter(function (r) { return r.address === p.address; })[0];
-        if (!row || !row.due) throw new Error('No key change is waiting for you to make in ' + p.address + '.');
-        return window.keoIdentity.current().then(function (s) {
-          if (!s) throw new Error('Sign in first.');
-          var n = row.due.people, people = n === 1 ? '1 person' : n + ' people';
-          var what = row.due.reason === 'create' ? 'makes the first key of the constellation, for you' : row.due.reason === 'remove' ? 'makes a new key for the ' + people + ' still in, so the person who left cannot read what is posted next'
-            : 'gives the key to ' + people + ' who came in since the last one, so they can read';
-          return window.keoConfirm.ask({
-            title: 'Give out the key of ' + p.address + '?', did: s.did, label: s.label, yes: 'Give the key', no: 'Cancel', safe: true,
-            text: 'The world you are in asked for this. If you did not just press Give the key, press Cancel. keo ' + what + '. The key is sealed to each person\'s own mail key before it is sent, so the host never holds it. ' +
-              'Your passkey is asked at most once, to vouch for this device to the host ' + p.host + '.'
-          });
-        });
-      }).then(function (yes) {
-        if (!yes) throw new Error('Not given: it was not confirmed.');
-        return window.keoCxWrite.keychange({ address: p.address });
-      });
-    },
+    'cx.keychange': function (a) { return cxKeychange(a, false); },
     // READING a private constellation's postcards (keo-cxfeed.js): the log is read from its host with plain GETs (no question, no passkey), the posts are opened
     // with the group keys THIS device already holds, and the world is handed envelopes for drawing, reply counts and sentences. Never a key, a sealed body or the
     // constellation's id. Only a constellation on the person's list is read. `limit` and `cursor` are the world's to give; everything else is read here.

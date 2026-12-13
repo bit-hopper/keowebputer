@@ -14,8 +14,13 @@
 //    { kind: 'call-ended' } when they leave, so members who are not in the call can be told it is going on (keo-cxcalls.js). The panel says so before the click on Join, which is
 //    the consent: nothing else is asked. The announcement is BEST EFFORT: if it is refused (a key due, a room that keeps no chat, the host down) the call goes on and the panel
 //    says the others were not told. Nothing is announced when the session ends (nobody can sign then); that announcement ages out by itself (keo-cxfeed.js callsOf).
-// Not done in this slice: video, a person removed in the middle of a call being cut off (a new key reaches the call only when it is joined again: see the limit in
-// keo-server DESIGN.md section 21), last-N beyond what the relay enforces, a call that survives the page reloading.
+//  - WHILE THE CALL IS ON the constellation is read again every WATCH_MS (d.every). Somebody who is no longer a member is dropped from the call by their own page with a
+//    sentence (a courtesy: a modified client ignores it, and the relay is not told in this slice). The protection is the KEY: when an owner or an admin has made a new one (after
+//    somebody left) it is handed to the running call (setKeys) and the sound is sealed under it from then on. Until it is made the call goes on and the panel SAYS that the person
+//    who left could still hear (the owner decided: no auto-mute, no ending). A new key this device cannot open without the passkey is offered as "Approve new key" (the shell's
+//    own question and one prompt); one that can be worked out (people added) is followed without asking. A member who has not switched still hears everyone, but cannot hear
+//    people who already did until they approve. A read that fails changes nothing: the next one tries again.
+// Not done in this slice: video, the host telling the relay to drop a removed person (host calls), last-N beyond what the relay enforces, a call that survives the page reloading.
 //
 // `make(d)` holds the logic with every outside thing handed in, so a test can drive it with stand-ins; the page's own wiring and the panel are at the end and run only in
 // the browser.
@@ -25,11 +30,15 @@
 //   d.mic() -> Promise<MediaStream>         d.join({ relay, ticket, e2ee }) -> call (the relay client's joinCall)      d.worker() -> Worker     d.play(track) -> stop()
 //   d.busy() -> sentence | null (another call is going)
 //   d.announce({ address, what: 'started' | 'ended' }) -> Promise (optional: keo-cxwrite.js signal; a rejection is a sentence for the panel)
+//   d.every(fn, ms) -> stop()               (optional: with none the call does not watch the constellation)
+//   d.catchUp({ host, name }) -> Promise<{ approve }>   works out the keys that follow from one held (people added) and says whether one waits for the passkey (optional)
+//   d.renew({ address }) / d.approve() -> Promise       the shell's own questions for a new key and for opening a waiting one (optional; a rejection is a sentence for the panel)
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(root);
   else factory(root);
 })(typeof window !== 'undefined' ? window : globalThis, function (root) {
   'use strict';
+  var WATCH_MS = 15 * 1000;                         // how often the constellation is read while a call is on (the read is the whole log: its cost has not been measured)
   var KEEP_KEYS = 200;                              // the newest epochs given to the call's worker (a person who was in more than this many key changes is not helped by older ones)
   var JOIN_MS = 30000;                              // the time the join may take before it is called failed
 
@@ -52,6 +61,7 @@
     function finish(c, why) {
       if (c.done) return;
       c.done = true;
+      if (c.watch) { try { c.watch(); } catch (e) { /* stopped */ } c.watch = null; }
       if (c.follow) { try { c.follow.stop(); } catch (e) { /* stopped */ } }
       Object.keys(c.plays).forEach(function (k) { try { c.plays[k](); } catch (e) { /* gone */ } });
       c.plays = {};
@@ -129,6 +139,7 @@
       if (what === 'cancel' && c.state === 'asking') return finish(c, 'You did not join.');
       if (what === 'hang') return finish(c, 'You left the call.');
       if (what === 'mute') return setMic(c, !c.mic);
+      if (what === 'renew' || what === 'approve') return doKey(c, what);
       if (what !== 'join' || c.state !== 'asking') return;
       set(c, 'joining');
       var timer = setTimeout(function () { if (!c.done && c.state === 'joining') finish(c, 'The call did not start in time.'); }, JOIN_MS);
@@ -164,6 +175,7 @@
         set(c, 'active');
         refreshPeople(c);
         tell(c);
+        if (d.every) c.watch = d.every(function () { check(c); }, WATCH_MS);
       } catch (e) {
         finish(c, sentenceOf(e, 'The call could not be joined.'));
       } finally {
@@ -171,6 +183,72 @@
         if (keys) Object.keys(keys).forEach(function (n) { wipe(keys[n]); });
       }
     }
+    // ---- while the call is on: who is still a member, and which key is the newest ------------------------------------------------------------------
+    // One check at a time. A failed read or a failed hand-over is no reason to end the call: it is said once in the note and tried again at the next check.
+    function check(c) {
+      if (c.checking) return c.checking;
+      if (c.done || c.state !== 'active') return Promise.resolve();
+      var p = (async function () {
+        var changed = false;
+        try {
+          var got = await d.read({ host: c.host, name: c.name });
+          if (c.done) return;
+          var reader = got.reader, info = reader.info(), mine = info.members && info.members[c.me];
+          if (!mine) return finish(c, 'You are no longer a member of ' + c.address + ', so the call was ended for you.');
+          var plan = reader.plan(), due = plan && plan.due && plan.reason === 'remove' ? { mine: mine.role === 'owner' || mine.role === 'admin' } : null;
+          if (JSON.stringify(due) !== JSON.stringify(c.keyDue || null)) { c.keyDue = due; changed = true; }
+          var n = info.epoch && info.epoch.n;
+          if (n > c.epoch) { if (await adopt(c, n)) changed = true; }
+          else if (c.needsKey) { c.needsKey = null; changed = true; }
+        } catch (e) { /* the next check tries again */ }
+        finally { c.checking = null; if (changed && !c.done) emit(c); }
+      })();
+      c.checking = p;
+      return p;
+    }
+    // The key of epoch n, given to the running call. Resolves true when something the panel shows changed.
+    async function adopt(c, n) {
+      var held = await d.keys.get(c.cx, n);
+      if (!held && d.catchUp) {
+        var r = await d.catchUp({ host: c.host, name: c.name });
+        if (c.done) return false;
+        held = await d.keys.get(c.cx, n);
+        if (!held) { var was = c.needsKey; c.needsKey = r && r.approve ? n : null; return was !== c.needsKey; }
+      }
+      if (!held) return false;
+      wipe(held);
+      var keys = {};
+      try {
+        var have = (await d.keys.epochs(c.cx)).filter(function (e) { return e <= n; }).sort(function (a, b) { return b - a; }).slice(0, KEEP_KEYS);
+        for (var i = 0; i < have.length; i++) { var k = await d.keys.get(c.cx, have[i]); if (k) keys[have[i]] = k; }
+        if (c.done || !c.call) return false;
+        if (!keys[n]) return false;
+        if (typeof c.call.setKeys !== 'function') throw say('This call cannot be given a new key.');
+        await c.call.setKeys({ epoch: n, keys: keys });
+        c.epoch = n; c.needsKey = null; c.keyNote = null;
+        return true;
+      } catch (e) {
+        var note = 'The new key could not be given to the call: ' + sentenceOf(e, 'it was refused.');
+        if (c.keyNote === note) return false;
+        c.keyNote = note; return true;
+      } finally { Object.keys(keys).forEach(function (k) { wipe(keys[k]); }); }
+    }
+    // The panel's two buttons: both are the shell's own questions (d.renew, d.approve), asked only after a real click, and one at a time.
+    async function doKey(c, what) {
+      var fn = what === 'renew' ? d.renew : d.approve;
+      if (typeof fn !== 'function' || c.busyKey || c.done || c.state !== 'active') return;
+      if (what === 'renew' && !(c.keyDue && c.keyDue.mine)) return;
+      if (what === 'approve' && !c.needsKey) return;
+      c.busyKey = what; c.keyNote = null; emit(c);
+      try { await (what === 'renew' ? fn({ address: c.address }) : fn()); }
+      catch (e) { c.keyNote = sentenceOf(e, what === 'renew' ? 'The key was not renewed.' : 'The key was not opened.'); }
+      c.busyKey = null;
+      if (c.done) return;
+      if (c.checking) { try { await c.checking; } catch (e) { /* ignore */ } }
+      await check(c);
+      if (!c.done) emit(c);
+    }
+
     // Tells the others the person is in the call (see the head of this file). Sets c.told: undefined (not tried) | true | a sentence (not told, and why).
     function tell(c) {
       if (!d.announce || c.done) return;
@@ -196,6 +274,8 @@
       },
       end: function () { var c = cur; if (c && !c.done) finish(c, 'You left the call.'); return c ? view(c) : null; },
       state: function () { return cur ? view(cur) : null; },
+      // one look at the constellation now (the timer does this every WATCH_MS; a test or a person's own action may ask)
+      check: function () { var c = cur; return c ? check(c) : Promise.resolve(); },
       onEvent: function (f) { listener = f; },
       // the session ended: the call, the microphone and the keys go with it
       reset: function () { var c = cur; cur = null; if (c) { c.paint = null; finish(c, 'The session ended.'); } if (d.hide) d.hide(); },
@@ -228,7 +308,7 @@
     ui = { box: box, title: title, status: status, people: people, note: note, btns: btns };
     return ui;
   }
-  var LABELS = { join: 'Join', cancel: 'Cancel', hang: 'Leave', mute: 'Mute', unmute: 'Unmute', close: 'Close' };
+  var LABELS = { join: 'Join', cancel: 'Cancel', hang: 'Leave', mute: 'Mute', unmute: 'Unmute', close: 'Close', renew: 'Renew key', approve: 'Approve new key' };
   function paint(c) {
     var u = build();
     u.title.textContent = c.address;
@@ -239,13 +319,20 @@
     if (c.state === 'active') c.people.forEach(function (p) { u.people.appendChild(el('div', 'person', p.you ? 'You' : (p.name || 'Someone'))); });
     // whether the others were told, once the call is going (a sentence when they were not: the call goes on either way)
     var told = c.state === 'active' ? (c.told === true ? 'The other members were told.' : typeof c.told === 'string' ? 'The other members were not told: ' + c.told : '') : '';
-    u.note.textContent = told; u.note.hidden = !told;
+    var lines = [];
+    if (c.state === 'active' && c.keyDue) lines.push('Somebody left ' + c.address + ' and the key has not been renewed yet, so they could still hear this call until it is.' + (c.keyDue.mine ? '' : ' An owner or an admin has to renew it.'));
+    if (c.state === 'active' && c.needsKey) lines.push('A newer key has been made. Until you approve it you cannot hear the people who already use it.');
+    if (c.state === 'active' && c.keyNote) lines.push(c.keyNote);
+    if (told) lines.push(told);
+    u.note.textContent = lines.join(' '); u.note.hidden = !lines.length;
     u.btns.textContent = '';
     var acts = c.state === 'asking' ? ['join', 'cancel'] : c.state === 'joining' ? ['cancel'] : c.state === 'active' ? ['mute', 'hang'] : ['close'];
+    if (c.state === 'active' && c.needsKey) acts.unshift('approve');
+    if (c.state === 'active' && c.keyDue && c.keyDue.mine) acts.unshift('renew');
     acts.forEach(function (a) {
       var label = a === 'mute' && !c.mic ? LABELS.unmute : LABELS[a];
       if (a === 'cancel' && c.state === 'joining') a = 'hang';
-      var b = el('button', a, label); b.type = 'button'; b.setAttribute('data-act', a); u.btns.appendChild(b);
+      var b = el('button', a, label); b.type = 'button'; b.setAttribute('data-act', a); if (c.busyKey === a) b.disabled = true; u.btns.appendChild(b);
     });
     u.box.hidden = false;
   }
@@ -266,6 +353,27 @@
     },
     busy: function () { return root.keoCall && root.keoCall.state && root.keoCall.state() ? 'A call over a connection is going. Finish it first.' : null; },
     announce: function (a) { return root.keoCxWrite.signal(a); },
+    every: function (fn, ms) { var t = root.setInterval(fn, ms); return function () { root.clearInterval(t); }; },
+    // The keys that follow from one this device holds (people added) are worked out here, with no passkey (keo-cxopen.js, a dry run: nothing is fetched or opened); the answer says
+    // whether a key made for this person is still waiting for the passkey.
+    catchUp: function (a) {
+      var s = root.keoIdentity.sessionWorldKey();
+      if (!s || !root.keoCxOpen) return Promise.resolve({ approve: false });
+      return root.keoCxOpen.run({
+        dry: true, did: s.did, groups: [{ host: a.host, name: a.name }],
+        live: function () { var x = root.keoIdentity.sessionWorldKey(); return !!x && x.key === s.key; },
+        read: function (g) { return root.keoHostClient.readConstellation({ host: g.host, name: g.name }); },
+        held: function (space) { return root.keoEpochKeys.epochs(space); },
+        reach: function (space, n, reasons) { return root.keoEpochKeys.reach(space, n, reasons); },
+        open: function () { return Promise.reject(new Error('A dry run opens nothing.')); }
+      }).then(function (rep) {
+        var g = rep.groups[0];
+        return { approve: !!g && (g.epochs || []).some(function (e) { return e.state === 'approve'; }) };
+      });
+    },
+    // the shell's own questions (shell.js): the person's click in this panel is the gesture, and the question is asked before anything else
+    renew: function (a) { return root.keoCxCallOps.renew(a); },
+    approve: function () { return root.keoCxCallOps.approve(); },
     paint: paint,
     hide: function () { if (ui) ui.box.hidden = true; }
   };

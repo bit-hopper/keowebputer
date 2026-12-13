@@ -15,8 +15,14 @@
 // Phase O: the announcements. Joining makes ONE sealed post (an announcement that the page's person is in the call), and no passkey; leaving adds none when the host would refuse it (a key change was due), so the
 // announcement stays until the time limit lets it go; the real reader reads the log with none disputed; a third member given the key makes the page's constellation list ANOTHER member's call for the world as
 // { address, id, count, names } only, found by reading alone (no POST, no question, no passkey).
-// NOT shown: a real authenticator, a real microphone or speech (a beep and a tone), more than two people at once, a key change in the middle of a call, a person removed from the
-// constellation being cut off, TLS or a relay on another machine, a headed run, what the panel looks like to a person (the panel's words and buttons are read, not judged).
+// Phase Q: a PERSON REMOVED IN THE MIDDLE OF A CALL (the removal cut-off, slice 1). A constellation Node's owner makes, with the page as an admin and two more people in a tab each; the
+// page opens its key by Approve (one passkey) and joins; the owner removes one of them; the page's own timer finds it (no help from the test), the panel says the key is due and offers
+// Renew key; a real click and the shell's question (worded as the panel's own); the page makes the new key without a passkey, hands it to the running call and the call goes on. What
+// each ear hears is counted by streams whose decoded energy rises: the removed person hears nothing of the page after the switch; the other person hears nothing of it until Node
+// hands THEIR tab the new key. A second removal made by Node: the key is sealed to the page, so the panel offers Approve new key; a real click, the shell's question, ONE passkey,
+// and the page holds the key Node made and the call is given it.
+// NOT shown: a real authenticator, a real microphone or speech (a beep and a tone), more than three people at once, a person removed from the constellation being CUT OFF from
+// the relay (slice 2: the relay is not told, so they stay in the call), TLS or a relay on another machine, a headed run, what the panel looks like to a person (the panel's words and buttons are read, not judged).
 // Usage: [KEO_HEADLESS=1] node tests/keo-cxcall-wire-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
 // Use a FRESH work dir for every run. Declined questions are not asked again for ten seconds, so the run takes a few minutes.
 const fs = require('fs');
@@ -36,7 +42,7 @@ const { MediasoupEngine } = require(path.join(SFU, 'lib', 'engine-mediasoup.js')
 const { createRelay } = require(path.join(SFU, 'lib', 'relay.js'));
 const workerBin = require(path.join(SFU, 'lib', 'worker-bin.js'));
 const sh = (f) => require(path.join(REPO, 'shell', f));
-const ep = sh('keo-epoch.js'), cl = sh('keo-cxlog.js');
+const ep = sh('keo-epoch.js'), cl = sh('keo-cxlog.js'), kd = sh('keo-did.js');
 const F = require('./cxlog-fixtures.js');
 const claimNameElsewhere = require('./claim-name.js');
 const headless = !!process.env.KEO_HEADLESS;
@@ -497,13 +503,129 @@ const COUNTERS = `(() => {
     const tL = tickets().length;
 
     // ---- signing out ends a call --------------------------------------------------------------------------------------------------------------------
+
+    // ---- a person removed in the middle of a call (the removal cut-off, slice 1) ---------------------------------------------------------------------
+    phase = 'Q';
+    const R = 'vault-r';
+    const postX = async (name, P, type, body, copies) => {
+      const st = await F.statement(P, certs[P.did], { purpose: 'keo-cx-event', aud: origin, cx: type === 'genesis' ? null : cxOf[name], type, body }, { time: Date.now() });
+      const id = await F.helloHash(st.msg.hello);
+      if (type === 'genesis') cxOf[name] = id;
+      const res = await fetch(origin + '/c/' + name + '/events', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ msg: st.msg, bundle: st.bundle, copies: copies }) });
+      const j = await res.json().catch(() => null);
+      if (!(res.ok && j && j.ok)) throw new Error('the host refused ' + type + ' in ' + name + ': ' + JSON.stringify(j));
+      return id;
+    };
+    const proofQ = await inPage(page, () => window.keoIdentity.deviceProof().then((x) => ({ inception: x.inception, sigs: x.sigs, events: x.events })));
+    const verQ = proofQ.ok && await kd.verifyLog(proofQ.r, DID);
+    check('(setup) the page\'s identity publishes a mail key in its own log, so Node can seal a key to it', !!(verQ && verQ.ok && verQ.state.encryption && verQ.state.encryption.key), verQ && verQ.error);
+    const pageP = { did: DID, state: verQ.state };
+    const sealQ = (list) => list.slice().sort().map((d) => ({ did: d, encryption: ([E, O, S, pageP].find((q) => q.did === d)).state.encryption }));
+    await postX(R, O, 'genesis', { name: R, host: H.host, policy: { join: 'invite', sealed: true } });
+    await postX(R, O, 'member-add', { did: DID, role: 'admin' }); await postX(R, O, 'member-add', { did: E.did }); await postX(R, O, 'member-add', { did: S.did });
+    const q1 = await ep.makeEpoch({ space: cxOf[R], epoch: 1, prev: null, reason: 'create', history: false, recipients: sealQ([O.did, DID, E.did, S.did]) });
+    await postX(R, O, 'epoch', q1.body, q1.copies);
+    const KQ1 = hex(q1.key);
+    // the page can only seal a new key to people whose identity log it has seen: a member shows theirs by authoring something, so each of the two Node members posts once
+    for (const P of [E, S]) await postX(R, P, 'post', await PX.sealSignal(Uint8Array.from(Buffer.from(KQ1, 'hex')), { space: cxOf[R], epoch: 1, author: P.did }, 'ended'));
+    p1 = keoCall(frame, 'cx.add', { address: H.host + '/c/' + R }); await ask(true); r = await p1;
+    check('(setup) the page puts the constellation Node made on its list', r.ok, r);
+    const signsQ0 = await signCount();
+    p1 = keoCall(frame, 'cx.approve', {}); const qa = await ask(true); r = await p1;
+    check('(setup) the page opens its key by Approve: ONE passkey, and the key is the one Node made', r.ok && (await signCount()) === signsQ0 + 1 &&
+      (await inPage(page, async (cx) => Array.from(await window.keoEpochKeys.get(cx, 1), (x) => x.toString(16).padStart(2, '0')).join(''), cxOf[R])).r === KQ1, [r, signsQ0, await signCount()]);
+    check('  (the approval\'s question from the world is worded as the world\'s: "The world you are in asked for this")', /The world you are in asked for this/.test(qa.text), qa);
+    r = await keoCall(frame, 'cx.call', { address: H.host + '/c/' + R });
+    check('(setup) the page asks to join the call in the constellation Node made', r.ok && r.r.state === 'asking', r);
+    await page.click('#keo-cxcall button.join');
+    check('(setup) the page is in the call', await until(async () => { const x = (await keoCall(frame, 'cx.call.state')).r; return x && x.state === 'active'; }, 30000));
+    const tabQE = await mkTab(), tabQS = await mkTab();
+    const tkE = await ticketFor(E, R), tkS = await ticketFor(S, R);
+    const jQE = await tabQE.evaluate((o) => window.go(o), { relay: relay.url, ticket: tkE.ticket, who: 'E', send: true, w: 320, h: 180, kbps: [80, 150, 250], sim: false, e2ee: { space: cxOf[R], epoch: 1, keyHex: KQ1 }, follow: {} }).catch((e) => ({ error: String(e).slice(0, 200) }));
+    const jQS = await tabQS.evaluate((o) => window.go(o), { relay: relay.url, ticket: tkS.ticket, who: 'S', send: false, e2ee: { space: cxOf[R], epoch: 1, keyHex: KQ1 }, follow: {} }).catch((e) => ({ error: String(e).slice(0, 200) }));
+    check('(setup) the two other members are in the call: one sends, one only listens', jQE && jQE.sending === true && jQS && jQS.sending === false && !jQS.error, [jQE, jQS]);
+    // which ears hear sound: the number of incoming audio streams whose decoded energy rises over three seconds (streams are told apart by their place in the list, which does not change)
+    const tabEnergies = (t) => t.evaluate(async () => (await window.stats()).inA.map((a) => a.energy || 0));
+    const pageEnergies = () => page.evaluate(async () => { const out = []; for (const pc of window.__cc.pcs) { if (pc.connectionState === 'closed') continue; for (const x of (await pc.getStats()).values()) if (x.type === 'inbound-rtp' && x.kind === 'audio') out.push(x.totalAudioEnergy || 0); } return out; });
+    const rising = async (get) => { const a = await get(); await sleep(3000); const b = await get(); return b.filter((x, i) => x > (a[i] || 0)).length; };
+    await until(async () => (await rising(() => tabEnergies(tabQS))) >= 2, 40000);
+    const before = { page: await rising(pageEnergies), listener: await rising(() => tabEnergies(tabQS)), sender: await rising(() => tabEnergies(tabQE)) };
+    check('before anything changes every ear hears: the page hears one stream (the person who sends), the person who listens hears two (the page and the other), the other hears one (the page)', eq(before, { page: 1, listener: 2, sender: 1 }), before);
+    pn = await panel();
+    check('no warning and no key button while nobody has left', !!pn && eq(pn.buttons, ['Mute', 'Leave']) && !/left/.test(await page.evaluate(() => document.querySelector('#keo-cxcall .note').textContent)), pn);
+
+    // Node's owner removes one of them: the page finds it with its OWN timer (15 seconds), nothing asks it to look
+    await postX(R, O, 'member-remove', { did: E.did });
+    const signsQ1 = await signCount(), postsQ1 = hostReqs().filter((x) => /^POST /.test(x)).length;
+    const warned = await until(async () => { const q = await panel(); return q && q.buttons.includes('Renew key'); }, 40000);
+    pn = await panel();
+    const noteQ = await page.evaluate(() => document.querySelector('#keo-cxcall .note').textContent);
+    check('the page\'s own timer finds the removal: the call goes on, the panel says somebody left and the key is not renewed, and offers Renew key (the page is an admin)',
+      warned && /Somebody left/.test(noteQ) && /could still hear/.test(noteQ) && eq(pn.buttons, ['Renew key', 'Mute', 'Leave']) && (await keoCall(frame, 'cx.call.state')).r.state === 'active', [pn, noteQ]);
+    check('  finding it was reading only: no post, no passkey, no question', hostReqs().filter((x) => /^POST /.test(x)).length === postsQ1 && (await signCount()) === signsQ1 && !(await questionUp()));
+    check('  nothing changed in the sound yet: the removed person still hears the page', (await rising(() => tabEnergies(tabQE))) === 1);
+
+    // Renew key: a real click, the shell's own question, no passkey (the page makes the key itself)
+    await page.click('#keo-cxcall button.renew');
+    const qr = await ask(true);
+    check('the question names the constellation, says it makes a new key so the person who left cannot read what is posted next, and says the person pressed Renew key in the call panel',
+      /Give out the key of /.test(qr.title) && qr.title.indexOf(H.host + '/c/' + R) >= 0 && /new key for the \d+ people? still in/.test(qr.text) && /You pressed Renew key in the call panel/.test(qr.text) && !/The world you are in asked/.test(qr.text), qr);
+    const gone = await until(async () => { const q = await panel(); return q && !q.buttons.includes('Renew key'); }, 40000);
+    const noteAfter = await page.evaluate(() => document.querySelector('#keo-cxcall .note').textContent);
+    check('the new key arrives: Renew key goes from the panel, the call is the same call (the page asked the host for one ticket in this constellation, and is still in it)',
+      gone && (await keoCall(frame, 'cx.call.state')).r.state === 'active' && tickets().filter((x) => /vault-r\/call$/.test(x)).length === 1, [gone, noteAfter, tickets().filter((x) => /vault-r\/call$/.test(x)).length]);
+    const nodeRQ = await readNode(R);
+    check('the host holds the key change as a removal, and no key change is due any more', !!nodeRQ.epoch(2) && nodeRQ.epoch(2).reason === 'remove' && nodeRQ.plan().due === false, nodeRQ.epoch(2) && nodeRQ.epoch(2).reason);
+    check('the page asked the authenticator for nothing (it made the key itself and the host\'s certificate was held)', (await signCount()) === signsQ1, [signsQ1, await signCount()]);
+    const pageK2q = await inPage(page, async (cx) => Array.from(await window.keoEpochKeys.get(cx, 2), (x) => x.toString(16).padStart(2, '0')).join(''), cxOf[R]);
+    check('the page holds the new key', pageK2q.ok && pageK2q.r.length === 64, pageK2q);
+    await sleep(1500);
+    check('after the switch the removed person, who holds only the old key, hears nothing of the page', (await rising(() => tabEnergies(tabQE))) === 0);
+    check('the other person, who has not been given the new key yet, hears the removed person (old key) and no longer the page: one stream rises, not two', (await rising(() => tabEnergies(tabQS))) === 1);
+    const nodeOpen = async (P, n) => { const rd = await readNode(R), e = rd.epoch(n), d = await cl.fetchCopy({ origin, name: R, get: nodeGet, reader: rd, epoch: n, did: P.did }); const o = d.ok && await ep.openEpoch(e.body, P.ctx, { sealedTo: e.sealedTo, download: d.download }); return o && hex(o.key); };
+    const KQ2 = await nodeOpen(S, 2);
+    check('Node opens the new key from the host\'s copy made for the other person, and it is the one the page holds', !!KQ2 && KQ2 === pageK2q.r, [!!KQ2]);
+    await tabQS.evaluate(([n, m]) => window.setKeys(n, m), [2, { 1: KQ1, 2: KQ2 }]);
+    check('given the new key the other person hears the page again: two streams rise', await until(async () => (await rising(() => tabEnergies(tabQS))) === 2, 30000));
+    const stillHeard = await rising(pageEnergies);
+    note('MEASURED (one run): after the key switch the page still hears ' + stillHeard + ' stream(s) from the removed person, who sends under the OLD key, because a receiver opens any key it holds. The relay is not told in this slice, so nothing but the key stops their own sound being heard.');
+
+    // a second removal made by Node: the key is sealed to the page, which must open it with its passkey
+    await postX(R, O, 'member-remove', { did: S.did });
+    await page.evaluate(() => window.keoCxCall.check());
+    pn = await panel();
+    check('a second removal: the panel warns again and offers Renew key', !!pn && pn.buttons.includes('Renew key') && /Somebody left/.test(await page.evaluate(() => document.querySelector('#keo-cxcall .note').textContent)), pn);
+    const rdQ = await readNode(R);
+    const q3 = await ep.makeEpoch({ space: cxOf[R], epoch: 3, prev: rdQ.epoch(2).id, reason: 'remove', history: false, recipients: sealQ([O.did, DID]) });
+    await postX(R, O, 'epoch', q3.body, q3.copies);
+    const signsQ2 = await signCount();
+    await page.evaluate(() => window.keoCxCall.check());
+    pn = await panel();
+    const noteQ3 = await page.evaluate(() => document.querySelector('#keo-cxcall .note').textContent);
+    check('Node made the key, sealed to the page: the panel offers Approve new key and says it cannot hear those who use it until then; the call goes on with no prompt shown',
+      !!pn && pn.buttons[0] === 'Approve new key' && !pn.buttons.includes('Renew key') && /newer key has been made/.test(noteQ3) && !(await questionUp()) && (await signCount()) === signsQ2, [pn, noteQ3]);
+    await page.click('#keo-cxcall button.approve');
+    const qap = await ask(true);
+    check('the question is the shell\'s own, worded as the panel\'s own button', /Open the keys waiting for you/.test(qap.title) && /You pressed Approve new key in the call panel/.test(qap.text) && !/The world you are in asked/.test(qap.text), qap);
+    check('after the click the offer goes from the panel and the same call goes on', await until(async () => { const q = await panel(); return q && !q.buttons.includes('Approve new key'); }, 40000) && (await keoCall(frame, 'cx.call.state')).r.state === 'active');
+    check('it cost ONE passkey (measured by the authenticator)', (await signCount()) === signsQ2 + 1, [signsQ2, await signCount()]);
+    const pageK3q = await inPage(page, async (cx) => Array.from(await window.keoEpochKeys.get(cx, 3), (x) => x.toString(16).padStart(2, '0')).join(''), cxOf[R]);
+    check('the page holds exactly the key Node made', pageK3q.ok && pageK3q.r === hex(q3.key), pageK3q);
+    check('and the panel carries no warning or offer any more', !/newer key|Somebody left/.test(await page.evaluate(() => document.querySelector('#keo-cxcall .note').textContent)));
+    const evsQ = (await frame.evaluate(() => window.__ev.slice())).join('');
+    check('nothing the world was told in all of this holds an identity, a key, a ticket or the constellation\'s id', !/did:keo|k1\./.test(evsQ) && evsQ.indexOf(cxOf[R]) < 0 && evsQ.indexOf(KQ1) < 0 && evsQ.indexOf(KQ2) < 0, evsQ.slice(0, 200));
+    await tabQE.evaluate(() => window.leave()).catch(() => {}); await tabQS.evaluate(() => window.leave()).catch(() => {});
+    await page.click('#keo-cxcall button.hang');
+    check('Leave ends it and the relay holds no room', await until(async () => relay.rooms.size === 0, 15000), relay.rooms.size);
+    await page.click('#keo-cxcall button.close');
+
     phase = 'L';
     p1 = keoCall(frame, 'cx.create', { name: 'vault-b', host: H.host, join: 'invite', sealed: true }); await ask(true); r = await p1;
     check('(setup) the page makes a second private constellation, vault-b', r.ok && r.r.keyed === true, r);
     r = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault-b' });
     await page.click('#keo-cxcall button.join');
     const again2 = await until(async () => { const s = (await keoCall(frame, 'cx.call.state')).r; return s && s.state === 'active'; }, 30000);
-    check('a second call is joined with a new ticket', again2 && eq(tickets().slice(tL).map((x) => x.replace(origin, '')), ['POST /c/vault-b/call']), tickets().slice(tL));
+    check('a second call is joined with a new ticket', again2 && eq(tickets().slice(tL).filter((x) => !/vault-r\/call$/.test(x)).map((x) => x.replace(origin, '')), ['POST /c/vault-b/call']), tickets().slice(tL));
     await inPage(page, () => window.keoIdentity.signOut());
     await sleep(1500);
     check('signing out ends the call: the panel is gone and the microphone is let go', (await panel()) === null && await page.evaluate(() => window.__cc.streams.every((s) => s.getTracks().every((t) => t.readyState === 'ended'))));
@@ -512,8 +634,8 @@ const COUNTERS = `(() => {
     // ---- what the page did and what the world was told --------------------------------------------------------------------------------------
     phase = 'M';
     const own = hostReqs();
-    const okReq = (x) => /^GET /.test(x) || /^POST \S+\/c\/[a-z0-9-]+\/events$/.test(x) || /^POST \S+\/c\/vault(-b)?\/call$/.test(x);
-    check('the page asked the host only for plain reads, event posts and the two tickets', own.length > 0 && own.every(okReq), own.filter((x) => !okReq(x)));
+    const okReq = (x) => /^GET /.test(x) || /^POST \S+\/c\/[a-z0-9-]+\/events$/.test(x) || /^POST \S+\/c\/vault(-b|-r)?\/call$/.test(x);
+    check('the page asked the host only for plain reads, event posts and the tickets of its calls', own.length > 0 && own.every(okReq), own.filter((x) => !okReq(x)));
     const relayReqs = outside.filter((x) => x.indexOf(relay.url) >= 0);
     check('the page talked to the relay only with the relay client\'s own requests (the event stream and the calls)', relayReqs.length > 0 && relayReqs.every((x) => /^(GET|POST) \S+\/v1\/(events|rpc)$/.test(x)), relayReqs.filter((x) => !/^(GET|POST) \S+\/v1\/(events|rpc)$/.test(x)));
     check('the world frame itself asked neither the host nor the relay for anything', worldSide.filter((x) => x.indexOf(origin) >= 0 || x.indexOf(relay.url) >= 0).length === 0, worldSide.filter((x) => x.indexOf(origin) >= 0 || x.indexOf(relay.url) >= 0));

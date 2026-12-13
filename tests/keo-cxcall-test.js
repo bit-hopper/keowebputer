@@ -205,6 +205,125 @@ const whyOf = (r) => { const s = r.logic.state(); return s && s.why; };
   let threw = false; try { r.logic.reset(); await tick(); await tick(); await tick(); } catch (e) { threw = true; }
   check('a session that ends during a call tries to announce the leave and its refusal raises nothing', !threw && eq(sent, ['started', 'ended']), [threw, sent]);
 
+  // ---- while the call is on: somebody removed, a new key, the passkey (slice 1 of the removal cut-off) -----------------------------------------------------
+  phase = 'P';
+  // A constellation that changes under the call. w.members, w.epoch, w.due ('remove' | 'add' | false), w.held (the epochs this device holds), w.fail (the host does not answer).
+  const world = (x) => Object.assign({ members: { 'did:keo:me': { role: 'member' }, 'did:keo:ann': { role: 'owner' } }, epoch: 2, due: false, held: new Set([1, 2]), fail: false, reads: 0 }, x || {});
+  const rg = (w, extra) => (r) => Object.assign({
+    read: async () => {
+      w.reads++; await tick(); if (w.fail) throw new Error('The host did not answer.');
+      return { reader: { info: () => ({ cx: 'cx1', members: w.members, policy: { sealed: true }, epoch: { n: w.epoch } }), plan: () => w.due ? { due: true, reason: w.due } : { due: false } }, names: null };
+    },
+    keys: {
+      epochs: async () => [...w.held].sort((a, b) => a - b),
+      get: async (cx, n) => { if (!w.held.has(n)) return null; const b = new Uint8Array(32).fill(n + 10); r.handed.push(b); return b; }
+    },
+    every: (fn, ms) => { r.every = { fn, ms, stopped: 0 }; return () => { r.every.stopped++; }; },
+    paint: (c) => { r.painted.push(c.state); r.lastC = c; },
+    join: async (o) => {
+      r.joins++;
+      const call = { hello: { peer: 'p1' }, state: { peers: new Map() }, handlers: {}, left: 0, keysGiven: [], on(t, f) { this.handlers[t] = f; }, send: async () => ({}),
+        follow() { return { on() {}, stop() {} }; }, leave: async function () { call.left++; },
+        setKeys: async function (a) { if (r.setKeysFails) throw new Error('The worker did not answer.'); call.keysGiven.push({ epoch: a.epoch, epochs: Object.keys(a.keys).map(Number).sort(), live: Object.keys(a.keys).every((k) => a.keys[k].every((v) => v === Number(k) + 10)) }); } };
+      r.calls.push(call); return call;
+    }
+  }, extra || {});
+  const joined = async (w, extra) => { const x = rig(rg(w, extra)); await x.logic.start({ address: 'x' }); await x.logic.act('join'); return x; };
+
+  let w = world();
+  r = await joined(w);
+  check('a call that is on is watched: the timer is set once at 15 seconds and nothing is read until it fires', r.every && r.every.ms === 15000 && w.reads === 1, [r.every && r.every.ms, w.reads]);
+  await r.logic.check();
+  check('a look at an unchanged constellation changes nothing (still active, no key given to the call, no warning, no button)', stateOf(r) === 'active' && r.calls[0].keysGiven.length === 0 && !r.lastC.keyDue && !r.lastC.needsKey && w.reads === 2, [stateOf(r), r.calls[0].keysGiven]);
+  await Promise.all([r.logic.check(), r.logic.check(), r.logic.check()]);
+  check('three looks at the same moment read the host once', w.reads === 3, w.reads);
+  await r.logic.act('hang');
+  check('Leave stops the timer', r.every.stopped === 1 && await until(() => r.workers[0].ended === 1), r.every.stopped);
+  const readsAfter = w.reads; await r.logic.check();
+  check('a look after the call is over reads nothing', w.reads === readsAfter, [w.reads, readsAfter]);
+
+  // the relay ends it / the connection is lost: the timer stops as well
+  r = await joined(world()); r.calls[0].handlers.lost({}); await tick();
+  check('a lost connection also stops the timer', stateOf(r) === 'ended' && r.every.stopped === 1, [stateOf(r), r.every.stopped]);
+  r = await joined(world()); r.logic.reset();
+  check('a session that ends stops the timer', r.every.stopped === 1, r.every.stopped);
+
+  // this person is no longer a member
+  w = world(); r = await joined(w);
+  delete w.members['did:keo:me']; await r.logic.check();
+  check('a person who is no longer a member is dropped from the call, with the reason in words', stateOf(r) === 'ended' && /no longer a member of h\.example\/c\/vault/.test(whyOf(r) || ''), [stateOf(r), whyOf(r)]);
+  check('and the microphone is let go, the relay left once, the worker stopped and the timer stopped', !r.live() && r.calls[0].left === 1 && await until(() => r.workers[0].ended === 1) && r.every.stopped === 1, [r.live(), r.calls[0].left, r.every.stopped]);
+  check('every copy of a key that was asked for is overwritten', r.zeroed());
+
+  // somebody else was removed: the key is due
+  w = world(); r = await joined(w); w.due = 'remove'; await r.logic.check();
+  check('somebody removed and the key not renewed: the call goes on', stateOf(r) === 'active' && r.live(), stateOf(r));
+  check('the panel is told the key is due, and that a member who is not an owner or an admin cannot renew it', r.lastC.keyDue && r.lastC.keyDue.mine === false, r.lastC.keyDue);
+  let asked = 0;
+  w.due = false; r = await joined(w, { renew: async () => { asked++; } }); w.due = 'remove'; await r.logic.check();
+  await r.logic.act('renew');
+  check('a member who is not an owner or an admin cannot make the renew question appear', asked === 0, asked);
+
+  // people added: a key is due but nobody left, nothing to warn about
+  w = world(); r = await joined(w); w.due = 'add'; await r.logic.check();
+  check('a key due only because people were added is no warning', !r.lastC.keyDue, r.lastC.keyDue);
+
+  // the owner renews: the question is asked once, and the new key goes to the running call
+  w = world({ members: { 'did:keo:me': { role: 'owner' }, 'did:keo:bob': { role: 'member' } } });
+  let renews = [], gateR = gate();
+  r = await joined(w, { renew: async (a) => { renews.push(a.address); await gateR.p; w.epoch = 3; w.due = false; w.held.add(3); } });
+  w.due = 'remove'; await r.logic.check();
+  check('for an owner the panel offers to renew', r.lastC.keyDue && r.lastC.keyDue.mine === true, r.lastC.keyDue);
+  const a1 = r.logic.act('renew'); const a2 = r.logic.act('renew'); await tick();
+  check('Renew asks the shell once, with the address the module parsed, however often it is pressed', eq(renews, ['h.example/c/vault']), renews);
+  gateR.res(); await a1; await a2;
+  check('once the key is made the running call is given every key it holds up to the new one, those keys held their real bytes, and the epoch it seals under is the new one',
+    r.calls[0].keysGiven.length === 1 && r.calls[0].keysGiven[0].epoch === 3 && eq(r.calls[0].keysGiven[0].epochs, [1, 2, 3]) && r.calls[0].keysGiven[0].live, r.calls[0].keysGiven);
+  check('the warning is gone, the call is the same call, and every copy of a key asked for is overwritten', !r.lastC.keyDue && stateOf(r) === 'active' && r.joins === 1 && r.zeroed(), [r.lastC.keyDue, stateOf(r), r.joins]);
+  await r.logic.check();
+  check('a later look at the same epoch gives the call nothing more', r.calls[0].keysGiven.length === 1, r.calls[0].keysGiven.length);
+
+  // a renew that is refused: said, and the call goes on
+  w = world({ members: { 'did:keo:me': { role: 'admin' } } });
+  r = await joined(w, { renew: async () => { throw new Error('Not given: it was not confirmed.'); } });
+  w.due = 'remove'; await r.logic.check(); await r.logic.act('renew');
+  check('a renew that was not confirmed is said in the shell\'s words and the call goes on', stateOf(r) === 'active' && r.lastC.keyNote === 'Not given: it was not confirmed.' && r.lastC.busyKey === null, [stateOf(r), r.lastC.keyNote, r.lastC.busyKey]);
+
+  // a newer key this device already holds, or can work out without the passkey (people added)
+  w = world(); r = await joined(w, { catchUp: async () => { w.held.add(3); return { approve: false }; }, approve: async () => { asked++; } });
+  asked = 0; w.epoch = 3; await r.logic.check();
+  check('a newer key that can be worked out is given to the call without asking anything', r.calls[0].keysGiven.length === 1 && r.calls[0].keysGiven[0].epoch === 3 && asked === 0 && !r.lastC.needsKey, [r.calls[0].keysGiven, asked]);
+
+  // a newer key that waits for the passkey: offered, not forced; the person's click opens it and the call is given it
+  w = world(); let approves = 0;
+  r = await joined(w, { catchUp: async () => ({ approve: true }), approve: async () => { approves++; w.held.add(3); } });
+  w.epoch = 3; await r.logic.check();
+  check('a key that waits for the passkey is offered, not asked for, and the call is not given it yet', r.lastC.needsKey === 3 && approves === 0 && r.calls[0].keysGiven.length === 0 && stateOf(r) === 'active', [r.lastC.needsKey, approves]);
+  await r.logic.act('approve');
+  check('Approve asks the shell once and the call is then given the key', approves === 1 && r.calls[0].keysGiven.length === 1 && r.calls[0].keysGiven[0].epoch === 3 && !r.lastC.needsKey, [approves, r.calls[0].keysGiven, r.lastC.needsKey]);
+  await r.logic.act('approve');
+  check('Approve with nothing waiting asks nothing', approves === 1, approves);
+
+  // an approval that is cancelled
+  w = world(); r = await joined(w, { catchUp: async () => ({ approve: true }), approve: async () => { throw new Error('Not opened: it was not confirmed.'); } });
+  w.epoch = 3; await r.logic.check(); await r.logic.act('approve');
+  check('an approval that was not confirmed is said, the key is still offered, the call goes on', r.lastC.keyNote === 'Not opened: it was not confirmed.' && r.lastC.needsKey === 3 && stateOf(r) === 'active', [r.lastC.keyNote, r.lastC.needsKey]);
+
+  // the host does not answer: nothing happens, and the next look recovers
+  w = world(); r = await joined(w); w.fail = true; w.epoch = 3; w.held.add(3);
+  let threw2 = false; try { await r.logic.check(); } catch (e) { threw2 = true; }
+  check('a host that does not answer neither ends the call nor throws', !threw2 && stateOf(r) === 'active' && r.calls[0].keysGiven.length === 0, [threw2, stateOf(r)]);
+  w.fail = false; await r.logic.check();
+  check('and the next look gives the call the key', r.calls[0].keysGiven.length === 1 && r.calls[0].keysGiven[0].epoch === 3, r.calls[0].keysGiven);
+
+  // the call's worker refuses the keys: said, the call goes on, nothing is left unwiped
+  w = world(); r = await joined(w); r.setKeysFails = true; w.epoch = 3; w.held.add(3); await r.logic.check();
+  check('keys the worker refuses are said in the note, the call goes on, and the copies are overwritten', stateOf(r) === 'active' && /could not be given to the call/.test(r.lastC.keyNote || '') && r.zeroed(), [stateOf(r), r.lastC.keyNote]);
+
+  // an older stand-in with no timer, no catch-up and no questions still has a call
+  r = rig(); await r.logic.start({ address: 'x' }); await r.logic.act('join');
+  check('with no timer dependency the call has no watcher and still works', stateOf(r) === 'active' && !r.every);
+
   console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error('the test stopped: ' + (e && e.stack)); process.exit(1); });
