@@ -129,7 +129,15 @@ const whyOf = (r) => { const s = r.logic.state(); return s && s.why; };
   await r.logic.start({ address: 'x' }); await r.logic.act('join');
   check('the module listens for the word "closed" from the relay', typeof r.calls[0].handlers.closed === 'function', Object.keys(r.calls[0].handlers));
   if (r.calls[0].handlers.closed) r.calls[0].handlers.closed({ reason: 'removed' });
-  check('the relay\'s own word that the call is over ends it, with the reason it gave', stateOf(r) === 'ended' && /ended by the relay \(removed\)/.test(whyOf(r)) && !r.live(), [stateOf(r), whyOf(r)]);
+  check('the relay\'s word that the person was removed ends the call in plain words (not as a fault of the relay)', stateOf(r) === 'ended' && /no longer a member of .+, so the call was ended for you/.test(whyOf(r)) && !/relay/.test(whyOf(r)) && !r.live(), [stateOf(r), whyOf(r)]);
+  r = rig();
+  await r.logic.start({ address: 'x' }); await r.logic.act('join');
+  r.calls[0].handlers.closed({ reason: 'relay-stopping' });
+  check('any other word from the relay still ends the call with the reason it gave', stateOf(r) === 'ended' && /ended by the relay \(relay-stopping\)/.test(whyOf(r)) && !r.live(), [stateOf(r), whyOf(r)]);
+  r = rig();
+  await r.logic.start({ address: 'x' }); await r.logic.act('join');
+  r.calls[0].handlers.closed(undefined);
+  check('a closed with no reason at all still ends the call', stateOf(r) === 'ended' && /ended by the relay\./.test(whyOf(r)) && !r.live(), [stateOf(r), whyOf(r)]);
 
   // ---- "already in a call": each refusal on its own ------------------------------------------------------------------------------------------------
   phase = 'H';

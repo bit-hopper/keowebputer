@@ -20,7 +20,9 @@
 //    who left could still hear (the owner decided: no auto-mute, no ending). A new key this device cannot open without the passkey is offered as "Approve new key" (the shell's
 //    own question and one prompt); one that can be worked out (people added) is followed without asking. A member who has not switched still hears everyone, but cannot hear
 //    people who already did until they approve. A read that fails changes nothing: the next one tries again.
-// Not done in this slice: video, the host telling the relay to drop a removed person (host calls), last-N beyond what the relay enforces, a call that survives the page reloading.
+//    The host tells the relay as soon as it takes a removal (keo-server tellRelay), and the relay drops that person and refuses their older tickets; the person's own call then
+//    ends with the relay's word 'removed'. That is best effort (a relay that is down or unreachable is not retried for long), so the watcher above stays as the second line.
+// Not done in this slice: video, last-N beyond what the relay enforces, a call that survives the page reloading, a removal from a PARENT constellation reaching the calls of its rooms.
 //
 // `make(d)` holds the logic with every outside thing handed in, so a test can drive it with stand-ins; the page's own wiring and the panel are at the end and run only in
 // the browser.
@@ -160,7 +162,11 @@
         if (c.done) { try { await call.leave(); } catch (e) { /* gone */ } try { c.worker.terminate(); } catch (e) { /* ended */ } c.worker = null; return; }
         c.call = call;
         ['peer-joined', 'peer-left'].forEach(function (t) { call.on(t, function () { refreshPeople(c); }); });
-        call.on('closed', function (x) { finish(c, 'The call was ended by the relay' + (x && x.reason ? ' (' + x.reason + ')' : '') + '.'); });
+        // 'removed' is the host's word, passed on by the relay, that this person is no longer a member: said in plain words, not as a fault of the relay
+        call.on('closed', function (x) {
+          if (x && x.reason === 'removed') return finish(c, 'You are no longer a member of ' + c.address + ', so the call was ended for you.');
+          finish(c, 'The call was ended by the relay' + (x && x.reason ? ' (' + x.reason + ')' : '') + '.');
+        });
         call.on('lost', function () { finish(c, 'The connection to the call was lost.'); });
         var out = await call.send({ audio: c.stream.getAudioTracks()[0] });
         void out;

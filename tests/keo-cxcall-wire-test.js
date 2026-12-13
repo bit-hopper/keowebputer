@@ -541,6 +541,7 @@ const COUNTERS = `(() => {
     check('(setup) the page is in the call', await until(async () => { const x = (await keoCall(frame, 'cx.call.state')).r; return x && x.state === 'active'; }, 30000));
     const tabQE = await mkTab(), tabQS = await mkTab();
     const tkE = await ticketFor(E, R), tkS = await ticketFor(S, R);
+    const tkEold = await ticketFor(E, R);     // asked for before the removal and kept unused: the relay must refuse it afterwards
     const jQE = await tabQE.evaluate((o) => window.go(o), { relay: relay.url, ticket: tkE.ticket, who: 'E', send: true, w: 320, h: 180, kbps: [80, 150, 250], sim: false, e2ee: { space: cxOf[R], epoch: 1, keyHex: KQ1 }, follow: {} }).catch((e) => ({ error: String(e).slice(0, 200) }));
     const jQS = await tabQS.evaluate((o) => window.go(o), { relay: relay.url, ticket: tkS.ticket, who: 'S', send: false, e2ee: { space: cxOf[R], epoch: 1, keyHex: KQ1 }, follow: {} }).catch((e) => ({ error: String(e).slice(0, 200) }));
     check('(setup) the two other members are in the call: one sends, one only listens', jQE && jQE.sending === true && jQS && jQS.sending === false && !jQS.error, [jQE, jQS]);
@@ -555,15 +556,22 @@ const COUNTERS = `(() => {
     check('no warning and no key button while nobody has left', !!pn && eq(pn.buttons, ['Mute', 'Leave']) && !/left/.test(await page.evaluate(() => document.querySelector('#keo-cxcall .note').textContent)), pn);
 
     // Node's owner removes one of them: the page finds it with its OWN timer (15 seconds), nothing asks it to look
+    const logOf = (t) => t.evaluate(() => window.log()).catch(() => []);
     await postX(R, O, 'member-remove', { did: E.did });
     const signsQ1 = await signCount(), postsQ1 = hostReqs().filter((x) => /^POST /.test(x)).length;
+    // the removal is slice 2's part: the host tells the relay as soon as it takes the event, so the person is dropped within moments, with nobody pressing anything
+    const droppedE = await until(async () => (await logOf(tabQE)).includes('closed removed'), 15000);
+    check('the host told the relay: the call of the removed person is closed by the relay with the reason "removed", within seconds and before anything on the page has looked', droppedE, await logOf(tabQE));
+    check('  the call holds the page and the other person only, and the other person was told somebody left', await until(async () => relay.rooms.get(cxOf[R]) && relay.rooms.get(cxOf[R]).size === 2, 10000) && (await logOf(tabQS)).some((l) => /^left /.test(l)), [relay.rooms.get(cxOf[R]) && relay.rooms.get(cxOf[R]).size, await logOf(tabQS)]);
+    const reE = await tabQE.evaluate((o) => window.go(o), { relay: relay.url, ticket: tkEold.ticket, who: 'E', send: false, w: 320, h: 180, kbps: [80], sim: false, e2ee: { space: cxOf[R], epoch: 1, keyHex: KQ1 }, follow: {} }).then((x) => ({ joined: true, x }), (e) => ({ error: String(e).slice(0, 300) }));
+    check('  a ticket the removed person asked for before the removal is refused by the relay in words, and nothing is added to the call', !!reE.error && /no longer a member/.test(reE.error) && relay.rooms.get(cxOf[R]).size === 2, [reE, relay.rooms.get(cxOf[R]).size]);
     const warned = await until(async () => { const q = await panel(); return q && q.buttons.includes('Renew key'); }, 40000);
     pn = await panel();
     const noteQ = await page.evaluate(() => document.querySelector('#keo-cxcall .note').textContent);
     check('the page\'s own timer finds the removal: the call goes on, the panel says somebody left and the key is not renewed, and offers Renew key (the page is an admin)',
       warned && /Somebody left/.test(noteQ) && /could still hear/.test(noteQ) && eq(pn.buttons, ['Renew key', 'Mute', 'Leave']) && (await keoCall(frame, 'cx.call.state')).r.state === 'active', [pn, noteQ]);
     check('  finding it was reading only: no post, no passkey, no question', hostReqs().filter((x) => /^POST /.test(x)).length === postsQ1 && (await signCount()) === signsQ1 && !(await questionUp()));
-    check('  nothing changed in the sound yet: the removed person still hears the page', (await rising(() => tabEnergies(tabQE))) === 1);
+    check('  the page no longer hears the removed person (no stream of the page rises) though no new key has been made yet', (await rising(pageEnergies)) === 0, await pageEnergies());
 
     // Renew key: a real click, the shell's own question, no passkey (the page makes the key itself)
     await page.click('#keo-cxcall button.renew');
@@ -580,18 +588,18 @@ const COUNTERS = `(() => {
     const pageK2q = await inPage(page, async (cx) => Array.from(await window.keoEpochKeys.get(cx, 2), (x) => x.toString(16).padStart(2, '0')).join(''), cxOf[R]);
     check('the page holds the new key', pageK2q.ok && pageK2q.r.length === 64, pageK2q);
     await sleep(1500);
-    check('after the switch the removed person, who holds only the old key, hears nothing of the page', (await rising(() => tabEnergies(tabQE))) === 0);
-    check('the other person, who has not been given the new key yet, hears the removed person (old key) and no longer the page: one stream rises, not two', (await rising(() => tabEnergies(tabQS))) === 1);
+    check('the other person, who has not been given the new key yet, hears nobody now: the removed person is gone and the page sends under the new key', (await rising(() => tabEnergies(tabQS))) === 0);
     const nodeOpen = async (P, n) => { const rd = await readNode(R), e = rd.epoch(n), d = await cl.fetchCopy({ origin, name: R, get: nodeGet, reader: rd, epoch: n, did: P.did }); const o = d.ok && await ep.openEpoch(e.body, P.ctx, { sealedTo: e.sealedTo, download: d.download }); return o && hex(o.key); };
     const KQ2 = await nodeOpen(S, 2);
     check('Node opens the new key from the host\'s copy made for the other person, and it is the one the page holds', !!KQ2 && KQ2 === pageK2q.r, [!!KQ2]);
     await tabQS.evaluate(([n, m]) => window.setKeys(n, m), [2, { 1: KQ1, 2: KQ2 }]);
-    check('given the new key the other person hears the page again: two streams rise', await until(async () => (await rising(() => tabEnergies(tabQS))) === 2, 30000));
+    check('given the new key the other person hears the page again: one stream rises (the removed person is not in the call)', await until(async () => (await rising(() => tabEnergies(tabQS))) === 1, 30000));
     const stillHeard = await rising(pageEnergies);
-    note('MEASURED (one run): after the key switch the page still hears ' + stillHeard + ' stream(s) from the removed person, who sends under the OLD key, because a receiver opens any key it holds. The relay is not told in this slice, so nothing but the key stops their own sound being heard.');
+    check('the page hears nothing from the removed person any more: no stream rises (before the host told the relay, one measured run found it still heard them)', stillHeard === 0, stillHeard);
 
     // a second removal made by Node: the key is sealed to the page, which must open it with its passkey
     await postX(R, O, 'member-remove', { did: S.did });
+    check('the second removal: the relay closes the call of that person too with the reason "removed" and only the page is left in it', await until(async () => (await logOf(tabQS)).includes('closed removed'), 15000) && await until(async () => relay.rooms.get(cxOf[R]) && relay.rooms.get(cxOf[R]).size === 1, 10000), [await logOf(tabQS), relay.rooms.get(cxOf[R]) && relay.rooms.get(cxOf[R]).size]);
     await page.evaluate(() => window.keoCxCall.check());
     pn = await panel();
     check('a second removal: the panel warns again and offers Renew key', !!pn && pn.buttons.includes('Renew key') && /Somebody left/.test(await page.evaluate(() => document.querySelector('#keo-cxcall .note').textContent)), pn);
