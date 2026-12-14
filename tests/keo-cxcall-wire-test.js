@@ -21,6 +21,10 @@
 // each ear hears is counted by streams whose decoded energy rises: the removed person hears nothing of the page after the switch; the other person hears nothing of it until Node
 // hands THEIR tab the new key. A second removal made by Node: the key is sealed to the page, so the panel offers Approve new key; a real click, the shell's question, ONE passkey,
 // and the page holds the key Node made and the call is given it.
+// Phase R: a person taken out of the PARENT of a cluster in the middle of its call (a removal from a parent writes nothing in the cluster's log). A private parent and a private cluster with voice, made in Node;
+// the page and a second person are in both and in the cluster's call; the owner takes the second person out of the parent: the cluster's log and list do not change, yet the relay closes their call with
+// "removed", a ticket they had asked for before is refused, the host gives them no new one and takes no post from them in the cluster; the page's call goes on. Then the owner takes the PAGE's person out
+// of the parent: its call ends with the plain sentence, the microphone is let go, and asking again gets the host's words (no ticket, nothing joins the relay).
 // NOT shown: a real authenticator, a real microphone or speech (a beep and a tone), more than three people at once, a person removed from the constellation being CUT OFF from
 // the relay (slice 2: the relay is not told, so they stay in the call), TLS or a relay on another machine, a headed run, what the panel looks like to a person (the panel's words and buttons are read, not judged).
 // Usage: [KEO_HEADLESS=1] node tests/keo-cxcall-wire-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
@@ -627,13 +631,68 @@ const COUNTERS = `(() => {
     check('Leave ends it and the relay holds no room', await until(async () => relay.rooms.size === 0, 15000), relay.rooms.size);
     await page.click('#keo-cxcall button.close');
 
+    // ---- a person taken out of the PARENT of a cluster in the middle of its call ------------------------------------------------------------------------
+    // A removal from a parent writes nothing in its clusters' logs. The host itself must stop the person: the relay drops their call, a ticket they asked for before is
+    // refused, they get no new ticket and the host takes no post from them in the cluster, while the cluster's own list still holds them.
+    phase = 'R';
+    const PAR = 'vault-p', CL = 'vault-p-r';
+    await postX(PAR, O, 'genesis', { name: PAR, host: H.host, policy: { join: 'invite', sealed: true } });
+    await postX(PAR, O, 'member-add', { did: DID }); await postX(PAR, O, 'member-add', { did: E.did });
+    const r1p = await ep.makeEpoch({ space: cxOf[PAR], epoch: 1, prev: null, reason: 'create', history: false, recipients: sealQ([O.did, DID, E.did]) });
+    await postX(PAR, O, 'epoch', r1p.body, r1p.copies);
+    await postX(CL, O, 'genesis', { name: CL, host: H.host, policy: { join: 'invite', sealed: true }, parent: PAR, room: { voice: true, video: false, ephemeral: false } });
+    await postX(CL, O, 'member-add', { did: DID }); await postX(CL, O, 'member-add', { did: E.did });
+    const r1c = await ep.makeEpoch({ space: cxOf[CL], epoch: 1, prev: null, reason: 'create', history: false, recipients: sealQ([O.did, DID, E.did]) });
+    await postX(CL, O, 'epoch', r1c.body, r1c.copies);
+    const KC1 = hex(r1c.key);
+    p1 = keoCall(frame, 'cx.add', { address: H.host + '/c/' + CL }); await ask(true); r = await p1;
+    check('(setup) the page puts the private cluster on its list', r.ok, r);
+    p1 = keoCall(frame, 'cx.approve', {}); await ask(true); r = await p1;
+    check('(setup) the page opens the cluster\'s key, the one Node made', r.ok && (await inPage(page, async (cx) => Array.from(await window.keoEpochKeys.get(cx, 1), (x) => x.toString(16).padStart(2, '0')).join(''), cxOf[CL])).r === KC1, r);
+    r = await keoCall(frame, 'cx.call', { address: H.host + '/c/' + CL });
+    check('(setup) the page asks to join the cluster\'s call', r.ok && r.r.state === 'asking', r);
+    await page.click('#keo-cxcall button.join');
+    check('(setup) the page is in the cluster\'s call', await until(async () => { const x = (await keoCall(frame, 'cx.call.state')).r; return x && x.state === 'active'; }, 30000));
+    const tabRE = await mkTab();
+    const tkRE = await ticketFor(E, CL), tkREold = await ticketFor(E, CL);
+    check('(setup) the host gives a member of the parent and the cluster a ticket for the cluster', !!tkRE.ok && !!tkRE.ticket && !!tkREold.ticket, tkRE);
+    const jRE = await tabRE.evaluate((o) => window.go(o), { relay: relay.url, ticket: tkRE.ticket, who: 'E', send: false, kbps: [80], sim: false, e2ee: { space: cxOf[CL], epoch: 1, keyHex: KC1 }, follow: {} }).catch((e) => ({ error: String(e).slice(0, 200) }));
+    check('(setup) the other person is in the cluster\'s call too: the relay holds two', !!jRE && !jRE.error && await until(async () => relay.rooms.get(cxOf[CL]) && relay.rooms.get(cxOf[CL]).size === 2, 10000), [jRE, relay.rooms.get(cxOf[CL]) && relay.rooms.get(cxOf[CL]).size]);
+    const clSeq0 = (await summary(CL)).seq;
+    await postX(PAR, O, 'member-remove', { did: E.did });
+    check('the owner takes the other person out of the PARENT: the cluster\'s own log is not touched and its list still holds them', (await summary(CL)).seq === clSeq0 && (await summary(CL)).members === 3, await summary(CL));
+    check('the host told the relay: the call of the other person is closed with the reason "removed" within seconds, though nothing in the cluster\'s log changed', await until(async () => (await logOf(tabRE)).includes('closed removed'), 15000), await logOf(tabRE));
+    check('  the call holds the page alone', await until(async () => relay.rooms.get(cxOf[CL]) && relay.rooms.get(cxOf[CL]).size === 1, 10000), relay.rooms.get(cxOf[CL]) && relay.rooms.get(cxOf[CL]).size);
+    const reRE = await tabRE.evaluate((o) => window.go(o), { relay: relay.url, ticket: tkREold.ticket, who: 'E', send: false, w: 320, h: 180, kbps: [80], sim: false, e2ee: { space: cxOf[CL], epoch: 1, keyHex: KC1 }, follow: {} }).then((x) => ({ joined: true, x }), (e) => ({ error: String(e).slice(0, 300) }));
+    check('  a ticket asked for before the removal and kept unused is refused by the relay, and nothing is added to the call', !!reRE.error && /no longer a member/.test(reRE.error) && relay.rooms.get(cxOf[CL]).size === 1, [reRE, relay.rooms.get(cxOf[CL]).size]);
+    const tkNew = await ticketFor(E, CL);
+    check('  the host gives them no new ticket for the cluster, in words that name the parent', !tkNew.ok && /no longer in the constellation this room belongs to, so you cannot join its call/.test(tkNew.error), tkNew);
+    const stP = await F.statement(E, certs[E.did], { purpose: 'keo-cx-event', aud: origin, cx: cxOf[CL], type: 'post', body: await PX.sealSignal(Uint8Array.from(Buffer.from(KC1, 'hex')), { space: cxOf[CL], epoch: 1, author: E.did }, 'started') }, { time: Date.now() });
+    const resP = await fetch(origin + '/c/' + CL + '/events', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ msg: stP.msg, bundle: stP.bundle }) });
+    const jP = await resP.json().catch(() => null);
+    check('  and the host takes no post from them in the cluster', resP.status === 422 && jP && /no longer in the constellation this room belongs to/.test(jP.error) && (await summary(CL)).seq === clSeq0, [resP.status, jP]);
+    check('the call of the page, still in the parent, goes on and it can still ask for a ticket', (await keoCall(frame, 'cx.call.state')).r.state === 'active' && (await ticketFor(O, CL)).ok === true);
+
+    // the page itself is taken out of the parent: its own call is ended by the relay with the host's word, and it can get no new ticket
+    const tPre = tickets().length;
+    await postX(PAR, O, 'member-remove', { did: DID });
+    check('the owner takes the PAGE\'s person out of the parent: the page\'s call ends (the relay\'s word, within seconds) with the plain sentence', await until(async () => { const x = (await keoCall(frame, 'cx.call.state')).r; return x && x.state === 'ended' && /no longer a member of .+, so the call was ended for you/.test(x.why || ''); }, 20000), (await keoCall(frame, 'cx.call.state')).r);
+    check('  the microphone is let go and the relay holds no room', await page.evaluate(() => window.__cc.streams.every((s) => s.getTracks().every((t) => t.readyState === 'ended'))) && await until(async () => relay.rooms.size === 0, 10000), relay.rooms.size);
+    await page.click('#keo-cxcall button.close').catch(() => {});
+    r = await keoCall(frame, 'cx.call', { address: H.host + '/c/' + CL });
+    note('asking to join again, as the page\'s person who is out of the parent, gave: ' + JSON.stringify(r).slice(0, 300) + ' (a panel ' + (await panel() ? 'is' : 'is not') + ' up)');
+    if (await panel()) { await page.click('#keo-cxcall button.join').catch(() => {}); await sleep(2000); note('after Join: ' + JSON.stringify(await panel()) + ' ' + JSON.stringify((await keoCall(frame, 'cx.call.state')).r)); }
+    check('  the host was asked for a ticket and gave none, and nothing joined the relay', tickets().length >= tPre && relay.rooms.size === 0, [tickets().slice(tPre), relay.rooms.size]);
+    await page.click('#keo-cxcall button.close').catch(() => {});
+    await tabRE.evaluate(() => window.leave()).catch(() => {});
+
     phase = 'L';
     p1 = keoCall(frame, 'cx.create', { name: 'vault-b', host: H.host, join: 'invite', sealed: true }); await ask(true); r = await p1;
     check('(setup) the page makes a second private constellation, vault-b', r.ok && r.r.keyed === true, r);
     r = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault-b' });
     await page.click('#keo-cxcall button.join');
     const again2 = await until(async () => { const s = (await keoCall(frame, 'cx.call.state')).r; return s && s.state === 'active'; }, 30000);
-    check('a second call is joined with a new ticket', again2 && eq(tickets().slice(tL).filter((x) => !/vault-r\/call$/.test(x)).map((x) => x.replace(origin, '')), ['POST /c/vault-b/call']), tickets().slice(tL));
+    check('a second call is joined with a new ticket', again2 && eq(tickets().slice(tL).filter((x) => !/vault-(p-)?r\/call$/.test(x)).map((x) => x.replace(origin, '')), ['POST /c/vault-b/call']), tickets().slice(tL));
     await inPage(page, () => window.keoIdentity.signOut());
     await sleep(1500);
     check('signing out ends the call: the panel is gone and the microphone is let go', (await panel()) === null && await page.evaluate(() => window.__cc.streams.every((s) => s.getTracks().every((t) => t.readyState === 'ended'))));
@@ -642,7 +701,7 @@ const COUNTERS = `(() => {
     // ---- what the page did and what the world was told --------------------------------------------------------------------------------------
     phase = 'M';
     const own = hostReqs();
-    const okReq = (x) => /^GET /.test(x) || /^POST \S+\/c\/[a-z0-9-]+\/events$/.test(x) || /^POST \S+\/c\/vault(-b|-r)?\/call$/.test(x);
+    const okReq = (x) => /^GET /.test(x) || /^POST \S+\/c\/[a-z0-9-]+\/events$/.test(x) || /^POST \S+\/c\/vault(-b|-r|-p-r)?\/call$/.test(x);
     check('the page asked the host only for plain reads, event posts and the tickets of its calls', own.length > 0 && own.every(okReq), own.filter((x) => !okReq(x)));
     const relayReqs = outside.filter((x) => x.indexOf(relay.url) >= 0);
     check('the page talked to the relay only with the relay client\'s own requests (the event stream and the calls)', relayReqs.length > 0 && relayReqs.every((x) => /^(GET|POST) \S+\/v1\/(events|rpc)$/.test(x)), relayReqs.filter((x) => !/^(GET|POST) \S+\/v1\/(events|rpc)$/.test(x)));
