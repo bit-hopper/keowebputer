@@ -172,7 +172,8 @@ const readRows = (frame) => frame.evaluate(() => {
     // oldest first: the needle (beyond the shell's first page of twenty once everything is there), 24 fillers, then the cards a search should find, newest last
     await asE(card('the needle in the haystack', { title: 'Needle card' }));
     for (let i = 1; i <= 24; i++) await asE(card('nothing to see in number ' + i, { title: 'Filler ' + i }));
-    const tomato = await asPage(card('Eleven came up in the window box. The garden shed roof needs mending.', { title: 'Tomato seedlings' }));
+    // two paragraphs, so that a search can be tried across the end of one and the start of the next
+    const tomato = await asPage(card('', { title: 'Tomato seedlings', doc: { type: 'doc', content: [para('Eleven came up in the window box'), para('The garden shed roof needs mending.')] } }));
     const seeds = await asPage(card('Bring what you have too many of.', { title: 'Seed swap' }));
     await asE(card('Café opened near the garden gate.', { title: 'Garden notes' }));
     await asPage(card('Add compost to the beds', { replyTo: { id: tomato.id } }));
@@ -249,6 +250,23 @@ const readRows = (frame) => frame.evaluate(() => {
     await doSearch('CAFE');
     X = await until(async () => { const x = await lng(); return countLabel(x)[0] === '1 of 28' && /Caf/.test(x.cardText || '') && x.marks.length ? x : null; }, 30000);
     check('"CAFE" (capitals, no accent) finds "Café" and marks it as written', !!X && X.marks.join('|') === 'Café', X && [countLabel(X), X.marks]);
+
+    // an accent in the QUERY only (the card says "window"): the query is folded too
+    await doSearch('wíndow');
+    X = await until(async () => { const x = await lng(); return countLabel(x)[0] === '1 of 28' && /Tomato/.test(x.title || '') && x.marks.length ? x : null; }, 30000);
+    check('"wíndow" (an accent the card does not have) finds the card that says "window" and marks it as written', !!X && X.marks.join('|') === 'window', X && [countLabel(X), X.marks]);
+    // Run-together words must find nothing. Each "finds nothing" search follows one that finds the card, so a "0 of 28" left from before cannot answer for it.
+    // The end of a title and the start of its words are two words:
+    await doSearch('seedlingseleven');
+    X = await until(async () => { const x = await lng(); return countLabel(x)[0] === '0 of 28' ? x : null; }, 30000);
+    check('"seedlingseleven" (the end of a title and the start of its words, run together) finds nothing: "0 of 28"', !!X && navLabel(X).indexOf('0 / 0') >= 0, X && [countLabel(X), navLabel(X)]);
+    await doSearch('window');
+    X = await until(async () => { const x = await lng(); return countLabel(x)[0] === '1 of 28' && /Tomato/.test(x.title || '') ? x : null; }, 30000);
+    check('"window" finds the card again (so the next "finds nothing" is a new answer)', !!X, X && countLabel(X));
+    // the last word of one paragraph and the first of the next are two words:
+    await doSearch('boxthe');
+    X = await until(async () => { const x = await lng(); return countLabel(x)[0] === '0 of 28' ? x : null; }, 30000);
+    check('"boxthe" (the last word of one paragraph and the first of the next, run together) finds nothing: "0 of 28"', !!X && navLabel(X).indexOf('0 / 0') >= 0, X && [countLabel(X), navLabel(X)]);
 
     await doSearch('needle');
     X = await until(async () => { const x = await lng(); return countLabel(x)[0] === '1 of 28' && /Needle/.test(x.title || '') ? x : null; }, 30000);
