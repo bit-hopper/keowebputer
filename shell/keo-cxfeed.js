@@ -344,12 +344,15 @@
         });
       });
     },
-    // a room's settings and look: { address, parent, join, sealed, voice, video, ephemeral, look, lookState, why? } (roomView above). Nothing is asked of the host but the log.
+    // a room's settings and look: { address, parent, join, sealed, voice, video, ephemeral, look, lookState, why?, manage } (roomView above; `manage` is whether the viewer is an
+    // owner or an admin of THIS room, so a screen can leave out the settings gear the shell would refuse). Nothing is asked of the host but the log.
     room: function (a) {
       a = a || {};
       return load(a.address, FRESH_MS).then(function (res) {
         if (!res.room) throw new Error(res.address + ' is not a room.');
-        return withAddress(a.address, JSON.parse(JSON.stringify(res.room)));
+        var out = JSON.parse(JSON.stringify(res.room));
+        out.manage = res.space.manage === true;
+        return withAddress(a.address, out);
       });
     }
   };

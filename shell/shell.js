@@ -636,7 +636,7 @@
     },
     // READING a room (keo-cxfeed.js roomView): its settings and its look, opened with the key THIS device holds when the room is private. Plain GETs only, no question, no
     // passkey; never a key. A private room is read only when it is on the person's list, as for its posts.
-    //   cx.room { address } -> { address, parent, join, sealed, voice, video, ephemeral, look, lookState: 'none' | 'open' | 'wait' | 'broken', why? }
+    //   cx.room { address } -> { address, parent, join, sealed, voice, video, ephemeral, look, lookState: 'none' | 'open' | 'wait' | 'broken', why?, manage }
     'cx.room': function (a) { a = a || {}; return window.keoCxFeed.room({ address: a.address }); },
     // THE ROOMS OF A CONSTELLATION (keo-hostclient.js rooms): a list for a person to choose from, read from the host. `mine` false or left out asks for the rooms anybody may see
     // (one plain GET: no question, no passkey); `mine: true` asks, in the person's name, for the ones THEY may see too (a signed request: the shell asks first, as for the

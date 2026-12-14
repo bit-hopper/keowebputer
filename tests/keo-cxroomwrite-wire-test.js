@@ -217,7 +217,7 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     const getsBeforeRead = hostReqs().length, signsBeforeRead = await signCount();
     r = await keoCall(frame, 'cx.room', { address: H.host + '/c/chat' });
     answers.push(r);
-    check('cx.room gives the room as the log holds it: the parent, who may join, the settings, the look in the clear, and says the look is open', r.ok && same(r.r, { address: H.host + '/c/chat', parent: 'garden', join: 'invite', sealed: false, voice: true, video: false, ephemeral: true, look: cleanLook, lookState: 'open' }), r);
+    check('cx.room gives the room as the log holds it: the parent, who may join, the settings, the look in the clear, and says the look is open', r.ok && same(r.r, { address: H.host + '/c/chat', parent: 'garden', join: 'invite', sealed: false, voice: true, video: false, ephemeral: true, look: cleanLook, lookState: 'open', manage: true }), r);
     check('...reading asked no question and no passkey and sent only GETs to the host', !(await questionUp()) && (await signCount()) === signsBeforeRead && hostReqs().slice(getsBeforeRead).every((x) => /^GET /.test(x)) && hostReqs().length > getsBeforeRead, hostReqs().slice(getsBeforeRead));
     await sleep(noWait);
     p1 = keoCall(frame, 'cx.roomset', { address: H.host + '/c/chat' }); q = await ask(true); r = await p1;
@@ -281,7 +281,7 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     check('Node reads the private room: three entries, the settings that are on, the place of the look, no key change due, nothing disputed', nr.seq === 3 && eq(nr.info().room, { voice: true, ephemeral: true, look: 3 }) && nr.plan().due === false && nr.info().disputed.length === 0, nr.info());
     r = await keoCall(frame, 'cx.room', { address: H.host + '/c/vault-chat' });
     answers.push(r);
-    check('cx.room opens the sealed look with the key this page holds and gives the words the person set, with the settings in the clear', r.ok && same(r.r, { address: H.host + '/c/vault-chat', parent: 'vault', join: 'invite', sealed: true, voice: true, video: false, ephemeral: true, look: { title: 'Hush hush', activity: 'Quiet', pinned: true }, lookState: 'open' }), r);
+    check('cx.room opens the sealed look with the key this page holds and gives the words the person set, with the settings in the clear', r.ok && same(r.r, { address: H.host + '/c/vault-chat', parent: 'vault', join: 'invite', sealed: true, voice: true, video: false, ephemeral: true, look: { title: 'Hush hush', activity: 'Quiet', pinned: true }, lookState: 'open', manage: true }), r);
     // a key the device does not hold: said before the question
     await inPage(page, (sp) => window.keoEpochKeys.forget(sp), cxOf['vault-chat']);
     await inPage(page, () => window.keoCxFeed.forget());
