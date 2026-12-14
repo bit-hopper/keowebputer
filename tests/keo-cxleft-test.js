@@ -15,7 +15,10 @@ const tick = () => new Promise((r) => setImmediate(r));
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const rejected = async (p) => { try { await p; return null; } catch (e) { return e && e.message ? e.message : String(e); } };
 
-const ME = 'did:keo:me', ADM = 'did:keo:adm', P1 = 'did:keo:p1', P2 = 'did:keo:p2', P3 = 'did:keo:p3', OWN = 'did:keo:own', STAY = 'did:keo:stay';
+// identities of the real shape (makeOwner and takeOver check the shape of a DID). The first letter sets the order they sort in, which is the order lists come out in.
+const Z = 'ybndrfg8ejkmcpqxot1uwisza345h769';
+const mkDid = (c) => 'did:keo:' + c + Array.from({ length: 51 }, (_, k) => Z[(k * 3 + c.charCodeAt(0)) % 32]).join('') + ':' + c.repeat(43);
+const ADM = mkDid('a'), ME = mkDid('b'), OWN = mkDid('c'), P1 = mkDid('d'), P2 = mkDid('e'), P3 = mkDid('f'), STAY = mkDid('g'), X8 = mkDid('h'), X9 = mkDid('i');
 const m = (role) => ({ role, seq: 1 });
 // a cluster: sealed room of 'plaza'
 function cluster(members, over) { return Object.assign({ host: 'h.example', cx: 'cx-studio', name: 'studio', parent: 'plaza', policy: { join: 'invite', sealed: true }, seq: 9, members }, over || {}); }
@@ -47,6 +50,21 @@ function parentOf(dids) { const mem = {}; dids.forEach((d, i) => { mem[d] = m(i 
   check('an admin may not take off another admin: that one is counted as blocked, not offered', eq(r.removable, [P1]) && r.blocked === 1, r);
   r = L.leftOf(cluster({ [OWN]: m('owner'), [ME]: m('admin'), [ADM]: m('admin') }), parentOf([ME, ADM]), ME);
   check('when the owner left the parent nothing is offered and the case is named', r.applies === false && r.ownerOut === true && r.removable.length === 0, r);
+  check('...and an admin still in the parent may take it over, because every owner is out', r.takeover === true, r);
+  r = L.leftOf(cluster({ [OWN]: m('owner'), [ADM]: m('owner'), [ME]: m('admin') }), parentOf([ADM, ME]), ME);
+  check('an admin cannot take over while an owner is still in the parent', r.takeover === false && r.ownerOut === true && r.applies === false, r);
+  r = L.leftOf(cluster({ [OWN]: m('owner'), [ME]: m('owner'), [P1]: m('member') }), parentOf([ME, STAY]), ME);
+  check('an owner who is in the parent takes the other owner off when that one left, with the members', r.applies === true && eq(r.removable, [OWN, P1]) && r.ownerOut === false && r.takeover === false, r);
+  r = L.leftOf(cluster({ [OWN]: m('owner'), [ME]: m('owner') }), parentOf([ME]), ME);
+  check('...and only that owner is on the list when nobody else left', eq(r.removable, [OWN]) && r.applies === true, r);
+  r = L.leftOf(cluster({ [ME]: m('owner'), [OWN]: m('owner') }), parentOf([ME, OWN]), ME);
+  check('two owners both in the parent: nothing to do', r.applies === false && r.takeover === false);
+  r = L.leftOf(cluster({ [OWN]: m('owner'), [ME]: m('member') }), parentOf([ME]), ME);
+  check('an ordinary member is never offered the takeover', r.takeover === false && r.applies === false);
+  r = L.leftOf(cluster({ [ME]: m('admin'), [P1]: m('member') }), parentOf([ME, P1]), ME);
+  check('a log with no owner at all is not offered a takeover (a reader that cannot see one must not invent the reason)', r.takeover === false, r);
+  r = L.leftOf(cluster({ [OWN]: m('owner'), [ME]: m('admin') }), parentOf([OWN]), ME);
+  check('an admin who left the parent herself is not offered the takeover', r.takeover === false && r.viewerOut === true);
   r = L.leftOf(cluster({ [OWN]: m('owner'), [ME]: m('admin'), [P1]: m('member') }), parentOf([OWN, ME, P1]), OWN);
   check('everybody still in the parent: nothing to do', r.applies === false && r.removable.length === 0 && r.ownerOut === false);
   check('a member id that is a prototype name is not mistaken for a member', L.leftOf(cluster({ [OWN]: m('owner') }), parentOf([OWN]), 'constructor').applies === false);
@@ -157,6 +175,7 @@ function parentOf(dids) { const mem = {}; dids.forEach((d, i) => { mem[d] = m(i 
         st.sent.push({ type: a.type, name: a.name, cx: a.cx, body: a.body });
         if (st.failAt !== null && st.sent.length === st.failAt) throw new Error('The host did not take that: ' + st.failWhy);
         if (a.type === 'member-remove') { delete st.members[a.body.did]; st.fresh = true; }
+        if (a.type === 'owner-add') st.members[a.body.did] = m('owner');
         if (a.type === 'epoch') st.fresh = false;
         return { id: 'e' + st.sent.length, seq: st.sent.length, cx: a.cx };
       },
@@ -253,6 +272,95 @@ function parentOf(dids) { const mem = {}; dids.forEach((d, i) => { mem[d] = m(i 
   k = wrig(); k.mailMissing = true;
   res = await k.w.dropLeft({ address: ADDR, confirm: k.ask() });
   check('somebody who stays has no mail key: they are off the list, the key is not made, and the words are the readiness check\'s', res.removed === 2 && res.keyed === false && /olive has no mail key/.test(res.problem) && !k.sent.some((x) => x.type === 'epoch'), res);
+
+  // ---------------------------------------------------------------- owners: dropLeft for an owner, makeOwner, takeOver
+  phase = 'D owners';
+  // an owner (ME) in the parent, with the other owner (OWN) gone: taken off with the members, the question says one of them owns the cluster
+  k = wrig({ members: { [ME]: m('owner'), [OWN]: m('owner') }, parentMembers: [ME, STAY] }); k.self = ME;
+  res = await k.w.dropLeft({ address: ADDR, confirm: k.ask() });
+  check('an owner takes the owner who left off with the members, then makes the key again', eq(k.sent.map((x) => x.type), ['member-remove', 'member-remove', 'member-remove', 'epoch']) && eq(k.sent.slice(0, 3).map((x) => x.body.did), [OWN, P1, P2]) && res.keyed === true, k.sent.map((x) => x.body ? x.body.did : x.type));
+  check('the question counts the owners among them', k.asked.length === 1 && k.asked[0].owners === 1 && k.asked[0].count === 3, k.asked);
+  k = wrig({ members: { [ME]: m('owner'), [OWN]: m('owner') }, parentMembers: [ME, STAY] }); k.self = ME;
+  await k.w.dropLeft({ address: ADDR, confirm: k.ask() });
+  k = wrig(); await k.w.dropLeft({ address: ADDR, confirm: k.ask() });
+  check('with no owner among them the question says none', k.asked[0].owners === 0, k.asked);
+  await refused('an admin who is offered the takeover is told how, and nothing is asked', { self: ME, members: { [OWN]: m('owner'), [P1]: undefined, [P2]: undefined }, parentMembers: [ME, STAY] }, /only an owner can take an owner off\. You are an admin of it: you can make yourself an owner first/);
+  await refused('an admin who is not offered the takeover is told only that', { self: ME, members: { [OWN]: m('owner'), [ADM]: m('owner'), [P1]: undefined, [P2]: undefined }, parentMembers: [ME, ADM, STAY] }, /^((?!make yourself an owner).)*$/);
+
+  // makeOwner
+  const OW = (o, who) => { const t = wrig(o); if (who) t.self = who; t.owner = (x) => t.w.makeOwner(Object.assign({ address: ADDR, did: P1, confirm: t.ask() }, x || {})); return t; };
+  k = OW({ parentMembers: [OWN, ME, STAY, P1, P2] }, OWN);
+  res = await k.owner();
+  check('an owner makes a member an owner: one question, then one owner-add for that person to the cluster', eq(k.sent.map((x) => x.type), ['owner-add']) && k.sent[0].body.did === P1 && k.sent[0].name === 'studio' && k.sent[0].cx === 'cx-studio' && k.asked.length === 1 && res.address === ADDR, [k.sent, k.asked, res]);
+  check('the question names the address, the parent, the role the person has and how many owners there are, and holds no DID', k.asked[0].address === ADDR && k.asked[0].parent === 'plaza' && k.asked[0].role === 'member' && k.asked[0].owners === 1 && !/did:keo/.test(JSON.stringify(k.asked)), k.asked);
+  check('the log was said to have moved', k.changed >= 1);
+  k = OW({ parentMembers: [OWN, ME, STAY, P1, P2], names: { [P1]: 'olive@h.example' } }, OWN);
+  res = await k.owner();
+  check('a person the host names is named in the question and in the answer', k.asked[0].name === 'olive@h.example' && res.name === 'olive@h.example', [k.asked, res]);
+  k = OW({ parentMembers: [OWN, ME, STAY, P1, P2], namesFail: true }, OWN);
+  res = await k.owner();
+  check('a host that cannot name them does not stop it', res.name === '' && k.asked[0].name === null && k.sent.length === 1, res);
+  k = OW({ parentMembers: [OWN, ME, STAY, P1, P2] }, OWN);
+  e = await rejected(k.owner({ confirm: k.ask(false) }));
+  check('a "No" sends nothing and says so', k.sent.length === 0 && /not confirmed/.test(e || ''), e);
+  e = await rejected(k.owner({ confirm: undefined }));
+  check('with no question to ask it is refused', k.sent.length === 0 && /asking the person first/.test(e || ''), e);
+  e = await rejected(k.owner({ confirm: async () => 1 }));
+  check('only a real true counts as a yes', k.sent.length === 0 && /not confirmed/.test(e || ''), e);
+  const noOwn = async (label, o, who, x, re) => { const t = OW(o, who); const msg = await rejected(t.owner(x)); check(label, re.test(msg || '') && t.asked.length === 0 && t.sent.length === 0, { msg, asked: t.asked.length, sent: t.sent.length }); };
+  await noOwn('an admin may not make an owner', { parentMembers: [OWN, ME, STAY, P1] }, ME, {}, /Only an owner of/);
+  await noOwn('a member may not', { parentMembers: [OWN, ME, STAY, P1] }, STAY, {}, /Only an owner of/);
+  await noOwn('somebody who is not in the cluster cannot be made one', { parentMembers: [OWN, ME, STAY, P1, P3] }, OWN, { did: P3 }, /not in h\.example\/c\/studio/);
+  await noOwn('somebody who already is one cannot again', { parentMembers: [OWN, ME, STAY] }, OWN, { did: OWN }, /already an owner/);
+  await noOwn('what is not a DID is refused', { parentMembers: [OWN, ME, STAY] }, OWN, { did: 'nobody' }, /not somebody who can be made an owner/);
+  await noOwn('a person who has left the parent cannot be made an owner of its cluster', { parentMembers: [OWN, ME, STAY] }, OWN, { did: P1 }, /Only people in plaza may be made owners of studio/);
+  await noOwn('an address that is not one is refused', { parentMembers: [OWN, ME, STAY, P1] }, OWN, { address: 'nonsense' }, /not an address/);
+  await noOwn('a cluster that is not on the host is said so', { parentMembers: [OWN, ME, STAY, P1] }, OWN, { address: 'h.example/c/nothing' }, /no constellation named nothing/);
+  { // the most owners
+    const mem = {}; [P1, P2, P3, ADM, STAY, X8, X9].forEach((d) => { mem[d] = m('owner'); });
+    const t = OW({ members: Object.assign({ [OWN]: m('owner'), [ME]: m('member') }, mem), parentMembers: [OWN, ME, P1, P2, P3, ADM, STAY, X8, X9] }, OWN);
+    const msg = await rejected(t.owner({ did: ME }));
+    check('the most owners: refused in words before the question', /already has as many owners as it may \(8\)/.test(msg || '') && t.asked.length === 0 && t.sent.length === 0, msg);
+    const t2 = wrig({ members: Object.assign({ [OWN]: m('owner'), [ME]: m('member') }, mem), parentMembers: [OWN, ME, P1, P2, P3, ADM, STAY, X8, X9] }); t2.self = OWN; t2.d.maxOwners = 20;
+    check('...and the figure is the one the page gives (20 here)', await rejected(W.make(t2.d).makeOwner({ address: ADDR, did: ME, confirm: t2.ask() })) === null && t2.sent.length === 1, t2.sent);
+  }
+  { // a constellation that is not a cluster: no parent to look at
+    const t = OW({ isRoom: false, parentMembers: [OWN, ME, STAY, P1] }, OWN); const msg = await rejected(t.owner());
+    check('a constellation that is not a cluster: an owner makes an owner with no parent asked for', msg === null && t.sent.length === 1 && t.asked[0].parent === null, [msg, t.asked]);
+  }
+
+  // takeOver
+  const TO = (o, who) => { const t = wrig(Object.assign({ members: { [OWN]: m('owner') }, parentMembers: [ME, STAY, P1] }, o)); t.self = who || ME; t.over = (x) => t.w.takeOver(Object.assign({ address: ADDR, confirm: t.ask() }, x || {})); return t; };
+  { // the most owners: all of them out of the parent, and an admin in it
+    const mem = { [ME]: m('admin') }; [OWN, P1, P2, P3, ADM, X8, X9, STAY].forEach((d) => { mem[d] = m('owner'); });
+    const t = TO({ members: mem, parentMembers: [ME] }); t.self = ME; const msg = await rejected(t.over());
+    check('the most owners: refused in words before the question', /already has as many owners as it may/.test(msg || '') && t.asked.length === 0 && t.sent.length === 0, msg);
+  }
+  k = TO();
+  res = await k.over();
+  check('an admin makes herself an owner when every owner left the parent: one question, one owner-add naming herself', eq(k.sent.map((x) => x.type), ['owner-add']) && k.sent[0].body.did === ME && k.sent[0].name === 'studio' && k.asked.length === 1 && res.address === ADDR, [k.sent, k.asked]);
+  check('the question names the address, the parent and how many owners left, with no DID', k.asked[0].address === ADDR && k.asked[0].parent === 'plaza' && k.asked[0].owners === 1 && k.asked[0].sealed === true && !/did:keo/.test(JSON.stringify(k.asked)), k.asked);
+  check('the log was said to have moved', k.changed >= 1);
+  const noTake = async (label, o, who, re, x) => { const t = TO(o, who); const msg = await rejected(t.over(x)); check(label, re.test(msg || '') && t.asked.length === 0 && t.sent.length === 0, { msg, asked: t.asked.length, sent: t.sent.length }); };
+  await noTake('an owner of it who is still in the parent is told to ask them', { members: { [OWN]: m('owner'), [ADM]: m('owner') }, parentMembers: [ME, ADM, STAY] }, ME, /still has an owner in plaza\. Ask them/);
+  await noTake('an owner already is one', { members: { [OWN]: m('owner'), [ME]: m('owner') } }, ME, /already an owner/);
+  await noTake('a member may not take over', {}, STAY, /Only an admin of/);
+  await noTake('somebody who is not in it is told so', {}, P3, /You are not in/);
+  await noTake('an admin who left the parent too is told, as `dropLeft` tells her', { parentMembers: [STAY, P1] }, ME, /no longer in plaza/);
+  await noTake('a constellation that is not a cluster is refused', { isRoom: false }, ME, /not a cluster/);
+  await noTake('an address that is not one is refused', {}, ME, /not an address/, { address: 'nonsense' });
+  await noTake('a cluster that is not on the host is said so', {}, ME, /no constellation named nothing/, { address: 'h.example/c/nothing' });
+  k = TO();
+  e = await rejected(k.over({ confirm: k.ask(false) }));
+  check('a "No" sends nothing and says so', k.sent.length === 0 && /not confirmed/.test(e || ''), e);
+  e = await rejected(k.over({ confirm: undefined }));
+  check('with no question to ask it is refused', k.sent.length === 0 && /asking the person first/.test(e || ''), e);
+  k = TO(); k.failAt = 1; k.failWhy = 'This room still has an owner in the constellation it belongs to.';
+  e = await rejected(k.over());
+  check('a host that refuses it: the host\'s words are shown and the page says nothing was done', k.sent.length === 1 && /still has an owner/.test(e || ''), e);
+  k = TO(); k.failAt = 1; k.failWhy = 'x';
+  e = await rejected(k.over());
+  check('a refused takeover is not marked as having touched the log', !(e && /touched/.test(e)), e);
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
 })().catch((e) => { console.error('THE TEST STOPPED: ' + (e && e.stack)); process.exit(1); });

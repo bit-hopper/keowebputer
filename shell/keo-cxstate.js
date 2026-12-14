@@ -28,9 +28,12 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (kd, ke, cp, cr) {
   'use strict';
 
-  var TYPES = ['genesis', 'member-add', 'member-join', 'member-remove', 'post', 'epoch', 'room-set'];
+  var TYPES = ['genesis', 'member-add', 'member-join', 'member-remove', 'owner-add', 'post', 'epoch', 'room-set'];
   var JOIN_POLICIES = ['open', 'invite'];
   var ROLES = ['member', 'admin'];
+  // The most owners one constellation may have: the host's figure (lib/clog.js). Whether an owner of a ROOM may be taken off, and an admin of one may make herself an owner, depends on who
+  // is still in the room's parent, which only the home host knows; here those two are the plain owner's rule, so a log the host took is never refused by this reader for them.
+  var MAX_OWNERS = 8;
   var MAX_TEXT = 8000, MAX_SEALED_BYTES = MAX_TEXT * 4;
   // The most people a private constellation may hold: the most one key change may be made for (the same figure the library and the host use).
   var MAX_SEALED_MEMBERS = ke.MAX_SEALS;
@@ -52,6 +55,7 @@
   function isObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
   function exactKeys(o, allowed) { return Object.keys(o).every(function (k) { return allowed.indexOf(k) >= 0; }); }
   function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  function ownerCount(state) { var n = 0; for (var d in state.members) if (has(state.members, d) && state.members[d].role === 'owner') n++; return n; }
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
 
   // A new state for a constellation whose home is `host` (the host's name as it writes it, e.g. "example.org"): nothing in it until the first event.
@@ -123,10 +127,22 @@
         if (!exactKeys(b, ['did']) || !kd.parseDid(b.did)) return fail('That does not say who to remove.');
         var target = has(state.members, b.did) ? state.members[b.did] : undefined;
         if (!target) return fail('That person is not in.');
-        if (target.role === 'owner') return fail('The owner cannot be removed or leave.');
         var self = b.did === who;
-        if (!self && !(me && (me.role === 'owner' || (me.role === 'admin' && target.role === 'member')))) return fail('You may not remove that person.');
+        if (target.role === 'owner') {
+          // an owner leaves or is taken off only while another owner remains, and only an owner takes one off
+          if (ownerCount(state) < 2) return fail('The owner cannot be removed or leave.');
+          if (!self && (!me || me.role !== 'owner')) return fail('You may not remove that person.');
+        } else if (!self && !(me && (me.role === 'owner' || (me.role === 'admin' && target.role === 'member')))) return fail('You may not remove that person.');
         effect = function (s) { delete s.members[b.did]; if (s.policy.sealed) { s.epochPending = s.epochPending.filter(function (d) { return d !== b.did; }); s.epochFresh = true; } };
+      } else if (ev.type === 'owner-add') {
+        if (!exactKeys(b, ['did']) || !kd.parseDid(b.did)) return fail('That does not say who to make an owner.');
+        var newOwner = has(state.members, b.did) ? state.members[b.did] : undefined;
+        if (!newOwner) return fail('That person is not in.');
+        if (newOwner.role === 'owner') return fail('That person is already an owner.');
+        if (ownerCount(state) >= MAX_OWNERS) return fail('A constellation may have at most ' + MAX_OWNERS + ' owners.');
+        // an admin may make HERSELF an owner (the host allows it only for a room whose owners have all left its parent); nobody else but an owner may make one
+        if ((!me || me.role !== 'owner') && !(me && me.role === 'admin' && b.did === who)) return fail('Only an owner may make somebody an owner.');
+        effect = function (s) { s.members[b.did] = { role: 'owner', seq: newOwner.seq }; };
       } else if (ev.type === 'epoch') {
         if (!state.policy.sealed) return fail('This constellation is not private, so it has no key.');
         if (!me || (me.role !== 'owner' && me.role !== 'admin')) return fail('Only an owner or an admin may change the key.');
@@ -240,5 +256,5 @@
     return !!state && !!state.policy && !!state.policy.sealed && state.epoch.n > 0 && !state.epochFresh && state.epochPending.length === 0 && !(state.room && state.room.ephemeral);
   }
 
-  return { MAX_SEALED_MEMBERS: MAX_SEALED_MEMBERS, nameError: nameError, emptyState: emptyState, apply: apply, replay: replay, plan: plan, canPost: canPost };
+  return { MAX_OWNERS: MAX_OWNERS, MAX_SEALED_MEMBERS: MAX_SEALED_MEMBERS, nameError: nameError, emptyState: emptyState, apply: apply, replay: replay, plan: plan, canPost: canPost };
 });

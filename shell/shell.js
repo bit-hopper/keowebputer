@@ -587,6 +587,7 @@
             return window.keoConfirm.ask({
               title: 'Take ' + (n === 1 ? '1 person' : n + ' people') + ' off ' + p.address + ' and make its key again?', did: s.did, label: s.label, yes: 'Renew key', no: 'Cancel', safe: true,
               text: 'The world you are in asked for this. If you did not just press Renew key, press Cancel. ' + (n === 1 ? 'This person has' : 'These people have') + ' left ' + w.parent + ', which ' + p.name + ' belongs to: ' + people.join(' and ') + '. ' +
+                (w.owners ? (w.owners === 1 ? 'One of them is an owner of ' : w.owners + ' of them are owners of ') + p.name + '; you are an owner too, so you may take ' + (w.owners === 1 ? 'that one' : 'them') + ' off. ' : '') +
                 'They are still on the list of ' + p.name + ' and still hold its key, so they could read what is posted there from now on. keo sends the host ' + p.host + ' a signed request for each of them that takes them off the list, then makes a new key for ' +
                 (w.stays === 1 ? '1 person who stays' : w.stays + ' people who stay') + ', sealed to each one\'s own mail key so the host never holds it. Nobody can post in ' + p.name + ' until that is done. ' +
                 (w.more ? w.more + ' more left ' + w.parent + ' and are not taken off now: this does at most 50 at a time, and the next look finds the rest. ' : '') +
@@ -597,6 +598,49 @@
         // a No or a refusal before anything was sent changes nothing, so what the page has read stays (the box the world draws must not vanish and come back); an act that
         // sent something, or stopped half way (`touched`), makes the next ask read again
         }).then(function (r) { done(); return r; }, function (e) { if (e && e.touched) done(); throw e; });
+      });
+    },
+    // OWNERS (keo-cxwrite.js makeOwner and takeOver; the rules are keo-server lib/clog.js `owner-add`). Each asks ONE question, then sends one signed `owner-add` event. The world names
+    // the person by their identity (it gets one only as an author on a card); nothing about a key changes and nothing is handed back that holds an identity.
+    //   cx.owner     { address, did } -> { address, name }    an owner makes somebody who is in an owner too
+    //   cx.takeover  { address }      -> { address }          an admin of a cluster whose every owner left its parent makes HERSELF an owner
+    'cx.owner': function (a) {
+      var p = window.keoCxView.parse(a && a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        var done = function () { if (window.keoCxFeed) window.keoCxFeed.forget(); if (window.keoCxLeft) window.keoCxLeft.forget(); };
+        return window.keoCxWrite.makeOwner({
+          address: p.address, did: a.did,
+          confirm: function (w) {
+            var who = w.name || 'this person';
+            return window.keoConfirm.ask({
+              title: 'Make ' + who + ' an owner of ' + p.address + '?', did: s.did, label: s.label, yes: 'Make owner', no: 'Cancel', safe: true,
+              text: 'The world you are in asked for this. If you did not just press Make owner, press Cancel. keo sends the host ' + p.host + ' a signed request that makes ' + who + ' an owner of ' + p.name +
+                ' as well as you (it has ' + (w.owners === 1 ? '1 owner' : w.owners + ' owners') + ' now). An owner can add and take off members and admins, change the settings, ' + (w.parent ? 'and give out the key of a private cluster, and can take another owner off once that owner has left ' + w.parent + '. ' : 'and give out the key of a private constellation. ') +
+                'An owner cannot be made an ordinary member again from here. Nothing about the key changes: ' + who + ' holds what they hold already. Your passkey is asked at most once, to vouch for this device to that host.'
+            });
+          }
+        }).then(function (r) { done(); return { address: r.address, name: r.name }; }, function (e) { throw e; });
+      });
+    },
+    'cx.takeover': function (a) {
+      var p = window.keoCxView.parse(a && a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        var done = function () { if (window.keoCxFeed) window.keoCxFeed.forget(); if (window.keoCxLeft) window.keoCxLeft.forget(); };
+        return window.keoCxWrite.takeOver({
+          address: p.address,
+          confirm: function (w) {
+            return window.keoConfirm.ask({
+              title: 'Make yourself an owner of ' + p.address + '?', did: s.did, label: s.label, yes: 'Take over', no: 'Cancel', safe: true,
+              text: 'The world you are in asked for this. If you did not just press Take over, press Cancel. ' + (w.owners === 1 ? 'The owner of ' : 'Every owner of ') + p.name + ' has left ' + w.parent + ', so nobody who owns it can act in it. ' +
+                'keo sends the host ' + p.host + ' a signed request that makes you, an admin of ' + p.name + ', an owner of it. You can then take the ' + (w.owners === 1 ? 'owner who left' : 'owners who left') + ' off its list' +
+                (w.sealed ? ' and make its key again, so what they hold opens nothing new' : '') + '. Your passkey is asked at most once, to vouch for this device to that host.'
+            });
+          }
+        }).then(function (r) { done(); return { address: r.address }; });
       });
     },
     // READING a private constellation's postcards (keo-cxfeed.js): the log is read from its host with plain GETs (no question, no passkey), the posts are opened

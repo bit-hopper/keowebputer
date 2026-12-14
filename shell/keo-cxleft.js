@@ -8,9 +8,11 @@
 // finds those people; keo-cxwrite.js `dropLeft` takes them off and makes the key again.
 //
 // WHAT IT DECIDES (`leftOf`): for a cluster (a room whose log names a parent) that is private, where the person is an owner or an admin AND is still in the parent: whoever
-// is on the cluster's list and not on the parent's, minus the people the person may not remove. An owner of the cluster is never removed by anybody (the host's rule), so a
-// cluster whose owner left the parent is reported as `ownerOut` and offered nothing: that case is NOT handled. An admin can be removed only by the cluster's owner. A
-// person who is no longer in the parent themselves is told nothing: the host would refuse them everything but leaving.
+// is on the cluster's list and not on the parent's, minus the people the person may not remove. An owner of the cluster who left the parent is taken off by another owner (the
+// host's rule: an owner is taken off only by an owner, and only while another owner remains, which the person is), so for an owner they are removable like anybody; for an admin
+// they are not, and the cluster is reported as `ownerOut`, and as `takeover` when EVERY owner is out of the parent: then an admin who is still in it may make herself an owner
+// (keo-cxwrite.js takeOver) and take them off. An admin who left can be removed only by an owner. A person who is no longer in the parent themselves is told nothing: the
+// host would refuse them everything but leaving.
 //
 // WHEN IT READS. At most once every SCAN_MS however often it is asked, one constellation at a time, at most MAX_WATCH of them, and the parent of a cluster once per round. Each
 // read is a read of a whole log (the cost grows with the logs and has not been measured). Asking `current()` costs nothing: it answers from the last round and starts a new
@@ -27,21 +29,24 @@
   var own = Object.prototype.hasOwnProperty;
 
   // info, parentInfo: keo-cxlog.js reader.info() of the cluster and of its parent. me: the person's DID.
-  // -> { applies, removable: [did] (sorted), blocked, ownerOut, viewerOut }
+  // -> { applies, removable: [did] (sorted), blocked, ownerOut, viewerOut, takeover }
   function leftOf(info, parentInfo, me) {
-    var out = { applies: false, removable: [], blocked: 0, ownerOut: false, viewerOut: false };
+    var out = { applies: false, removable: [], blocked: 0, ownerOut: false, viewerOut: false, takeover: false };
     if (!info || info.parent === undefined || !info.policy || info.policy.sealed !== true || !info.members) return out;
     var mine = own.call(info.members, me) ? info.members[me] : null;
     if (!mine || (mine.role !== 'owner' && mine.role !== 'admin')) return out;
     if (!parentInfo || !parentInfo.members) return out;
     if (!own.call(parentInfo.members, me)) { out.viewerOut = true; return out; }
+    var owners = 0, ownersIn = 0;
     Object.keys(info.members).sort().forEach(function (did) {
-      if (own.call(parentInfo.members, did)) return;
-      var role = info.members[did] && info.members[did].role;
-      if (role === 'owner') out.ownerOut = true;
+      var role = info.members[did] && info.members[did].role, inParent = own.call(parentInfo.members, did);
+      if (role === 'owner') { owners++; if (inParent) ownersIn++; }
+      if (inParent) return;
+      if (role === 'owner') { if (mine.role === 'owner') out.removable.push(did); else out.ownerOut = true; }
       else if (role === 'admin' && mine.role !== 'owner') out.blocked++;
       else out.removable.push(did);
     });
+    out.takeover = mine.role === 'admin' && owners > 0 && ownersIn === 0;
     out.applies = out.removable.length > 0;
     return out;
   }

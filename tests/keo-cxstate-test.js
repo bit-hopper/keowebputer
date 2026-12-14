@@ -149,6 +149,40 @@ const genesis = (o) => ({ name: 'garden', host: HOST, policy: Object.assign({ jo
     ok('a member cannot make a key change', (await push(S, 'epoch', E, await rawEpoch(S, 'add', [E]))).error === 'Only an owner or an admin may change the key.');
   });
 
+  // More than one owner. The reducer holds the rules a log carries; what depends on who is still in a room's parent is the host's own (keo-server tests/owners.test.js).
+  await section('owners', async () => {
+    const L = newLog();
+    await push(L, 'genesis', OWN, genesis({ sealed: false, history: undefined }));
+    await push(L, 'member-add', OWN, { did: A, role: 'admin' }); await push(L, 'member-add', OWN, { did: B }); await push(L, 'member-add', OWN, { did: C });
+    ok('a member cannot make an owner', (await push(L, 'owner-add', B, { did: C })).error === 'Only an owner may make somebody an owner.' && L.s.members[C].role === 'member');
+    ok('an admin cannot make somebody else an owner', (await push(L, 'owner-add', A, { did: B })).error === 'Only an owner may make somebody an owner.');
+    ok('somebody who is not in cannot be made one', (await push(L, 'owner-add', OWN, { did: D })).error === 'That person is not in.');
+    ok('nor can the owner again', (await push(L, 'owner-add', OWN, { did: OWN })).error === 'That person is already an owner.');
+    ok('what is not a DID, an extra field and a missing one are refused', (await push(L, 'owner-add', OWN, { did: 'nobody' })).error === 'That does not say who to make an owner.' && (await push(L, 'owner-add', OWN, { did: B, role: 'owner' })).error === 'That does not say who to make an owner.' && (await push(L, 'owner-add', OWN, {})).error === 'That does not say who to make an owner.');
+    const seqB = L.s.members[B].seq, count = Object.keys(L.s.members).length;
+    const r = await push(L, 'owner-add', OWN, { did: B });
+    ok('the owner makes B an owner: the role changes, the place in the log stays, nobody is added', r.applied && L.s.members[B].role === 'owner' && L.s.members[B].seq === seqB && Object.keys(L.s.members).length === count);
+    ok('nobody is made an owner twice', (await push(L, 'owner-add', OWN, { did: B })).error === 'That person is already an owner.');
+    ok('an admin may make HERSELF an owner here (a reader cannot know the parent: the host decides that)', (await push(L, 'owner-add', A, { did: A })).applied && L.s.members[A].role === 'owner');
+    ok('B, an owner now, does what an owner does: adds an admin and takes the admin off', (await push(L, 'member-add', B, { did: D, role: 'admin' })).applied && (await push(L, 'member-remove', B, { did: D })).applied);
+    ok('a member may not take an owner off, an owner may', (await push(L, 'member-remove', C, { did: A })).error === 'You may not remove that person.' && (await push(L, 'member-remove', B, { did: A })).applied && L.s.members[A] === undefined);
+    ok('an owner leaves while another remains, and the last one cannot', (await push(L, 'member-remove', OWN, { did: OWN })).applied && (await push(L, 'member-remove', B, { did: B })).error === 'The owner cannot be removed or leave.' && L.s.members[B].role === 'owner');
+    // the cap
+    const C8 = newLog(); const ids = [OWN, A, B, C, D, E, fakeDid(7), fakeDid(8), fakeDid(9)];
+    await push(C8, 'genesis', OWN, genesis({ sealed: false, history: undefined, join: 'open' }));
+    for (const d of ids.slice(1)) await push(C8, 'member-join', d, {});
+    let n = 0, last = null;
+    for (const d of ids.slice(1)) { const q = await push(C8, 'owner-add', OWN, { did: d }); if (q.applied) n++; else { last = q; break; } }
+    ok('at most eight owners in all', n === 7 && last && last.error === 'A constellation may have at most 8 owners.' && Object.keys(C8.s.members).filter((d) => C8.s.members[d].role === 'owner').length === 8);
+    // a private one: making an owner changes nobody's copy
+    const P = newLog();
+    await push(P, 'genesis', OWN, genesis({}));
+    await push(P, 'member-add', OWN, { did: A });
+    const pending = P.s.epochPending.slice();
+    await push(P, 'owner-add', OWN, { did: A });
+    ok('(private) making an owner owes nobody a copy and drops nobody', eq(P.s.epochPending, pending) && P.s.members[A].role === 'owner');
+  });
+
   await section('the log\'s numbering, and what is not an event', async () => {
     const L = newLog();
     const g = await push(L, 'genesis', OWN, genesis({ sealed: false, history: undefined }));

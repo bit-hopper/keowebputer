@@ -15,6 +15,8 @@
 //   keychange the key change the log says is due, for an owner or an admin: 'create' (the first key), 'add' (stepped on from the key held, sealed to the people
 //             added since) or 'remove' (a FRESH key for everybody left). Never made by itself: it needs a prompt for the certificate in most sessions anyway.
 //   dropLeft  the people who left the constellation a private cluster belongs to, taken off the cluster's list one by one, then its key made again (keo-cxleft.js)
+//   makeOwner an owner makes somebody who is already in an owner too (`owner-add`); takeOver: an admin of a cluster whose every owner has left its parent makes HERSELF one.
+//             Both ask the person first, as `post` does; neither touches a key (the person already holds it)
 //   post      a postcard in a constellation: sealed under the group key held on this device when it is private, sent in the clear when it is not (keo-cxpost.js). The
 //            question is part of the act (see `post`).
 //   makeRoom  a ROOM in a constellation the person owns or administers (keo-cxroom.js): a constellation of its own whose genesis names the parent, with the
@@ -287,12 +289,13 @@
       if (!mayChangeKey(info.members[me.did])) throw say('Only an owner or an admin of ' + p.address + ' may take people off its list.');
       var parent = await mustRead({ host: p.host, name: info.parent }), left = d.left.leftOf(info, parent.reader.info(), me.did);
       if (left.viewerOut) throw say('You are no longer in ' + info.parent + ', so you can do nothing more in ' + p.name + ' except leave it.');
-      if (!left.applies) throw say(left.ownerOut ? 'Nobody can be taken off ' + p.address + ' here: its owner has left ' + info.parent + ' and an owner cannot be removed.' : 'Nobody who has left ' + info.parent + ' is on the list of ' + p.address + ' for you to take off.' + (left.blocked ? ' Only the owner can take off an admin.' : ''));
+      if (!left.applies) throw say(left.ownerOut ? 'Nobody can be taken off ' + p.address + ' here: its owner has left ' + info.parent + ', and only an owner can take an owner off.' + (left.takeover ? ' You are an admin of it: you can make yourself an owner first.' : '') : 'Nobody who has left ' + info.parent + ' is on the list of ' + p.address + ' for you to take off.' + (left.blocked ? ' Only the owner can take off an admin.' : ''));
       var dids = left.removable.slice(0, d.left.MAX_AT_ONCE), names = {};
       try { var nm = await got.names(dids); names = (nm && nm.names) || {}; } catch (e) { names = {}; }
       var named = dids.map(function (x) { return typeof names[x] === 'string' ? names[x] : null; });
       var total = Object.keys(info.members).length;
-      var yes = await a.confirm({ address: p.address, parent: info.parent, host: p.host, count: dids.length, named: named, stays: total - dids.length, more: left.removable.length - dids.length, blocked: left.blocked });
+      var owners = dids.filter(function (x) { return info.members[x].role === 'owner'; }).length;
+      var yes = await a.confirm({ address: p.address, parent: info.parent, host: p.host, count: dids.length, named: named, stays: total - dids.length, more: left.removable.length - dids.length, blocked: left.blocked, owners: owners });
       if (yes !== true) throw say('Not done: it was not confirmed.');
       var removed = 0;
       try {
@@ -314,6 +317,60 @@
       } catch (e) {
         return { address: p.address, removed: removed, keyed: false, problem: 'The people were taken off, but the key was not made again: ' + sentenceOf(e, 'the key could not be made.') + ' Nobody can post until it is. Give the key from the Constellations window to try again.' };
       }
+    }
+
+    // MAKING AN OWNER. args: { address, did, confirm, via? } -> { address, name } (name: what the host calls them, or ''). An owner makes somebody who is already in an owner too: a
+    // second owner can take the first off when the first has left the constellation a cluster belongs to, and can renew the key. The refusals the host would make are made
+    // here in words BEFORE the question (not an owner, the person not in, already an owner, the most owners, a cluster and the person not in its parent); the question names the
+    // person where the host names them and says what an owner can do. Nothing changes about the key: the person holds it already.
+    async function makeOwner(args) {
+      var me = await d.self(), a = args || {}, p = d.parse(a.address), did = a.did;
+      if (!p.ok) throw say(p.error);
+      if (typeof a.confirm !== 'function') throw say('Nobody is made an owner without asking the person first.');
+      if (typeof did !== 'string' || !kd.parseDid(did)) throw say('That is not somebody who can be made an owner.');
+      var got = await mustRead(p), info = got.reader.info(), mine = info.members[me.did];
+      if (!mine || mine.role !== 'owner') throw say('Only an owner of ' + p.address + ' may make somebody an owner.');
+      var target = info.members[did];
+      if (!target) throw say('That person is not in ' + p.address + '.');
+      if (target.role === 'owner') throw say('That person is already an owner of ' + p.address + '.');
+      var most = d.maxOwners || 8, owners = Object.keys(info.members).filter(function (x) { return info.members[x].role === 'owner'; }).length;
+      if (owners >= most) throw say(p.address + ' already has as many owners as it may (' + most + ').');
+      if (info.parent !== undefined) {
+        var parent = await mustRead({ host: p.host, name: info.parent });
+        if (!parent.reader.info().members[did]) throw say('Only people in ' + info.parent + ' may be made owners of ' + p.name + '.');
+      }
+      var name = '';
+      try { var nm = await got.names([did]); name = (nm && nm.names && typeof nm.names[did] === 'string') ? nm.names[did] : ''; } catch (e) { name = ''; }
+      var yes = await a.confirm({ address: p.address, host: p.host, name: name || null, role: target.role, parent: info.parent === undefined ? null : info.parent, owners: owners });
+      if (yes !== true) throw say('Not done: it was not confirmed.');
+      await d.send({ host: p.host, name: p.name, type: 'owner-add', cx: info.cx, body: { did: did }, via: a.via });
+      d.changed();
+      return { address: p.address, name: name };
+    }
+
+    // TAKING OVER A CLUSTER whose every owner has left its parent: an admin who is still in the parent makes HERSELF an owner (`owner-add`; the host allows this one case only),
+    // so that somebody who can act is there to take the owners who left off its list and renew a private cluster's key. args: { address, confirm, via? } -> { address }.
+    // Refused in words before the question: not a cluster, not an admin of it (an owner already acts; a member cannot), the person is out of the parent too, an owner is still
+    // in the parent (then that owner is the one to ask), and the most owners.
+    async function takeOver(args) {
+      var me = await d.self(), a = args || {}, p = d.parse(a.address);
+      if (!p.ok) throw say(p.error);
+      if (typeof a.confirm !== 'function') throw say('Nobody takes a cluster over without asking the person first.');
+      var got = await mustRead(p), info = got.reader.info(), mine = info.members[me.did];
+      if (info.parent === undefined) throw say(p.address + ' is not a cluster, so it has no constellation its owners could have left.');
+      if (!mine) throw say('You are not in ' + p.address + '.');
+      if (mine.role === 'owner') throw say('You are already an owner of ' + p.address + '.');
+      if (mine.role !== 'admin') throw say('Only an admin of ' + p.address + ' may take it over.');
+      var parent = await mustRead({ host: p.host, name: info.parent }), pm = parent.reader.info().members;
+      if (!pm[me.did]) throw say('You are no longer in ' + info.parent + ', so you can do nothing more in ' + p.name + ' except leave it.');
+      var owners = Object.keys(info.members).filter(function (x) { return info.members[x].role === 'owner'; });
+      if (owners.some(function (x) { return pm[x]; })) throw say(p.address + ' still has an owner in ' + info.parent + '. Ask them: an admin may take a cluster over only when every owner has left ' + info.parent + '.');
+      if (owners.length >= (d.maxOwners || 8)) throw say(p.address + ' already has as many owners as it may.');
+      var yes = await a.confirm({ address: p.address, host: p.host, parent: info.parent, owners: owners.length, sealed: !!info.policy.sealed });
+      if (yes !== true) throw say('Not done: it was not confirmed.');
+      await d.send({ host: p.host, name: p.name, type: 'owner-add', cx: info.cx, body: { did: me.did }, via: a.via });
+      d.changed();
+      return { address: p.address };
     }
 
     // A postcard in a constellation. args: { address, card, confirm, via? } -> { address, id, seq }.
@@ -393,7 +450,7 @@
       try { await ownKey(me); return null; } catch (e) { return sentenceOf(e, 'This identity cannot be given a private constellation\'s key.'); }
     }
 
-    return { create: create, join: join, invite: invite, keychange: keychange, dropLeft: dropLeft, post: post, signal: signal, makeRoom: makeRoom, roomSet: roomSet, sealProblem: sealProblem };
+    return { create: create, join: join, invite: invite, keychange: keychange, dropLeft: dropLeft, makeOwner: makeOwner, takeOver: takeOver, post: post, signal: signal, makeRoom: makeRoom, roomSet: roomSet, sealProblem: sealProblem };
   }
 
   // The page's pieces, looked up when they are used (a file that loads later is found then).
@@ -419,6 +476,7 @@
       get post() { return root.keoCxPost; },
       get room() { return root.keoCxRoom; },
       get left() { return root.keoCxLeftLogic; },
+      get maxOwners() { return root.keoCxState && root.keoCxState.MAX_OWNERS; },
       get ready() { return root.keoCxReady; }
     };
   }
