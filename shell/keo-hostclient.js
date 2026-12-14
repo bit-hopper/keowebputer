@@ -282,14 +282,14 @@
   }
 
   // ---- AN EVENT OF A CONSTELLATION (keo-server lib/clog.js; keo-cxwrite.js decides WHICH event and whether it may be sent: this file only signs, sends and checks)
-  // args: { host, name (the constellation's), type: 'genesis' | 'member-join' | 'member-add' | 'epoch' | 'post' (keo-cxwrite.js post: the body is { kind: 'sealed', sealed }), cx (null for a genesis, else the
+  // args: { host, name (the constellation's), type: 'genesis' | 'member-join' | 'member-add' | 'member-remove' (keo-cxwrite.js dropLeft: the people who left the parent of a cluster) | 'epoch' | 'post' (keo-cxwrite.js post: the body is { kind: 'sealed', sealed }), cx (null for a genesis, else the
   //   constellation's id), body, copies? (a key change's), via? (as for claim: for code in this page only) }.
   // The statement is the one a claim is: signed by this device's key (no prompt), with a certificate that names THIS host (one passkey prompt, none while the
   // session already holds one for it). The host's answer is a receipt for the event, signed by the key pinned for the host; it is checked here (the host's
   // signature, that it is for THIS event and this host, its number, and the constellation's id) before anything is believed. A host that answered with a receipt that
   // does not check out may still have taken the event: the sentence says so. The host is pinned after the first receipt that verifies, as after a claim.
   // Resolves { id (the event's id), seq, cx }. Rejects with the host's own words (`e.status` its HTTP status) or a sentence.
-  var EVENT_PURPOSE = 'keo-cx-event', RECEIPT_PURPOSE = 'cx-receipt', EVENT_TYPES = ['genesis', 'member-join', 'member-add', 'epoch', 'post', 'room-set'];
+  var EVENT_PURPOSE = 'keo-cx-event', RECEIPT_PURPOSE = 'cx-receipt', EVENT_TYPES = ['genesis', 'member-join', 'member-add', 'member-remove', 'epoch', 'post', 'room-set'];
 
   // The name this person lets the constellation's readers see when they hold no name on the constellation's own host (a name there the host itself gives,
   // keo-cxlog.js fetchNames, so nothing is carried then): ONE record, the newest active one this device keeps (the host's time on it; a re-claim makes a newer

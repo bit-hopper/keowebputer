@@ -564,6 +564,41 @@
       });
     },
     'cx.keychange': function (a) { return cxKeychange(a, false); },
+    // PEOPLE WHO LEFT THE CONSTELLATION A PRIVATE CLUSTER BELONGS TO (keo-cxleft.js, keo-cxwrite.js dropLeft). They stay on the cluster's list and keep its key until an owner or an
+    // admin of the CLUSTER takes them off and makes the key again. The shell reads the logs itself (plain GETs, no passkey, at most every five minutes) and the world is handed
+    // clusters and counts, never a person.
+    //   cx.left         -> { clusters: [{ address, id, count, parent, more }], checkedAt }
+    //   cx.left.dismiss { address, id } -> { dismissed }        hides that set of people for this session; nothing is sent
+    //   cx.left.renew   { address } -> { address, removed, keyed, problem }    ONE question, then the removals and the new key
+    'cx.left': function () { return window.keoCxLeft.current(); },
+    'cx.left.dismiss': function (a) { return window.keoCxLeft.dismiss({ address: a && a.address, id: a && a.id }); },
+    'cx.left.renew': function (a) {
+      var p = window.keoCxView.parse(a && a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        var done = function () { if (window.keoCxFeed) window.keoCxFeed.forget(); if (window.keoCxLeft) window.keoCxLeft.forget(); };
+        return window.keoCxWrite.dropLeft({
+          address: p.address,
+          confirm: function (w) {
+            var n = w.count, who = w.named.filter(function (x) { return x; }), unnamed = n - who.length, people = [];
+            if (who.length) people.push(who.slice(0, 4).join(', ') + (who.length > 4 ? ' and ' + (who.length - 4) + ' more' : ''));
+            if (unnamed) people.push((unnamed === 1 ? (who.length ? 'one other person' : 'one person') : unnamed + (who.length ? ' other people' : ' people')) + ' with no name on ' + p.host);
+            return window.keoConfirm.ask({
+              title: 'Take ' + (n === 1 ? '1 person' : n + ' people') + ' off ' + p.address + ' and make its key again?', did: s.did, label: s.label, yes: 'Renew key', no: 'Cancel', safe: true,
+              text: 'The world you are in asked for this. If you did not just press Renew key, press Cancel. ' + (n === 1 ? 'This person has' : 'These people have') + ' left ' + w.parent + ', which ' + p.name + ' belongs to: ' + people.join(' and ') + '. ' +
+                'They are still on the list of ' + p.name + ' and still hold its key, so they could read what is posted there from now on. keo sends the host ' + p.host + ' a signed request for each of them that takes them off the list, then makes a new key for ' +
+                (w.stays === 1 ? '1 person who stays' : w.stays + ' people who stay') + ', sealed to each one\'s own mail key so the host never holds it. Nobody can post in ' + p.name + ' until that is done. ' +
+                (w.more ? w.more + ' more left ' + w.parent + ' and are not taken off now: this does at most 50 at a time, and the next look finds the rest. ' : '') +
+                (w.blocked ? w.blocked + ' admin' + (w.blocked === 1 ? '' : 's') + ' who left can be taken off only by the owner. ' : '') +
+                'Your passkey is asked at most once, to vouch for this device to that host.'
+            });
+          }
+        // a No or a refusal before anything was sent changes nothing, so what the page has read stays (the box the world draws must not vanish and come back); an act that
+        // sent something, or stopped half way (`touched`), makes the next ask read again
+        }).then(function (r) { done(); return r; }, function (e) { if (e && e.touched) done(); throw e; });
+      });
+    },
     // READING a private constellation's postcards (keo-cxfeed.js): the log is read from its host with plain GETs (no question, no passkey), the posts are opened
     // with the group keys THIS device already holds, and the world is handed envelopes for drawing, reply counts and sentences. Never a key, a sealed body or the
     // constellation's id. Only a constellation on the person's list is read. `limit` and `cursor` are the world's to give; everything else is read here.

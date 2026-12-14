@@ -14,6 +14,7 @@
 //   invite    a friend (somebody this device holds as a friend: the log book has their identity log, which a private constellation needs for their mail key).
 //   keychange the key change the log says is due, for an owner or an admin: 'create' (the first key), 'add' (stepped on from the key held, sealed to the people
 //             added since) or 'remove' (a FRESH key for everybody left). Never made by itself: it needs a prompt for the certificate in most sessions anyway.
+//   dropLeft  the people who left the constellation a private cluster belongs to, taken off the cluster's list one by one, then its key made again (keo-cxleft.js)
 //   post      a postcard in a constellation: sealed under the group key held on this device when it is private, sent in the clear when it is not (keo-cxpost.js). The
 //            question is part of the act (see `post`).
 //   makeRoom  a ROOM in a constellation the person owns or administers (keo-cxroom.js): a constellation of its own whose genesis names the parent, with the
@@ -269,6 +270,52 @@
       return { address: p.address, due: true, reason: plan.reason, people: plan.sealedTo.length };
     }
 
+    // PEOPLE WHO LEFT THE PARENT of a private cluster: takes them off the cluster's list (one `member-remove` each) and then makes the cluster's key again, so what they hold
+    // opens nothing posted from now on. args: { address, confirm, via? } -> { address, removed, keyed, problem }. See keo-cxleft.js for who counts and why.
+    // Everything that can be refused is refused in words BEFORE the question (not a private cluster, not an owner or an admin of it, the person no longer in the parent, nobody
+    // to take off); the question names the cluster, its parent, the people (as named by the host where it names them) and how many stay, and is required, as for `post`. At most
+    // MAX_AT_ONCE people are taken in one act; the rest are found again by the next look. A removal the host refuses stops the act: the ones already taken off stay off (the
+    // key is then due, and `keychange` or the Constellations window makes it). The key is made through `keychange`, so its rules are the same; if it fails the people ARE off
+    // the list, `keyed` is false and `problem` says why.
+    async function dropLeft(args) {
+      var me = await d.self(), a = args || {}, p = d.parse(a.address);
+      if (!p.ok) throw say(p.error);
+      if (typeof a.confirm !== 'function') throw say('People are not taken off a list without asking the person first.');
+      var got = await mustRead(p), info = got.reader.info();
+      if (info.parent === undefined) throw say(p.address + ' is not a cluster, so it has no constellation to have left.');
+      if (!info.policy.sealed) throw say(p.address + ' is not private, so it has no key to renew.');
+      if (!mayChangeKey(info.members[me.did])) throw say('Only an owner or an admin of ' + p.address + ' may take people off its list.');
+      var parent = await mustRead({ host: p.host, name: info.parent }), left = d.left.leftOf(info, parent.reader.info(), me.did);
+      if (left.viewerOut) throw say('You are no longer in ' + info.parent + ', so you can do nothing more in ' + p.name + ' except leave it.');
+      if (!left.applies) throw say(left.ownerOut ? 'Nobody can be taken off ' + p.address + ' here: its owner has left ' + info.parent + ' and an owner cannot be removed.' : 'Nobody who has left ' + info.parent + ' is on the list of ' + p.address + ' for you to take off.' + (left.blocked ? ' Only the owner can take off an admin.' : ''));
+      var dids = left.removable.slice(0, d.left.MAX_AT_ONCE), names = {};
+      try { var nm = await got.names(dids); names = (nm && nm.names) || {}; } catch (e) { names = {}; }
+      var named = dids.map(function (x) { return typeof names[x] === 'string' ? names[x] : null; });
+      var total = Object.keys(info.members).length;
+      var yes = await a.confirm({ address: p.address, parent: info.parent, host: p.host, count: dids.length, named: named, stays: total - dids.length, more: left.removable.length - dids.length, blocked: left.blocked });
+      if (yes !== true) throw say('Not done: it was not confirmed.');
+      var removed = 0;
+      try {
+        for (var i = 0; i < dids.length; i++) {
+          await d.send({ host: p.host, name: p.name, type: 'member-remove', cx: info.cx, body: { did: dids[i] }, via: a.via });
+          removed++;
+        }
+      } catch (e) {
+        d.changed();
+        var stopped = say((removed ? removed + ' of ' + dids.length + ' people were taken off the list of ' + p.address + ', then it stopped: ' : 'Nobody was taken off the list of ' + p.address + ': ') + sentenceOf(e, 'the host refused it.') +
+          (removed ? ' The key has not been made again; it is due now. Give the key from the Constellations window.' : ''));
+        stopped.touched = removed > 0;      // the log moved: whoever asked must read it again (a refusal before anything was sent leaves everything as it was)
+        throw stopped;
+      }
+      d.changed();
+      try {
+        await keychange({ address: p.address, via: a.via });
+        return { address: p.address, removed: removed, keyed: true, problem: null };
+      } catch (e) {
+        return { address: p.address, removed: removed, keyed: false, problem: 'The people were taken off, but the key was not made again: ' + sentenceOf(e, 'the key could not be made.') + ' Nobody can post until it is. Give the key from the Constellations window to try again.' };
+      }
+    }
+
     // A postcard in a constellation. args: { address, card, confirm, via? } -> { address, id, seq }.
     // Everything that can be refused is refused BEFORE the question is asked, so nobody says yes to something that cannot be done: the card (keo-cxpost.js
     // cardError, then its size), whether the constellation is private, whether the person is in it, whether a key exists and is current, and whether THIS device holds
@@ -346,7 +393,7 @@
       try { await ownKey(me); return null; } catch (e) { return sentenceOf(e, 'This identity cannot be given a private constellation\'s key.'); }
     }
 
-    return { create: create, join: join, invite: invite, keychange: keychange, post: post, signal: signal, makeRoom: makeRoom, roomSet: roomSet, sealProblem: sealProblem };
+    return { create: create, join: join, invite: invite, keychange: keychange, dropLeft: dropLeft, post: post, signal: signal, makeRoom: makeRoom, roomSet: roomSet, sealProblem: sealProblem };
   }
 
   // The page's pieces, looked up when they are used (a file that loads later is found then).
@@ -371,6 +418,7 @@
       get epoch() { return root.keoEpoch; },
       get post() { return root.keoCxPost; },
       get room() { return root.keoCxRoom; },
+      get left() { return root.keoCxLeftLogic; },
       get ready() { return root.keoCxReady; }
     };
   }
