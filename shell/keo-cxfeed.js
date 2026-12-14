@@ -46,11 +46,14 @@
   };
 
   // What a screen says about the constellation itself, from what the reader holds: { isPrivate, members (how many), member (whether `viewer`, a DID, is one), join ('open' | 'invite'),
-  // created (the host's own time for the first entry, an ISO text, or null) }. Never a DID or an id: only counts and a yes or no. `created` is the host's claim, for display.
+  // created (the host's own time for the first entry, an ISO text, or null), manage (whether `viewer` is an owner or an admin: the people who may make a room in it), room
+  // (whether it is itself a room, which cannot hold rooms) }. Never a DID or an id: only counts and a yes or no. `created` is the host's claim, for display. `manage` and
+  // `room` let a screen leave out a button the shell would refuse; the shell still refuses it, whatever a screen offers.
   function spaceOf(info, viewer) {
-    var ms = info.members || {}, join = info.policy && info.policy.join;
-    return { isPrivate: !!(info.policy && info.policy.sealed), members: Object.keys(ms).length, member: typeof viewer === 'string' && Object.prototype.hasOwnProperty.call(ms, viewer),
-      join: join === 'open' ? 'open' : 'invite', created: typeof info.created === 'string' && info.created ? info.created : null };
+    var ms = info.members || {}, join = info.policy && info.policy.join, has = typeof viewer === 'string' && Object.prototype.hasOwnProperty.call(ms, viewer), me = has ? ms[viewer] : null;
+    return { isPrivate: !!(info.policy && info.policy.sealed), members: Object.keys(ms).length, member: has,
+      join: join === 'open' ? 'open' : 'invite', created: typeof info.created === 'string' && info.created ? info.created : null,
+      manage: !!me && (me.role === 'owner' || me.role === 'admin'), room: info.parent !== undefined };
   }
 
   // Opens every post the reader holds. o: { reader, keys: { get(space, epoch) -> a key (a Uint8Array to overwrite) or null }, post: keo-cxpost.js }.

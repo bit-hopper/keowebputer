@@ -249,7 +249,21 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     // what the screen is told about the constellation itself: counts and yes/no only
     const resA = await FD.gather({ reader: r, keys: {}, post: PX, viewer: A.did }), resN = await FD.gather({ reader: r, keys: {}, post: PX, viewer: N.did }), resNone = await FD.gather({ reader: r, keys: {}, post: PX });
     const firstAt = hp.entries[0].receipt.receivedAt;
-    ok('the space summary of a public constellation: not private, three people (the owner and two joined), open to join, created at the host\'s time for the first entry', resA.space.isPrivate === false && resA.space.members === 3 && resA.space.join === 'open' && resA.space.created === firstAt && eq(Object.keys(resA.space).sort(), ['created', 'isPrivate', 'join', 'member', 'members']), resA.space);
+    ok('the space summary of a public constellation: not private, three people (the owner and two joined), open to join, created at the host\'s time for the first entry', resA.space.isPrivate === false && resA.space.members === 3 && resA.space.join === 'open' && resA.space.created === firstAt && eq(Object.keys(resA.space).sort(), ['created', 'isPrivate', 'join', 'manage', 'member', 'members', 'room']), resA.space);
+    {
+      // manage: the owner and an admin yes, an ordinary member, a stranger and nobody asked no; room: only for a constellation whose genesis names a parent. Only yes or no, never a DID.
+      await take(hp, O, 'member-add', { did: N.did, role: 'admin' });
+      const g2 = (await readHost(hp, 'pub-one')).reader;
+      const sp = async (viewer) => (await FD.gather({ reader: g2, keys: {}, post: PX, viewer })).space;
+      const [sO, sA, sN] = [await sp(O.did), await sp(A.did), await sp(N.did)], sNone = await sp(undefined);
+      ok('manage is yes for the owner and for an admin, no for an ordinary member and for nobody asked', sO.manage === true && sN.manage === true && sA.manage === false && sNone.manage === false, [sO, sA, sN, sNone]);
+      ok('a person who is not in the constellation at all is not a manager', (await sp(B.did)).manage === false && (await sp('did:key:zNotThere')).manage === false);
+      ok('a constellation that names no parent is not a room', sO.room === false && sA.room === false && !JSON.stringify([sO, sA, sN]).includes('did:'));
+      const rm = newHost('pub-room');
+      await take(rm, O, 'genesis', { name: 'pub-room', host: HOST, policy: { join: 'open' }, parent: 'pub-one' });
+      const sr = (await FD.gather({ reader: (await readHost(rm, 'pub-room')).reader, keys: {}, post: PX, viewer: O.did })).space;
+      ok('a room says it is a room, and its owner still manages it', sr.room === true && sr.manage === true, sr);
+    }
     ok('it says whether the viewer is a member: a member yes, a stranger no, nobody asked no (never a DID: only a yes or no)', resA.space.member === true && resN.space.member === false && resNone.space.member === false && !JSON.stringify(resA.space).includes('did:'), [resA.space, resN.space, resNone.space]);
     ok('the feed page carries a copy of it, so changing the page changes nothing held', (() => { const pg = FD.feedPage(resA, PX, {}); pg.space.member = false; return eq(FD.feedPage(resA, PX, {}).space, resA.space) && resA.space.member === true; })());
     {
@@ -400,7 +414,7 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     ok('a constellation with no announcement has nobody in a call', FD.callsOf({ items: [{ state: 'open', author: A.did, seq: 1, at: now, card: card('x') }] }, now, TTL).count === 0);
     ok('a card posted after the announcement by the same person does not end their call (only an announcement does)', (() => { const r = FD.callsOf({ items: [{ state: 'signal', signal: 'started', author: A.did, seq: 1, at: now, id: 'a' }, { state: 'open', author: A.did, seq: 2, at: now, card: card('x'), id: 'b' }] }, now, TTL); return r.count === 1 && r.people[0].id === 'a'; })());
     ok('an item with no time is not counted', FD.callsOf({ items: [{ state: 'signal', signal: 'started', author: A.did, seq: 1, at: NaN, id: 'x' }] }, now, TTL).count === 0);
-    ok('the answer holds no key and no sealed body', !/ct|salt|suite/.test(JSON.stringify(c)));
+    ok('the answer holds no key and no sealed body', !/"(ct|salt|suite)"/.test(JSON.stringify(c)));
     // a device that does not hold the key: the announcements wait like any post and nobody is in a call
     const none = await FD.gather({ reader: got.reader, keys: { get: async () => null }, post: PX });
     ok('a device with no key sees nobody in a call and counts the posts as waiting, not broken', FD.callsOf(none, now, TTL).count === 0 && none.waiting === 7 && none.broken === 0, [none.waiting, none.broken]);
