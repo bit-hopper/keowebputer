@@ -185,6 +185,8 @@ const readLounge = (frame) => frame.evaluate(() => {
     // helpers for the screen (the probe's, kept)
     // a visible Text morph whose text is exactly `t` (the icon-font label "reply" is lower case, so "Reply" is the button's text)
     const textRect = (t, nth) => rectOf(frame, (a) => { const hits = []; (function walk(m) { if (typeof m.textString === 'string' && m.textString.trim() === a[0] && m.renderContext && m.renderContext().shapeNode.getBoundingClientRect().width > 0) hits.push(m); (m.submorphs || []).forEach(walk); })($world); return hits[a[1] || 0] || null; }, [t, nth || 0]);
+    // the create button: the full pill or, in a narrower row, the round "+" (Lively hides a morph with visibility, so a hidden one keeps its box)
+    const createRect = () => rectOf(frame, () => { let hit = null; (function walk(m) { if (hit) return; if (typeof m.textString === 'string' && /^(\+ ?Postcard|\+)$/.test(m.textString.trim()) && m.renderContext && (function (n) { return n.getBoundingClientRect().width > 0 && getComputedStyle(n).visibility !== 'hidden'; })(m.renderContext().shapeNode)) hit = m; (m.submorphs || []).forEach(walk); })($world); return hit; });
     const buttonRect = (label) => rectOf(frame, (l) => { let hit = null; (function walk(m) { if (hit) return; if (m instanceof lively.morphic.Button && m.label && m.label.textString === l && m.renderContext().shapeNode.getBoundingClientRect().width > 0) hit = m; (m.submorphs || []).forEach(walk); })($world); return hit; }, label);
     // the nth editable Text morph in the comment thread (negative counts from the last: the composer that was opened last)
     const fieldRect = (nth) => rectOf(frame, (n) => { const hits = []; (function walk(m) { if (m instanceof lively.morphic.Text && m.allowInput && m.renderContext && m.renderContext().shapeNode.getBoundingClientRect().width > 0 && m.owner && m.owner.owner && m.owner.owner.renderContext().shapeNode.classList.contains('lounge-comment-thread')) hits.push(m); (m.submorphs || []).forEach(walk); })($world); return n < 0 ? hits[hits.length + n] : hits[n]; }, nth);
@@ -196,7 +198,7 @@ const readLounge = (frame) => frame.evaluate(() => {
     const frameBox = await (await frame.frameElement()).boundingBox();
 
     phase = 'P0';
-    const pill = await textRect('+ Postcard');
+    const pill = await createRect();
     check('"+ Postcard" is drawn, inside the window, and the lounge shows no other writing control (no reaction, no "more")', !!pill && pill.x >= frameBox.x && pill.y >= frameBox.y && pill.x + pill.w <= frameBox.x + frameBox.width && pill.y + pill.h <= frameBox.y + frameBox.height, [pill, frameBox]);
     await page.screenshot({ path: path.join(WORK, 'lwr-0-lounge.png') });
 
@@ -307,7 +309,7 @@ const readLounge = (frame) => frame.evaluate(() => {
 
     phase = 'P3';
     // --- the "+ Postcard" pill by a real click: the real editor opens; type; Post; Yes; the feed is read again and the new card comes first
-    await click(page, await textRect('+ Postcard'), '+ Postcard');
+    await click(page, await createRect(), '+ Postcard');
     const edOk = await until(async () => frame.evaluate(() => !!document.querySelector('.ProseMirror')), 30000);
     check('a click on "+ Postcard" opens the editor', !!edOk, edOk);
     const seqD = await seqNow();
