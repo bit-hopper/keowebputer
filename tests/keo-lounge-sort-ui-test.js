@@ -1,17 +1,20 @@
-// SORT (New and Hyphy) of the lounge of a private constellation read on this device (kernel ConstellationLounge.openLocal, "sort by"), by REAL clicks and typing against a REAL
-// keo-server host started on a loopback port by this test and a virtual authenticator.
+// SORT (Stellar, New, Hyphy and Goosed) of the lounge of a private constellation read on this device (kernel ConstellationLounge.openLocal, "sort by"), by REAL clicks and typing
+// against a REAL keo-server host started on a loopback port by this test and a virtual authenticator.
 //
-// What it shows: the lounge draws the Sort button (reading "New") left of the Reel / Scroll toggle, which is left of the search box, which is left of "+ Postcard", in one row,
-// with no overlap and all inside the window; a real click on the button opens a menu that offers New and Hyphy and NOT Stellar or Goosed (reactions are not kept here), a second
-// click closes it; choosing Hyphy by a real click puts the postcards in order of their number of comments, most first, and equal numbers newest first, reading every page of the
+// What it shows: the lounge opens on Stellar (the order the menu starts with) and draws the Sort button (reading "Stellar") left of the Reel / Scroll toggle, which is left of the
+// search box, which is left of "+ Postcard", in one row, with no overlap and all inside the window; the first card is the one with the most stars, from every page of the feed;
+// a real click on the button opens a menu that offers all four orders, a second click closes it; Stellar puts the postcards in order of their stars (the oldest one, beyond the
+// shell's first twenty, is among the first), equal counts newest first, those with no star after those with some (a person's goose after a star is a goose and no star); Goosed
+// does the same with the geese and a search keeps it; a real click on a card's star while an order is on moves nothing, and the new order shows when the feed is read again;
+// choosing Hyphy by a real click puts the postcards in order of their number of comments, most first, and equal numbers newest first, reading every page of the
 // feed (the OLDEST post, beyond the shell's first twenty, has the most comments and comes first; "1 / 25" with no "+"); the Scroll view lists the same order with the comment chips
 // showing why; a turn of the reel goes down the ranking; a search typed while Hyphy is on keeps the order ("2 of 25", the commented card before the uncommented one) and New puts the
 // feed's order back; the menu has only its one header line while the constellation is not over the bound; a post made while Hyphy is on puts the order back to New and the new card
-// first; and, in a second constellation of more than 500 postcards, the order is made from the newest 500 only (a comment on the very oldest postcard does not lift it) and the
-// menu says "Newest 500 postcards only"; the world frame asked no host for anything; no page error.
+// first; and, in a second constellation of more than 500 postcards, the order is made from the newest 500 only (a comment or a star on the very oldest postcard does not lift it)
+// and the menu says "Newest 500 postcards only" (at once, since Stellar is the first order); the world frame asked no host for anything; no page error.
 // Usage: [KEO_HEADLESS=1] node tests/keo-lounge-sort-ui-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
 // Use a FRESH work dir for every run.
-// NOT shown: a real authenticator, a headed run, a narrow window, the reaction orders (Stellar, Goosed: not built), more than 520 postcards.
+// NOT shown: a real authenticator, a headed run, a narrow window for the menu itself, more than 520 postcards, other people's reactions arriving while the lounge is open.
 const fs = require('fs');
 const path = require('path');
 const { REPO, EXT, WORK } = require('./args.js')();
@@ -31,7 +34,7 @@ let passed = 0, failed = 0, phase = 'start';
 function check(name, ok, detail) { if (ok) passed++; else failed++; console.log((ok ? 'PASS ' : 'FAIL ') + '[' + phase + '] ' + name + (detail !== undefined && !ok ? '  -> ' + JSON.stringify(detail).slice(0, 900) : '')); }
 const note = (s) => console.log('NOTE ' + s);
 const errors = [];
-const NEW = 'New \u{1FAE7}', HYPHY = 'Hyphy \u{1F525}';   // the button's and the rows' texts (name, space, emoji)
+const NEW = 'New \u{1FAE7}', HYPHY = 'Hyphy \u{1F525}', STELLAR = 'Stellar ⭐', GOOSED = 'Goosed \u{1FABF}';   // the button's and the rows' texts (name, space, emoji)
 
 const worldFrame = (page) => page.frames().find((f) => /world\.html$/.test(f.url()));
 async function waitForWorld(page, kind) {
@@ -180,6 +183,23 @@ const readRows = (frame) => frame.evaluate(() => {
     for (let i = 1; i <= 2; i++) await asE(card('tomato comment ' + i, { replyTo: { id: tomato.id } }));
     check('(setup) the host holds 25 top-level cards and 12 comments (comments: Needle 5, Shed roof 3, Seed swap 2, Tomato 2)', (await seqNow()) >= 37 + 3, await seqNow());
     const hostPosts = () => outside.filter((x) => /^POST /.test(x) && x.indexOf(origin) >= 0);
+    // Reactions, one a person a post: E (Node) and the page (through the shell's cx.react, which asks its question once for the constellation). The ids are the shell's own, read from its feed.
+    //   stars: Filler 3 two (E, page), Seed swap one (page), Needle card one (E); geese: Tomato seedlings two (E, page), Filler 7 one (E, who starred it first: a goose after a star is a goose).
+    // Stellar is then: Filler 3, Seed swap and Needle card (equal: the newer first), then the rest newest first; Goosed: Tomato seedlings, Filler 7, then the rest newest first.
+    const idOfTitle = {};
+    { const fr = await keoCall(frame, 'cx.feed', { address: addr('ring'), limit: 50 });
+      if (!fr.ok) throw new Error('cx.feed: ' + fr.e);
+      for (const p of fr.r.postcards) if (p.envelope && p.envelope.state) idOfTitle[String(p.envelope.state.title).trim()] = p.objId; }
+    check('(setup) the shell\'s feed names the 25 cards by title (the ids the reactions will name)', Object.keys(idOfTitle).length === 25 && !!idOfTitle['Filler 3'] && !!idOfTitle['Filler 7'] && idOfTitle['Needle card'] === needle.id, Object.keys(idOfTitle).length);
+    const asEreact = async (title, what, on) => send('ring', E, 'post', await PX.sealReaction(ring.key, { space: cxOf.ring, epoch: 2, author: E.did }, { post: idOfTitle[title], what, on: on !== false }));
+    await asEreact('Filler 3', 'star'); await asEreact('Needle card', 'star'); await asEreact('Filler 7', 'star'); await asEreact('Filler 7', 'goose'); await asEreact('Tomato seedlings', 'goose');
+    const pageReact = async (title, what, first) => { const o = keoCall(frame, 'cx.react', { address: addr('ring'), post: idOfTitle[title], what, on: true }); if (first) await ask(true); const x = await o; if (!x.ok) throw new Error('cx.react ' + title + ': ' + x.e); return x.r; };
+    await pageReact('Filler 3', 'star', true); await pageReact('Seed swap', 'star'); await pageReact('Tomato seedlings', 'goose');
+    { const fr = await keoCall(frame, 'cx.feed', { address: addr('ring'), limit: 50 });
+      const cnt = (t, k) => { const p = fr.ok && fr.r.postcards.find((x) => x.objId === idOfTitle[t]); return p && p.reactions ? p.reactions[k] : null; };
+      check('(setup) the shell counts the reactions as planned: stars Filler 3 = 2, Seed swap = 1, Needle card = 1, Filler 7 = 0 (its goose replaced the star); geese Tomato seedlings = 2, Filler 7 = 1',
+        cnt('Filler 3', 'star') === 2 && cnt('Seed swap', 'star') === 1 && cnt('Needle card', 'star') === 1 && cnt('Filler 7', 'star') === 0 && cnt('Tomato seedlings', 'goose') === 2 && cnt('Filler 7', 'goose') === 1, ['Filler 3', 'Seed swap', 'Needle card', 'Filler 7', 'Tomato seedlings'].map((t) => [t, cnt(t, 'star'), cnt(t, 'goose')])); }
+    await sleep(5500);   // the shell keeps a read of the feed in memory for five seconds: the lounge must read the host's log as it is now
 
     phase = 'D';
     await frame.evaluate(() => window.keo.call('world.go', { kind: 'enter' }, 60000)).catch(() => {});
@@ -209,13 +229,15 @@ const readRows = (frame) => frame.evaluate(() => {
       if (q) await page.keyboard.type(q, { delay: 15 });
       await page.keyboard.press('Enter');
     };
-    const openMenu = async () => { await click(page, await buttonLabelRect(await (async () => { const t = (await lng()).texts; return t.indexOf(HYPHY) >= 0 && t.indexOf(NEW) < 0 ? HYPHY : NEW; })()), 'Sort button'); };
+    // the button's own label: the order chosen. With the menu closed it is the one order word drawn; with the menu open the chosen one is drawn twice (button and row).
+    const chosenOrder = async () => { const t = (await lng()).texts, all = [STELLAR, NEW, HYPHY, GOOSED], n = (l) => t.filter((x) => x === l).length; return all.find((l) => n(l) === 2) || all.find((l) => n(l) >= 1); };
+    const openMenu = async () => { await click(page, await buttonLabelRect(await chosenOrder()), 'Sort button'); };
     const pickOption = async (label) => { const rr = await textRect(label, (await lng()).texts.filter((t) => t === label).length > 1 ? 1 : 0); await click(page, rr, 'menu row ' + label); };
 
     phase = 'E';
-    check('the lounge opens on its newest card ("Garden notes"), nav "1 / 20+" (twenty of the 25 first, more behind), as before', !!X && /Garden notes/.test(X.title || '') && navLabel(X).indexOf('1 / 20+') >= 0, X && [X.title, navLabel(X)]);
-    const sortBox = await buttonLabelRect(NEW), tog1 = await textRect('view_carousel'), tog2 = await textRect('view_list'), box = await searchBoxRect(), pill = await createRect();
-    check('the Sort button is drawn and reads "New \u{1FAE7}" (the order the lounge always had)', !!sortBox && X.texts.indexOf(NEW) >= 0, [sortBox, X.texts.filter((t) => /New|Hyphy|Stellar|Goosed/.test(t))]);
+    check('the lounge opens on Stellar: its first card is "Filler 3" (two stars, and beyond the shell\'s first page of twenty), nav "1 / 25" with no "+" (every page was read)', !!X && /Filler 3$/.test((X.title || '').trim()) && navLabel(X).indexOf('1 / 25') >= 0, X && [X.title, navLabel(X)]);
+    const sortBox = await buttonLabelRect(STELLAR), tog1 = await textRect('view_carousel'), tog2 = await textRect('view_list'), box = await searchBoxRect(), pill = await createRect();
+    check('the Sort button is drawn and reads "Stellar \u2B50" (the first order of the menu), and none of the other three orders is drawn with the menu closed', !!sortBox && X.texts.indexOf(STELLAR) >= 0 && [NEW, HYPHY, GOOSED].every((l) => X.texts.indexOf(l) < 0), [sortBox, X.texts.filter((t) => /New|Hyphy|Stellar|Goosed/.test(t))]);
     check('the row runs left to right: Sort button, view toggle, search box, "+ Postcard" (or its circle): no overlap, all inside the window', !!(sortBox && tog1 && tog2 && box && pill) && sortBox.x + sortBox.w <= tog1.x && tog2.x + tog2.w <= box.x && box.x + box.w <= pill.x && sortBox.x >= frameBox.x && pill.x + pill.w <= frameBox.x + frameBox.width && Math.abs((sortBox.y + sortBox.h / 2) - (box.y + box.h / 2)) < box.h, { sortBox, tog1, tog2, box, pill, frameBox });
     note('row geometry: ' + JSON.stringify({ sortBox, tog1, tog2, box, pill }) + '; the create control reads ' + JSON.stringify((await lng()).texts.filter((t) => /^(\+ ?Postcard|\+)$/.test(t))));
     check('the menu is closed to begin with (no "Sort by" line, no "Hyphy" row)', !X.texts.some((t) => /^Sort by/.test(t) || t === HYPHY), X.texts.filter((t) => /Sort|Hyphy/.test(t)));
@@ -224,13 +246,78 @@ const readRows = (frame) => frame.evaluate(() => {
     phase = 'F';
     await openMenu();
     X = await until(async () => { const x = await lng(); return x.texts.indexOf(HYPHY) >= 0 ? x : null; }, 10000);
-    check('a real click on the button opens the menu: "Sort by", "New" and "Hyphy"', !!X && X.texts.some((t) => t === 'Sort by') && X.texts.filter((t) => t === NEW).length === 2 && X.texts.indexOf(HYPHY) >= 0, X && X.texts.filter((t) => /Sort|New|Hyphy/.test(t)));
-    check('the menu does NOT offer Stellar or Goosed (they rank by reactions, which are not kept here)', !!X && !X.texts.some((t) => /Stellar|Goosed/.test(t)), X && X.texts.filter((t) => /Stellar|Goosed/.test(t)));
+    check('a real click on the button opens the menu: "Sort by" and the four orders, Stellar first and drawn twice (the button and its row: it is the one chosen)', !!X && X.texts.some((t) => t === 'Sort by') && X.texts.filter((t) => t === STELLAR).length === 2 && [NEW, HYPHY, GOOSED].every((l) => X.texts.filter((t) => t === l).length === 1), X && X.texts.filter((t) => /Sort|New|Hyphy|Stellar|Goosed/.test(t)));
     check('the menu\'s header is the one line "Sort by": the constellation holds fewer than 500 postcards', !!X && !X.texts.some((t) => /Newest \d+ postcards only/.test(t)), X && X.texts.filter((t) => /Newest/.test(t)));
     await page.screenshot({ path: path.join(WORK, 'lso-2-menu.png') });
     await openMenu();
     X = await until(async () => { const x = await lng(); return x.texts.indexOf(HYPHY) < 0 ? x : null; }, 10000);
     check('a second click on the button closes the menu', !!X && !X.texts.some((t) => t === 'Sort by'), X && X.texts.filter((t) => /Sort|Hyphy/.test(t)));
+
+    phase = 'S';
+    // Stellar, the order the lounge opened on, in the Scroll view: the cards with stars first (two, then the two with one: Seed swap is newer than Needle card, which is the oldest card of
+    // all), then the cards with none newest first. Filler 7 held a star that its goose replaced, so it is among the cards with none.
+    let rows = null;
+    const titlesOf = (rs, n) => (rs || []).slice(0, n).map((y) => y.title.trim());
+    const toScroll = async () => { await click(page, await textRect('view_list'), 'scroll glyph'); return until(async () => { const x = await readRows(frame); return x.length >= 8 ? x : null; }, 60000); };
+    const toReel = async () => { await click(page, await textRect('view_carousel'), 'reel glyph'); await until(async () => (await lng()).reelShown, 20000); };
+    rows = await toScroll();
+    check('the Scroll view lists Stellar: Filler 3 (2 stars), Seed swap (1), Needle card (1: the oldest card of all, past the first page), then the cards with no star newest first (Garden notes, Shed roof, Tomato seedlings, Filler 20, Filler 19); Filler 7 (its star was replaced by a goose) is not among the starred', !!rows && JSON.stringify(titlesOf(rows, 8)) === JSON.stringify(['Filler 3', 'Seed swap', 'Needle card', 'Garden notes', 'Shed roof', 'Tomato seedlings', 'Filler 20', 'Filler 19']), titlesOf(rows, 8));
+    await page.screenshot({ path: path.join(WORK, 'lso-S-stellar.png') });
+    await toReel();
+
+    phase = 'T';
+    const posts1 = hostPosts().length, seq1 = await seqNow();
+    await openMenu();
+    await until(async () => (await lng()).texts.indexOf(GOOSED) >= 0, 10000);
+    await pickOption(GOOSED);
+    X = await until(async () => { const x = await lng(); return x.texts.indexOf(GOOSED) >= 0 && x.texts.indexOf(STELLAR) < 0 && /Tomato/.test(x.title || '') && navLabel(x).indexOf('1 / 25') >= 0 ? x : null; }, 40000);
+    check('choosing Goosed by a real click closes the menu, the button reads Goosed, and the reel shows the card with the most geese first: "Tomato seedlings" (2 geese; "1 / 25")', !!X && !X.texts.some((t) => t === 'Sort by'), X && [X.title, navLabel(X), X.texts.filter((t) => /Sort|New|Hyphy|Stellar|Goosed/.test(t))]);
+    check('choosing Goosed asked nothing of the person and sent nothing to the host', hostPosts().length === posts1 && (await seqNow()) === seq1, [hostPosts().length, posts1]);
+    rows = await toScroll();
+    check('the Scroll view lists Goosed: Tomato seedlings (2 geese), Filler 7 (1: its goose came after its star), then the cards with no goose newest first (Garden notes, Shed roof, Seed swap, Filler 20, Filler 19)', !!rows && JSON.stringify(titlesOf(rows, 7)) === JSON.stringify(['Tomato seedlings', 'Filler 7', 'Garden notes', 'Shed roof', 'Seed swap', 'Filler 20', 'Filler 19']), titlesOf(rows, 7));
+    await page.screenshot({ path: path.join(WORK, 'lso-T-goosed.png') });
+    await toReel();
+    // a search typed while Goosed is on keeps the order: Tomato seedlings (2 geese) before Garden notes (none), the reverse of the feed's own order
+    await doSearch('garden');
+    X = await until(async () => { const x = await lng(); return countLabel(x)[0] === '2 of 25' && /Tomato/.test(x.title || '') ? x : null; }, 40000);
+    check('"garden" with Goosed on finds two of the 25 and shows the one with geese first: "Tomato seedlings" ("2 of 25", "1 / 2")', !!X && navLabel(X).indexOf('1 / 2') >= 0, X && [countLabel(X), navLabel(X), X.title]);
+    await click(page, await closeRect(), 'close glyph');
+    X = await until(async () => { const x = await lng(); return countLabel(x).length === 0 && /Tomato/.test(x.title || '') && navLabel(x).indexOf('1 / 25') >= 0 ? x : null; }, 30000);
+    check('closing the search keeps Goosed on: every card is back in the order of the geese ("1 / 25", Tomato seedlings first)', !!X, X && [navLabel(X), X.title, countLabel(X)]);
+
+    phase = 'U';
+    // a reaction while an order is on moves nothing: the card stays where it is, and the new order shows when the feed is read again (another order and back)
+    const pillLabels = () => frame.evaluate(() => { const vis = (n) => { const b = n.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(n).display !== 'none' && getComputedStyle(n).visibility !== 'hidden'; }; const g = Array.from(document.querySelectorAll('[aria-label="Your reaction"]')).filter(vis)[0]; return g ? Array.from(g.querySelectorAll('button')).map((b) => b.getAttribute('aria-label')) : null; });
+    const starHalf = () => rectOf(frame, () => { const vis = (n) => { const b = n.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(n).display !== 'none' && getComputedStyle(n).visibility !== 'hidden'; }; const g = Array.from(document.querySelectorAll('[aria-label="Your reaction"]')).filter(vis)[0]; return g ? g.querySelectorAll('button')[0] : null; });
+    await openMenu();
+    await until(async () => (await lng()).texts.indexOf(STELLAR) >= 0, 10000);
+    await pickOption(STELLAR);
+    X = await until(async () => { const x = await lng(); return x.texts.indexOf(STELLAR) >= 0 && /Filler 3$/.test((x.title || '').trim()) && navLabel(x).indexOf('1 / 25') >= 0 ? x : null; }, 40000);
+    check('choosing Stellar again by a real click puts the card with the most stars first: "Filler 3" ("1 / 25")', !!X, X && [X.title, navLabel(X)]);
+    for (let i = 0; i < 3; i++) {
+      const before = (await lng()).title;
+      await click(page, await textRect('chevron_right'), 'next');
+      await until(async () => { const x = await lng(); return x.title && x.title !== before ? x : null; }, 15000);
+    }
+    X = await lng();
+    check('three turns of the reel (a real click on the next arrow) reach "Garden notes", the first card with no star ("4 / 25")', /Garden notes/.test(X.title || '') && navLabel(X).indexOf('4 / 25') >= 0, [X.title, navLabel(X)]);
+    check('its pill says nobody starred it yet ("Star" and "Goose" with no count)', JSON.stringify(await pillLabels()) === JSON.stringify(['Star', 'Goose']), await pillLabels());
+    const seq2 = await seqNow();
+    await click(page, await starHalf(), 'star half');
+    const asked = await page.waitForSelector('#keo-confirm:not([hidden])', { timeout: 4000 }).then(() => true, () => false);
+    if (asked) { note('the shell put its question to the first press from the lounge although the setup had granted the constellation'); await page.click('#keo-confirm button[data-ans="yes"]'); }
+    const starred = await until(async () => { const l = await pillLabels(); return l && l[0] === 'Take back your star, 1' ? l : null; }, 30000);
+    check('a real click on the star of "Garden notes" sends one event and its star half now reads "Take back your star, 1" (the half you chose, with its count)', !!starred && (await seqNow()) === seq2 + 1, [await pillLabels(), await seqNow(), seq2]);
+    await sleep(2000);
+    X = await lng();
+    check('the card did not move: still "Garden notes", "4 / 25" (the order is made when the feed is read, not when somebody reacts)', /Garden notes/.test(X.title || '') && navLabel(X).indexOf('4 / 25') >= 0, [X.title, navLabel(X)]);
+    await openMenu(); await until(async () => (await lng()).texts.some((t) => t === 'Sort by'), 10000); await pickOption(HYPHY);
+    await until(async () => { const x = await lng(); return x.texts.indexOf(HYPHY) >= 0 && /Needle/.test(x.title || '') ? x : null; }, 40000);
+    await openMenu(); await until(async () => (await lng()).texts.some((t) => t === 'Sort by'), 10000); await pickOption(STELLAR);
+    X = await until(async () => { const x = await lng(); return x.texts.indexOf(STELLAR) >= 0 && /Filler 3$/.test((x.title || '').trim()) && navLabel(x).indexOf('1 / 25') >= 0 ? x : null; }, 40000);
+    await click(page, await textRect('chevron_right'), 'next');
+    X = await until(async () => { const x = await lng(); return /Garden notes/.test(x.title || '') && navLabel(x).indexOf('2 / 25') >= 0 ? x : null; }, 15000);
+    check('read again (Hyphy and back to Stellar) the card has moved up: "Garden notes" is second, "2 / 25", ahead of Seed swap and Needle card (one star each, but it is newer)', !!X, X && [X.title, navLabel(X)]);
 
     phase = 'G';
     const posts0 = hostPosts().length, seq0 = await seqNow();
@@ -255,14 +342,14 @@ const readRows = (frame) => frame.evaluate(() => {
     // the menu opened WITH Hyphy chosen, in a constellation of fewer than 500 postcards, is still just "Sort by" (the bound line belongs only to an order made from a cut list)
     await click(page, await buttonLabelRect(HYPHY), 'Sort button (Hyphy chosen)');
     X = await until(async () => { const x = await lng(); return x.texts.some((t) => t === 'Sort by') ? x : null; }, 10000);
-    check('with Hyphy chosen, in a constellation of fewer than 500 postcards, the menu\'s header is still only "Sort by" and the menu offers New and Hyphy', !!X && !X.texts.some((t) => /Newest \d+ postcards only/.test(t)) && X.texts.indexOf(NEW) >= 0 && !X.texts.some((t) => /Stellar|Goosed/.test(t)), X && X.texts.filter((t) => /Sort|Newest|New|Hyphy|Stellar|Goosed/.test(t)));
+    check('with Hyphy chosen, in a constellation of fewer than 500 postcards, the menu\'s header is still only "Sort by" and the menu offers all four orders', !!X && !X.texts.some((t) => /Newest \d+ postcards only/.test(t)) && [STELLAR, NEW, GOOSED].every((l) => X.texts.indexOf(l) >= 0), X && X.texts.filter((t) => /Sort|Newest|New|Hyphy|Stellar|Goosed/.test(t)));
     await click(page, await buttonLabelRect(HYPHY), 'Sort button (close)');
     X = await until(async () => { const x = await lng(); return !x.texts.some((t) => t === 'Sort by') ? x : null; }, 10000);
     check('a second click on the button closes that menu too, Hyphy still chosen', !!X && X.texts.indexOf(HYPHY) >= 0, X && X.texts.filter((t) => /Sort|Hyphy|New/.test(t)));
 
     phase = 'H';
     await click(page, await textRect('view_list'), 'scroll glyph');
-    let rows = await until(async () => { const x = await readRows(frame); return x.length >= 8 && x.slice(0, 5).every((y) => y.chip !== null) ? x : null; }, 60000);
+    rows = await until(async () => { const x = await readRows(frame); return x.length >= 8 && x.slice(0, 5).every((y) => y.chip !== null) ? x : null; }, 60000);
     check('the Scroll view lists the same order, the chips showing why: 5, 3, 2, 2, then the uncommented cards newest first (Garden notes, Filler 20, Filler 19)', !!rows && JSON.stringify(rows.slice(0, 7).map((y) => [y.title.trim(), y.chip])) === JSON.stringify([['Needle card', '5'], ['Shed roof', '3'], ['Seed swap', '2'], ['Tomato seedlings', '2'], ['Garden notes', ''], ['Filler 20', ''], ['Filler 19', '']]), rows && rows.slice(0, 7).map((y) => [y.title, y.chip]));
     await page.screenshot({ path: path.join(WORK, 'lso-4-scroll-hyphy.png') });
     await click(page, await textRect('view_carousel'), 'reel glyph');
@@ -281,7 +368,7 @@ const readRows = (frame) => frame.evaluate(() => {
     check('choosing New with the search still on keeps the search ("2 of 25") and puts the feed\'s order back: "Garden notes" (the newest) first', !!X && navLabel(X).indexOf('1 / 2') >= 0, X && [countLabel(X), navLabel(X), X.title]);
     await click(page, await closeRect(), 'close glyph');
     X = await until(async () => { const x = await lng(); return countLabel(x).length === 0 && navLabel(x).indexOf('1 / 20+') >= 0 ? x : null; }, 30000);
-    check('with New and the search closed the reel is as it was at the start ("1 / 20+", the newest card first)', !!X && /Garden notes/.test(X.title || ''), X && [navLabel(X), X.title]);
+    check('with New and the search closed the reel is the feed as it comes ("1 / 20+", the newest card first)', !!X && /Garden notes/.test(X.title || ''), X && [navLabel(X), X.title]);
 
     phase = 'J';
     // a post made while Hyphy is on puts the order back to New and the new card first
@@ -429,17 +516,20 @@ const readRows = (frame) => frame.evaluate(() => {
     note('520 cards sent in ' + Math.round((Date.now() - t0) / 1000) + ' s');
     // A comment names its parent by the id the shell gives a post (not the id Node computes), so the parents' ids are read from the shell's own feed, newest first: every page is
     // walked, the last row is the oldest card and the row titled "Card 300" is one inside the newest 500.
-    let cursor = null, c300id = null, oldestId = null, seen = 0;
+    let cursor = null, c300id = null, c400id = null, oldestId = null, seen = 0;
     for (let g = 0; g < 30; g++) {
       const pg = await keoCall(frame, 'cx.feed', Object.assign({ address: addr('big'), limit: 50 }, cursor ? { cursor } : {}));
       if (!pg.ok) throw new Error('cx.feed: ' + pg.e);
-      for (const p of pg.r.postcards) { seen++; oldestId = p.objId; if (p.envelope && p.envelope.state && p.envelope.state.title === 'Card 300') c300id = p.objId; }
+      for (const p of pg.r.postcards) { seen++; oldestId = p.objId; if (p.envelope && p.envelope.state && p.envelope.state.title === 'Card 300') c300id = p.objId; if (p.envelope && p.envelope.state && p.envelope.state.title === 'Card 400') c400id = p.objId; }
       cursor = pg.r.cursor; if (!cursor) break;
     }
-    check('(setup) the shell\'s feed gives all 520 cards, the oldest last, and Card 300 among them', seen === 520 && !!c300id && !!oldestId, [seen, c300id, oldestId]);
+    check('(setup) the shell\'s feed gives all 520 cards, the oldest last, and Card 300 and Card 400 among them', seen === 520 && !!c300id && !!c400id && !!oldestId, [seen, c300id, c400id, oldestId]);
     // one comment on the very oldest (outside the newest 500) and one on Card 300 (inside it)
     await asEbig(card('a comment on the oldest', { replyTo: { id: oldestId } }));
     await asEbig(card('a comment on card 300', { replyTo: { id: c300id } }));
+    // and a star on the very oldest (outside the newest 500) and one on Card 400 (inside it): Stellar must put Card 400 first, and Hyphy Card 300
+    const bigReact = async (post, what) => send('big', E, 'post', await PX.sealReaction(big.key, { space: cxOf.big, epoch: 2, author: E.did }, { post, what, on: true }));
+    await bigReact(oldestId, 'star'); await bigReact(c400id, 'star');
     await sleep(6500);   // the shell keeps a read of the feed in memory for five seconds: the one made above must not answer for the lounge
     await frame.evaluate(() => new Promise((res) => lively.require('lively.identity.LocalConstellations').toRun(() => { lively.identity.LocalConstellations.open(); res(); })));
     const openBig = await until(() => rowBtnRect(frame, 'lounge', addr('big')), 40000);
@@ -447,10 +537,10 @@ const readRows = (frame) => frame.evaluate(() => {
     await click(page, openBig, 'Open big');
     frame = await waitForWorld(page, 'lounge');
     X = await until(async () => { const x = await lng(); return x.cardText && navLabel(x).length ? x : null; }, 60000);
-    check('the big constellation opens on its newest card, "Card 519", with "+" after the count', !!X && /Card 519/.test(X.title || '') && navLabel(X).some((t) => /\+$/.test(t)), X && [X.title, navLabel(X)]);
+    check('the big constellation opens on Stellar and its first card is "Card 400" (a star inside the newest 500), NOT "Oldest of all" (its star is outside them): "1 / 500", no "+"', !!X && /Card 400/.test(X.title || '') && X.texts.indexOf(STELLAR) >= 0 && navLabel(X).indexOf('1 / 500') >= 0, X && [X.title, navLabel(X)]);
     await openMenu();
     X = await until(async () => { const x = await lng(); return x.texts.indexOf(HYPHY) >= 0 ? x : null; }, 10000);
-    check('before Hyphy is chosen the menu has no "Newest 500" line (the order has not been made from anything)', !!X && !X.texts.some((t) => /Newest \d+ postcards only/.test(t)), X && X.texts.filter((t) => /Newest|Sort/.test(t)));
+    check('the menu already says what the order was made from, since the lounge opened on a ranked order: "Newest 500 postcards only"', !!X && X.texts.indexOf('Newest 500 postcards only') >= 0, X && X.texts.filter((t) => /Newest|Sort/.test(t)));
     await pickOption(HYPHY);
     X = await until(async () => { const x = await lng(); return x.texts.indexOf(HYPHY) >= 0 && /Card 300/.test(x.title || '') && navLabel(x).length ? x : null; }, 120000);
     check('with Hyphy on, the first card is "Card 300" (a comment inside the newest 500), NOT "Oldest of all" (its comment is outside them), and the count is "1 / 500"', !!X && navLabel(X).indexOf('1 / 500') >= 0, X && [X.title, navLabel(X)]);
