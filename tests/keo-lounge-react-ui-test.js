@@ -195,6 +195,8 @@ const readLounge = (frame) => frame.evaluate(() => {
     const one = async () => (await pills())[0] || null;
     const halfRect = (nth, half) => rectOf(frame, (a) => { const vis = (n) => { const b = n.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(n).display !== 'none' && getComputedStyle(n).visibility !== 'hidden'; }; const gs =Array.from(document.querySelectorAll('[aria-label="Your reaction"]')).filter(vis); const g = gs[a[0]]; return g ? g.querySelectorAll('button')[a[1]] : null; }, [nth, half]);
     const settle = async () => { await until(async () => { const p = await one(); return p && p.bg.indexOf(GREY) < 0 ? p : null; }, 25000); await sleep(400); };
+    // The view of the card now shown, kept by reference so a check can tell whether a late answer touched it. Read from the box that carries the reel card's class.
+    const keepView = () => frame.evaluate(() => { let box = null; (function walk(m) { if (m && m.renderContext && m._renderedView && m.renderContext().shapeNode.classList.contains('lounge-reel-card')) box = m; ((m && m.submorphs) || []).forEach(walk); })($world); window.__keptView = box && box._renderedView; return !!window.__keptView; });
     const cardCounts = async (id) => { const c = await keoCall(frame, 'cx.card', { address: addr('ring'), id }); return c.ok ? c.r.postcard.reactions : c; };
 
     phase = 'E';
@@ -206,6 +208,10 @@ const readLounge = (frame) => frame.evaluate(() => {
     const threadHas = await until(async () => frame.evaluate(() => { const th = document.querySelector('.lounge-comment-thread'); return !!th && th.textContent.indexOf('A comment under the member card') >= 0; }), 25000).catch(() => false);
     check('comments get no pill: the thread under the card shows the comment and holds none', !!threadHas && await frame.evaluate(() => !document.querySelector('.lounge-comment-thread [aria-label="Your reaction"]')), threadHas);
     await page.screenshot({ path: path.join(WORK, 'lre-1-pill.png') });
+    // The shell's sentences are fixed words, so none can carry markup; the view's method is called directly with some, to see that it draws text and not markup.
+    check('(setup) the view of the card is found', await keepView());
+    const markup = await frame.evaluate(() => { window.__keptView.setReactionNote('<i id="zz-markup">x</i> & <b>y</b>'); const box = Array.from(document.querySelectorAll('[role="status"]')).pop(); const out = { text: box && box.textContent, made: !!document.getElementById('zz-markup') || !!(box && box.querySelector('i, b')) }; window.__keptView.setReactionNote(''); return out; });
+    check('a sentence is drawn as text: markup in it shows as typed and makes no element', markup.text === '<i id="zz-markup">x</i> & <b>y</b>' && markup.made === false, markup);
 
     phase = 'N';
     const postsN = hostPosts().length;
@@ -218,6 +224,8 @@ const readLounge = (frame) => frame.evaluate(() => {
     await frame.evaluate(() => { const g = Array.from(document.querySelectorAll('[aria-label="Your reaction"]'))[0]; g.querySelectorAll('button')[1].click(); });
     await sleep(800);
     check('a second press on the goose at that moment does nothing: still one question, nothing sent', (await questionUp()) && hostPosts().length === postsN && (await page.$$('#keo-confirm')).length === 1);
+    P = await one();
+    check('and the pill itself did not notice it: the star is still grey (the first press is still being answered) and no sentence has appeared', !!P && P.bg[0] === GREY && P.bg[1] !== GREY && P.note === null, P);
     await page.click('#keo-confirm button[data-ans="no"]');
     await settle();
     P = await one();
@@ -230,6 +238,7 @@ const readLounge = (frame) => frame.evaluate(() => {
     // a "No" answered after the person turned to ANOTHER card: the sentence is about the card the question was asked for, so it is not put on this one. The turn is a keydown dispatched
     // in the world (the shell's question covers the page, so no key or mouse can reach it for real; the same dispatch as tests/keo-lounge-write-ui-test.js)
     const turn = (k, code) => frame.evaluate(([key, kc]) => document.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, keyCode: kc, which: kc, bubbles: true, cancelable: true })), [k, code]);
+    await keepView();
     await click(page, await halfRect(0, 0), 'star');
     await waitQuestion();
     await turn('ArrowRight', 39);
@@ -238,6 +247,7 @@ const readLounge = (frame) => frame.evaluate(() => {
     await page.click('#keo-confirm button[data-ans="no"]');
     await sleep(1500);
     P = await one();
+    check('the late "No" left the own view of the old card alone: it was given no sentence and was not told the answer had come (it was replaced, so nothing may be written into it)', await frame.evaluate(() => !!window.__keptView && !window.__keptView._reactNoteEl && window.__keptView._reactBusy === 'star'));
     check('the "No" puts no sentence on the card that is shown now, that card\'s pill is idle (nothing grey), and nothing was sent', !!P && P.note === null && P.bg.every((c) => c !== GREY && c !== TINT) && eq(P.text, ['⭐', '🪿']) && hostPosts().length === postsN, [P, hostPosts().length - postsN]);
     await turn('ArrowLeft', 37);
     X = await until(async () => { const x = await lng(); return x.texts.indexOf('1 / 2') >= 0 && /A card from the member of its own/.test(x.cardText || '') ? x : null; }, 10000);
