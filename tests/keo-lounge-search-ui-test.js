@@ -2,7 +2,7 @@
 // for a local card), by REAL clicks, typing and keys against a REAL keo-server host started on a loopback port by this test and a virtual authenticator.
 //
 // What it shows: the package holds the kernel code for it; the lounge opened by the Constellations window's Open button draws the view toggle, the search box and "+ Postcard"
-// side by side in one row, inside the window and not over each other, and draws NO sort-by; the feed has 28 top-level posts of which the shell gives twenty first ("1 / 20+");
+// side by side in one row, inside the window and not over each other (since the sort button was added it is drawn left of the toggle and reads "New": see keo-lounge-sort-ui-test.js); the feed has 28 top-level posts of which the shell gives twenty first ("1 / 20+");
 // a search typed into the box by real keys and sent by Enter reads every page (the oldest post, beyond the first twenty, is found), keeps the posts that hold every word in
 // their title or words (capitals and accents ignored: "TOMATO", "cafe" finds "Café"), says "N of M" and shows a close glyph inside the box, marks the words found in the card
 // (title and text), says in words when nothing matches ("compost" is only in a comment: comments are not searched) and shows "0 / 0"; the close glyph and an emptied box with
@@ -14,7 +14,7 @@
 // Usage: [KEO_HEADLESS=1] node tests/keo-lounge-search-ui-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
 // Use a FRESH work dir for every run.
 // NOT shown: a real authenticator, a headed run, more than 500 posts (the bound), a search of a post waiting for a key, a narrow window, the keyboard moving between the toggle's two
-// glyphs, Sort (not offered here).
+// glyphs, the sort (its own test).
 const fs = require('fs');
 const path = require('path');
 const { REPO, EXT, WORK } = require('./args.js')();
@@ -227,7 +227,7 @@ const readRows = (frame) => frame.evaluate(() => {
       const togRight = tog2.x + tog2.w, onRow = (a) => Math.abs((a.y + a.h / 2) - (box.y + box.h / 2)) < box.h;
       check('they sit in one row, left to right: toggle, search box, "+ Postcard", with no overlap, and all inside the window', togRight <= box.x && box.x + box.w <= pill.x && onRow(tog1) && onRow(pill) && tog1.x >= frameBox.x && pill.x + pill.w <= frameBox.x + frameBox.width && box.y >= frameBox.y, { tog1, tog2, box, pill, frameBox });
     }
-    check('there is no sort-by among the visible texts', !X.texts.some((t) => /^Sort by$|^Stellar$|^Hyphy$|^Goosed$|^New$/.test(t)), X.texts.filter((t) => /Sort|Stellar|Hyphy|Goosed/.test(t)));
+    check('the Sort button is drawn and reads "New" (its own test is keo-lounge-sort-ui-test.js); the menu is closed and Stellar and Goosed are not offered', X.texts.indexOf('New \u{1FAE7}') >= 0 && !X.texts.some((t) => /^Sort by$|^Stellar|^Hyphy|^Goosed/.test(t)), X.texts.filter((t) => /Sort|Stellar|Hyphy|Goosed|New/.test(t)));
     check('the Reel is the active view and there is no count and no close glyph yet', countLabel(X).length === 0 && X.texts.indexOf('close') < 0, [countLabel(X), X.texts]);
     await page.screenshot({ path: path.join(WORK, 'lsr-1-lounge.png') });
 
