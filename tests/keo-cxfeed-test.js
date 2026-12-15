@@ -421,8 +421,8 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
   });
 
   // ------------------------------------------------------------------------------------------------------------------------------------------------
-  // REACTIONS: sealed posts { v: 1, kind: 'react', post, what, on }, read apart from the cards and counted on this device; each person's latest of one kind to one post decides
-  await section('reactions: kept apart from the cards, counted from each person\'s latest, only for a readable earlier post, handed on the row as counts and the viewer\'s own yes or no', async () => {
+  // REACTIONS: sealed posts { v: 1, kind: 'react', post, what, on }, read apart from the cards and counted on this device; each person holds one reaction to a post, the latest they put on
+  await section('reactions: kept apart from the cards, counted as one reaction a person a post, only for a readable earlier post, handed on the row as counts and the viewer\'s own yes or no', async () => {
     const h = newHost('reefs'), MARK = 2 * MIN;
     await take(h, O, 'genesis', { name: 'reefs', host: HOST, policy: { join: 'invite', sealed: true } });
     await take(h, O, 'member-add', { did: A.did }); await take(h, O, 'member-add', { did: B.did });
@@ -442,7 +442,7 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     await react('b-star-c1', B, id.c1, 'star', true);
     await react('o-star-c1', O, id.c1, 'star', true);
     await react('b-star-c1-off', B, id.c1, 'star', false);                         // B takes it back: two stars left
-    await react('a-goose-c1', A, id.c1, 'goose', true);
+    await react('a-goose-c1', A, id.c1, 'goose', true);                            // after A's star: the goose takes its place
     await react('a-goose-c1-again', A, id.c1, 'goose', true);                      // the same twice is one
     await react('a-star-c2', A, id.c2, 'star', true);
     await react('a-star-c2-off', A, id.c2, 'star', false);
@@ -461,16 +461,16 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     ok('the feed and the threads hold only the cards: no reaction is drawn as a post, and the note says nothing of reactions', th.top.length === 3 && feed.postcards.length === 3 && !/react|star|goose/i.test(FD.noteOf(res)), FD.noteOf(res));
     const rowOf = (pg, k) => (pg.postcards || [pg.postcard]).find((p) => p.objId === id[k]);
     const r1 = rowOf(feed, 'c1').reactions, r2 = rowOf(feed, 'c2').reactions;
-    ok('each person\'s latest decides: the first card has two stars (B took theirs back) and one goose (A twice is one)', r1.star === 2 && r1.goose === 1, r1);
+    ok('one reaction a person: the first card has ONE star (O\'s: B took theirs back and A\'s star went to a goose) and one goose (A twice is one)', r1.star === 1 && r1.goose === 1, r1);
     ok('...and the second card has one star (on, off, on) and no goose (the one sealed as B did not open)', r2.star === 1 && r2.goose === 0, r2);
-    ok('mine is the viewer\'s own yes or no: A holds a star and a goose on the first card and a star on the second', eq(r1.mine, { star: true, goose: true }) && eq(r2.mine, { star: true, goose: false }), [r1.mine, r2.mine]);
+    ok('mine is the viewer\'s own yes or no: A holds the goose and NOT the star on the first card, and a star on the second', eq(r1.mine, { star: false, goose: true }) && eq(r2.mine, { star: true, goose: false }), [r1.mine, r2.mine]);
     const asB = await FD.gather({ reader: got.reader, keys, post: PX, viewer: B.did }), bRow = rowOf(FD.feedPage(asB, PX, { limit: 50 }), 'c1').reactions;
-    ok('for B the counts are the same and mine says no (B took their star back)', bRow.star === 2 && bRow.goose === 1 && eq(bRow.mine, { star: false, goose: false }), bRow);
+    ok('for B the counts are the same and mine says no (B took their star back)', bRow.star === 1 && bRow.goose === 1 && eq(bRow.mine, { star: false, goose: false }), bRow);
     const asNobody = await FD.gather({ reader: got.reader, keys, post: PX }), nRow = rowOf(FD.feedPage(asNobody, PX, { limit: 50 }), 'c1').reactions;
-    ok('with no viewer mine is all no, and the counts are still counted', nRow.star === 2 && eq(nRow.mine, { star: false, goose: false }), nRow);
+    ok('with no viewer mine is all no, and the counts are still counted', nRow.star === 1 && eq(nRow.mine, { star: false, goose: false }), nRow);
     ok('one card (cardOf) and a comment (repliesPage) carry the counts too', eq(rowOf(FD.cardOf(res, PX, id.c1), 'c1').reactions, r1) && rowOf(FD.repliesPage(res, PX, id.c1, {}), 'r1').reactions.star === 1, FD.repliesPage(res, PX, id.c1, {}).postcards[0].reactions);
     ok('a post nobody reacted to has the zero row, and a reaction to something not in the log is nowhere', eq(rowOf(feed, 'c3').reactions, { star: 0, goose: 0, mine: { star: false, goose: false } }) && !JSON.stringify(FD.reactionsOf(res).byPost).includes(FAKE), rowOf(feed, 'c3').reactions);
-    ok('what is handed on is a copy: changing a row does not change the next one', (() => { r1.star = 99; r1.mine.star = false; const again = rowOf(FD.feedPage(res, PX, { limit: 50 }), 'c1').reactions; return again.star === 2 && again.mine.star === true; })());
+    ok('what is handed on is a copy: changing a row does not change the next one', (() => { r1.star = 99; r1.mine.goose = false; const again = rowOf(FD.feedPage(res, PX, { limit: 50 }), 'c1').reactions; return again.star === 1 && again.mine.goose === true; })());
     ok('the row holds no DID, no id and no key: counts and the viewer\'s own yes or no', !/did:|"(ct|salt|suite)"|"post"/.test(JSON.stringify(rowOf(feed, 'c1').reactions)) && eq(Object.keys(rowOf(feed, 'c1').reactions).sort(), ['goose', 'mine', 'star']), rowOf(feed, 'c1').reactions);
 
     // the rules on their own, with items made by hand (a post cannot be reacted to before it exists: the log cannot be made to say so)
@@ -480,7 +480,18 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     ok('a reaction taken EARLIER than the post it names is not counted (nor is one at the same place)', Object.keys(rx([R(1, A, 'p2', 'star', true), T(2)])).length === 0 && Object.keys(rx([T(2), R(2, A, 'p2', 'star', true)])).length === 0);
     ok('a reaction to a post that cannot be read here (waiting, broken, a call announcement, another reaction) is not counted', Object.keys(rx([T(1, { state: 'wait', card: undefined }), T(2, { state: 'broken', card: undefined }), T(3, { state: 'signal', card: undefined, signal: 'started' }), R(4, A, 'p1', 'star', true), R(5, A, 'p2', 'star', true), R(6, A, 'p3', 'star', true), R(7, A, 'r4', 'star', true)])).length === 0);
     ok('the latest by NUMBER decides even if the items come in another order', rx([T(1), R(4, A, 'p1', 'star', false), R(3, A, 'p1', 'star', true)])['p1'] === undefined && rx([T(1), R(3, A, 'p1', 'star', false), R(4, A, 'p1', 'star', true)])['p1'].star === 1);
-    ok('a kind is its own: a star taken back leaves a goose', (() => { const r = rx([T(1), R(2, A, 'p1', 'star', true), R(3, A, 'p1', 'goose', true), R(4, A, 'p1', 'star', false)])['p1']; return r.star === 0 && r.goose === 1; })());
+    // ONE reaction a person a post
+    const one = (items, viewer) => { const r = rx([T(1)].concat(items), viewer || A.did)['p1']; return r ? { star: r.star, goose: r.goose, mine: r.mine } : null; };
+    const want = (r, star, goose, mStar, mGoose) => !!r && r.star === star && r.goose === goose && r.mine.star === mStar && r.mine.goose === mGoose;
+    ok('a goose after a star REPLACES it: one goose, no star, and mine says goose only', want(one([R(2, A, 'p1', 'star', true), R(3, A, 'p1', 'goose', true)]), 0, 1, false, true), one([R(2, A, 'p1', 'star', true), R(3, A, 'p1', 'goose', true)]));
+    ok('...and a star after that goose replaces it back', want(one([R(2, A, 'p1', 'star', true), R(3, A, 'p1', 'goose', true), R(4, A, 'p1', 'star', true)]), 1, 0, true, false));
+    ok('taking back the held one leaves nothing, and the star it replaced does not come back', one([R(2, A, 'p1', 'star', true), R(3, A, 'p1', 'goose', true), R(4, A, 'p1', 'goose', false)]) === null);
+    ok('a late "star off" after the goose was chosen does NOT undo the goose (taking back lets go only of the kind held)', want(one([R(2, A, 'p1', 'star', true), R(3, A, 'p1', 'goose', true), R(4, A, 'p1', 'star', false)]), 0, 1, false, true));
+    ok('a taking back of a kind that is not held, or with nothing held, does nothing', one([R(2, A, 'p1', 'goose', false)]) === null && want(one([R(2, A, 'p1', 'star', true), R(3, A, 'p1', 'goose', false)]), 1, 0, true, false));
+    ok('the log\'s NUMBER decides which is later, whatever order the items come in (goose 3 then star 4 is a star; star 4 listed first still is)', want(one([R(4, A, 'p1', 'star', true), R(3, A, 'p1', 'goose', true)]), 1, 0, true, false) && want(one([R(3, A, 'p1', 'goose', true), R(4, A, 'p1', 'star', true)]), 1, 0, true, false));
+    ok('two people each hold their own: a goose from A does not move B\'s star, and mine is the viewer\'s', (() => { const items = [R(2, B, 'p1', 'star', true), R(3, A, 'p1', 'star', true), R(4, A, 'p1', 'goose', true)]; return want(one(items, A.did), 1, 1, false, true) && want(one(items, B.did), 1, 1, true, false); })());
+    ok('a reaction that is not counted (an unknown kind, or `on` that is not true) does not move what is held', want(one([R(2, A, 'p1', 'star', true), R(3, A, 'p1', 'heart', true), R(4, A, 'p1', 'goose', 'yes')]), 1, 0, true, false));
+    ok('a reaction to ANOTHER post does not move what is held on this one', want(one([R(2, A, 'p1', 'star', true), T(3, { id: 'q3' }), R(4, A, 'q3', 'goose', true)]), 1, 0, true, false));
     ok('a person\'s reactions do not count for another person (two people, one each)', (() => { const r = rx([T(1), R(2, A, 'p1', 'star', true), R(3, B, 'p1', 'star', true)], A.did)['p1']; return r.star === 2 && r.mine.star === true && r.mine.goose === false; })());
     ok('a reaction of a kind this device does not know is not counted', Object.keys(rx([T(1), R(2, A, 'p1', 'heart', true)])).length === 0);
     ok('a reaction whose `on` is not exactly true is not counted', Object.keys(rx([T(1), R(2, A, 'p1', 'star', 'yes')])).length === 0 && Object.keys(rx([T(1), R(2, A, 'p1', 'star', 1)])).length === 0);

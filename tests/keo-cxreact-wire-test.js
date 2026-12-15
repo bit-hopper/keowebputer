@@ -281,6 +281,9 @@ const card = (text, extra) => Object.assign({ v: 1, kind: 'postcard', title: '',
     const bAgain = posts().length;
     r = await react('ring', post2id, 'star', true); answers.push(r);
     check('...and the first constellation still does not ask', r.ok && !(await questionUp()) && posts().length === bAgain + 1, r);
+    // ONE reaction a person a post: the page held a goose on the member's card (phase G) and has just put a star there, in ONE post; the goose no longer counts, the member's still does
+    const swapped = await feedRows('ring');
+    check('a star after the page\'s goose REPLACES it, read through the real bridge: one star (mine), only the member\'s goose left', eq(rowOf(swapped, post2id).reactions, { star: 1, goose: 1, mine: { star: true, goose: false } }), rowOf(swapped, post2id).reactions);
     // a key change is due in ring2: refused in words, with no question, though the grant is held
     await send('ring2', S, 'member-join', {});
     const bDue = posts().length;

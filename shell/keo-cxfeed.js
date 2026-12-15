@@ -175,8 +175,9 @@
     return { people: out, count: out.length };
   }
 
-  // REACTIONS, counted on this device from the reactions the members made (keo-cxpost.js sealReaction). Each person's LATEST reaction of one kind to one post decides:
-  // `on: true` means they hold it, `on: false` that they took it back; reacting again is the same, not two. Only a reaction to a post that is READABLE here as a card and was taken
+  // REACTIONS, counted on this device from the reactions the members made (keo-cxpost.js sealReaction). A person holds ONE reaction to a post at most, the latest
+  // they made in the log's order: `on: true` puts that kind in place of the one held (a goose after a star is a goose and no star), `on: false` lets go of that kind if it is the one held
+  // (and does nothing otherwise); reacting again is the same, not two. Only a reaction to a post that is READABLE here as a card and was taken
   // EARLIER in the log counts (the rule replies follow: a post cannot be answered, or starred, before it exists, and one that cannot be read cannot be shown a count). A person's
   // own reaction to their own post counts like anybody's. The reader holds only the newest posts of a very long log, so the counts are of what it holds and an older reaction may be
   // missing; they are never made up for what is not held. `viewer` (a DID, or nothing) is whose `mine` is. -> { byPost: { id: { star, goose, mine: { star, goose } } } } for posts with
@@ -184,21 +185,27 @@
   var KINDS = ['star', 'goose'];
   function zeroRow() { return { star: 0, goose: 0, mine: { star: false, goose: false } }; }
   function reactionsOf(res) {
-    var byId = Object.create(null), latest = Object.create(null), byPost = Object.create(null);
+    var byId = Object.create(null), mine = Object.create(null), byPost = Object.create(null);
     res.items.forEach(function (it) { if (it.state === 'open') byId[it.id] = it; });
     res.items.forEach(function (it) {
       if (it.state !== 'reaction' || !it.reaction) return;
       var t = byId[it.reaction.post];
       if (!t || t.seq >= it.seq || KINDS.indexOf(it.reaction.what) < 0) return;
-      var k = it.author + '|' + it.reaction.post + '|' + it.reaction.what;
-      if (!latest[k] || it.seq > latest[k].seq) latest[k] = it;
+      var k = it.author + '|' + it.reaction.post;
+      (mine[k] || (mine[k] = [])).push(it);
     });
-    Object.keys(latest).forEach(function (k) {
-      var it = latest[k];
-      if (it.reaction.on !== true) return;
-      var row = byPost[it.reaction.post] || (byPost[it.reaction.post] = zeroRow());
-      row[it.reaction.what]++;
-      if (typeof res.viewer === 'string' && it.author === res.viewer) row.mine[it.reaction.what] = true;
+    // ONE reaction a person per post: the person's reactions are read in the log's order and the one held at the end counts. `on` puts that kind in the place of whatever was held; taking
+    // back only lets go of the kind that is held (so a late "star off" cannot undo a goose chosen after the star). Anything that is not exactly `on: true` is a taking back.
+    Object.keys(mine).forEach(function (k) {
+      var list = mine[k].sort(function (a, b) { return a.seq - b.seq; }), held = null;
+      list.forEach(function (it) {
+        if (it.reaction.on === true) held = it.reaction.what;
+        else if (held === it.reaction.what) held = null;
+      });
+      if (held === null) return;
+      var post = list[0].reaction.post, row = byPost[post] || (byPost[post] = zeroRow());
+      row[held]++;
+      if (typeof res.viewer === 'string' && list[0].author === res.viewer) row.mine[held] = true;
     });
     return { byPost: byPost };
   }

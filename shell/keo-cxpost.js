@@ -35,8 +35,8 @@
 //
 // A REACTION is the third thing a sealed post may hold: { v: 1, kind: 'react', post, what, on }, nothing else. `post` is the 43-character id of the post reacted to, `what` is
 // 'star' or 'goose', `on` says whether the person now holds that reaction (true) or has taken it back (false). It is sealed as a card is, so the host sees only that a post was
-// made. Nothing in it says who: the author is in the sealed header and the log's own signed statement. A person's LATEST reaction to a post of one kind decides (keo-cxfeed.js
-// reactionsOf), which is how a reaction is taken back without anything being deleted from a log that only grows. A reaction is never drawn as a card and never counted as a
+// made. Nothing in it says who: the author is in the sealed header and the log's own signed statement. A person holds ONE reaction to a post, the latest they put on, and `on`
+// of the other kind replaces it (keo-cxfeed.js reactionsOf), which is also how a reaction is taken back without anything being deleted from a log that only grows. A reaction is never drawn as a card and never counted as a
 // broken post; `openPost` refuses it in words as it refuses an announcement.
 //
 // `viewEnvelope` makes the object the kernel's PostCardView draws from. It is NOT an envelope anybody signed and says it is public only because that is the
