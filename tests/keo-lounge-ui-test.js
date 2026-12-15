@@ -69,6 +69,8 @@ const readLounge = (frame) => frame.evaluate(() => {
   const content = card && card.querySelector('.lively-postcard-view-content'), title = card && card.querySelector('.lively-postcard-view-title');
   return { cardText: content ? content.innerText : null, cardAll: card ? card.innerText : null, title: title ? title.innerText : null, thread: thread ? thread.innerText : null, texts,
     footerShown: !!(card && card.querySelector('.lively-postcard-view-reactions-footer') && vis(card.querySelector('.lively-postcard-view-reactions-footer'))),
+    footerButtons: card && card.querySelector('.lively-postcard-view-reactions-footer') ? card.querySelectorAll('.lively-postcard-view-reactions-footer button').length : 0,
+    groupButtons: card ? card.querySelectorAll('.lively-postcard-view-reactions-footer [aria-label="Your reaction"] button').length : 0,
     moreShown: !!(card && Array.from(card.querySelectorAll('button')).some((b) => b.title === 'More' && vis(b))),
     inputs: document.querySelectorAll('textarea,input').length, startup: window.keo.init.startup.kind + ' ' + window.keo.init.startup.address };
 });
@@ -187,7 +189,8 @@ const readLounge = (frame) => frame.evaluate(() => {
     check('the card is drawn with its author as a short form of the DID (it is another member\'s), not as the person\'s own label', !!L && /@keo:\S+/.test(L.cardAll || '') && !/@Reader/.test(L.cardAll || ''), L && L.cardAll);
     check('the nav label says "1 / 2"', !!L && L.texts.indexOf('1 / 2') >= 0, L && L.texts);
     check('the comments start with the plain-text composer ("Add a comment" and a Comment button), made of morphs: no page text field or textarea', !!L && L.inputs === 0 && /Add a comment/.test(L.thread || '') && L.texts.indexOf('Comment') >= 0, L && [L.inputs, L.thread, L.texts]);
-    check('the card shows no reactions footer and no "more" button (both need a host)', !!L && L.footerShown === false && L.moreShown === false, L && [L.footerShown, L.moreShown]);
+    // since the star and goose (tests/keo-lounge-react-ui-test.js) the footer is there in a private constellation, with the person's two halves in it and nothing the hosted pill adds
+    check('the card\'s footer holds only the star and the goose of this device (two buttons, both in the "Your reaction" group), and there is no "more" button (it needs a host)', !!L && L.footerShown === true && L.footerButtons === 2 && L.groupButtons === 2 && L.moreShown === false, L && [L.footerShown, L.footerButtons, L.groupButtons, L.moreShown]);
     await page.screenshot({ path: path.join(WORK, 'lng-2-lounge.png') });
 
     phase = 'F';
