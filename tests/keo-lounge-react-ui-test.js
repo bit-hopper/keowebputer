@@ -157,6 +157,8 @@ const readLounge = (frame) => frame.evaluate(() => {
     const memberCardId = await send('ring', E, 'post', await PX.sealPost(eKey2, { space: cxOf.ring, epoch: 2, author: E.did }, card('A card from the member of its own', { title: 'Member card' })));
     // the member's star on their own card, so the pill starts with a count that is not the person's
     await send('ring', E, 'post', await PX.sealReaction(eKey2, { space: cxOf.ring, epoch: 2, author: E.did }, { post: memberCardId, what: 'star', on: true }));
+    // a comment under that card, so the thread the check of phase E looks into really holds one
+    await send('ring', E, 'post', await PX.sealPost(eKey2, { space: cxOf.ring, epoch: 2, author: E.did }, card('A comment under the member card', { replyTo: { id: memberCardId } })));
     // a PUBLIC constellation with a card, for the last phase
     await send('plaza', E, 'genesis', { name: 'plaza', host: H.host, policy: { join: 'open' } });
     cxOf.plaza = (await summary('plaza')).cx;
@@ -200,7 +202,9 @@ const readLounge = (frame) => frame.evaluate(() => {
     check('the reel\'s card has ONE pill of two halves, star then goose, drawn in the footer strip', !!P && P.text.length === 2 && P.foot && P.box.y >= P.foot.y - 1 && P.box.y + P.box.h <= P.foot.y + P.foot.h + 1, P);
     check('the member\'s star is counted (1) and the goose has no count; neither half is the person\'s: no tint, a plain rim, not pressed', !!P && eq(P.text, ['⭐1', '🪿']) && eq(P.pressed, ['false', 'false']) && P.bg.every((c) => c !== TINT) && P.rim === PLAIN_RIM, P);
     check('each half is named for a person and a screen reader: "Star, 1" and "Goose", tooltip "Star" and "Goose"', !!P && eq(P.label, ['Star, 1', 'Goose']) && eq(P.title, ['Star', 'Goose']), P);
-    check('comments get no pill: the thread under the card holds none', await frame.evaluate(() => !document.querySelector('.lounge-comment-thread [aria-label="Your reaction"]')));
+    // the thread must be there and hold the comment, or "holds none" would be true of an empty place
+    const threadHas = await until(async () => frame.evaluate(() => { const th = document.querySelector('.lounge-comment-thread'); return !!th && th.textContent.indexOf('A comment under the member card') >= 0; }), 25000).catch(() => false);
+    check('comments get no pill: the thread under the card shows the comment and holds none', !!threadHas && await frame.evaluate(() => !document.querySelector('.lounge-comment-thread [aria-label="Your reaction"]')), threadHas);
     await page.screenshot({ path: path.join(WORK, 'lre-1-pill.png') });
 
     phase = 'N';
