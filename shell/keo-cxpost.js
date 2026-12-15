@@ -1,6 +1,6 @@
 // A postcard in a private constellation: what one is, what may be sent as one, how it is sealed under the group key and how one that somebody else sent is
 // opened and checked. Loaded as a plain script in the shell page (window.keoCxPost) and require()d by the tests that run without a browser. Called by
-// keo-cxwrite.js `post` (the bridge op cx.post) and `signal` (the call announcements keo-cxcall.js makes).
+// keo-cxwrite.js `post` (the bridge op cx.post), `signal` (the call announcements keo-cxcall.js makes) and `react` (the bridge op cx.react); opened by keo-cxfeed.js.
 //
 // WHAT IS SEALED. The host's `post` event of a private constellation is { kind: 'sealed', sealed } (keo-cxstate.js, keo-server lib/clog.js). `sealed` is
 // keo-epoch.js sealBody: AES-256-GCM under a key made from the group key of the post's epoch, with the constellation, the epoch and the AUTHOR in the
@@ -31,7 +31,7 @@
 // A CALL ANNOUNCEMENT is the other thing a sealed post may hold: { v: 1, kind: 'call-started' } or { v: 1, kind: 'call-ended' }, nothing else (no title, no words, no
 // address of a relay or a ticket). It is sealed exactly as a card is, so the host sees only that a post was made; the author is in the sealed header and the log's own
 // signed statement. keo-cxfeed.js reads them apart from the cards (a call announcement is never drawn as a card and never counted as a broken post); keo-cxcall.js makes them
-// when a person joins and leaves a call. `openPost` still gives cards only: an announcement is refused there in words, `openAny` tells the two apart.
+// when a person joins and leaves a call. `openPost` still gives cards only: an announcement or a reaction is refused there in words, `openAny` tells the three apart.
 //
 // A REACTION is the third thing a sealed post may hold: { v: 1, kind: 'react', post, what, on }, nothing else. `post` is the 43-character id of the post reacted to, `what` is
 // 'star' or 'goose', `on` says whether the person now holds that reaction (true) or has taken it back (false). It is sealed as a card is, so the host sees only that a post was
@@ -302,7 +302,7 @@
 
   // body: the body of a `post` event as the host holds it; ctx: { space, author }, and epoch when the key given is known to be of that epoch.
   // -> the card, rebuilt (never what was parsed), or throws: 'shape' (not a sealed post), 'wrong-epoch', 'damaged' (does not open: another key, another
-  // group or another author), 'card' (opens, but is not a card this device will draw: the message says why; a call announcement is such a post), 'input'.
+  // group or another author), 'card' (opens, but is not a card this device will draw: the message says why; a call announcement and a reaction are such posts), 'input'.
   async function openPost(body, key, ctx) {
     var r = await openAny(body, key, ctx);
     if (r.signal) throw fail('card', 'This post is a call announcement, not a card.');
