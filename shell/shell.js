@@ -130,6 +130,12 @@
 
   // The two questions of a key change and of opening the keys that wait, shared by the world's ops (cx.keychange, cx.approve) and by the call panel's own buttons
   // (window.keoCxCallOps, below): the same question, the same refusals; only the first words say who asked.
+  // REACTIONS ask ONCE for each constellation and sign-in, not every time: a star is cheap to take back, and a question on every click would make the button unusable. A "yes" lets
+  // the world in this page react (and take its reactions back) in that one constellation until the session ends; a "no" is remembered by keo-confirm.js like any other and grants nothing.
+  // The memory holds only a session id and an address, is never given to the world, and is dropped by sign-out (the line that resets the shell's pieces, below).
+  var reactGranted = {};
+  function reactKey(sid, address) { return sid + '|' + address; }
+
   function cxApprove(own) {
       var v = window.keoCxView;
       return window.keoIdentity.current().then(function (s) {
@@ -679,6 +685,33 @@
         }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
       });
     },
+    // A REACTION (keo-cxwrite.js react): a star or a goose on a post, or taking it back. The world sends { address, post (an id it was given in a card's row), what, on }; the answer is
+    // { address, id, seq, what, on }. Everything that can be refused is refused in words first; the shell's question is put once for the constellation and the session (see
+    // reactGranted), and after a "yes" the next reactions there go straight through. No key, id of a constellation or identity reaches the world.
+    //   cx.react { address, post, what: 'star' | 'goose', on: true | false } -> { address, id, seq, what, on }
+    'cx.react': function (a) {
+      a = a || {};
+      var p = window.keoCxView.parse(a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        var done = function () { if (window.keoCxFeed) window.keoCxFeed.forget(); };
+        var gk = reactKey(s.did, p.address);
+        return window.keoCxWrite.react({
+          address: p.address, post: a.post, what: a.what, on: a.on,
+          confirm: function () {
+            if (reactGranted[gk] === true) return Promise.resolve(true);
+            return window.keoConfirm.ask({
+              title: 'Let this world react in ' + p.address + '?', did: s.did, label: s.label, yes: 'Allow reactions', no: 'Cancel', safe: true,
+              text: 'The world you are in asked for this. If you did not just press a star or a goose, press Cancel. If you allow it, each time you press one of them on a post in ' + p.name +
+                ', keo seals a small note with the key only the members of ' + p.name + ' hold and sends it to the host ' + p.host + ', and pressing it again takes the reaction back. ' +
+                'The other members will see that you reacted and to which post; the host sees only that you posted, when, and how long it is. You will not be asked again for ' + p.name + ' until you sign out. ' +
+                'Your passkey is asked at most once, to vouch for this device to that host.'
+            }).then(function (yes) { if (yes === true) reactGranted[gk] = true; return yes; });
+          }
+        }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
+      });
+    },
     // ROOMS (keo-cxroom.js, keo-cxwrite.js makeRoom and roomSet). Each op follows `cx.post`: the world sends settings and never holds a key, everything that can be
     // refused is refused in words BEFORE the question (the checks that need the log are made inside the act, and only then is the question put), the question says
     // what THIS page checked (the address as parsed, the settings as it will send them) and the key is read only after a "yes". The answers are addresses, ids and
@@ -890,7 +923,7 @@
   // Connections, a call under way (closing its connection ends it and stops the camera and microphone) and messages nobody has taken
   // yet belong to the identity that was signed in. However its session ends (sign-out, expiry, removal), they go with it: the
   // connections were proven with that identity's device key, and the next one to sign in must not inherit them.
-  window.keoIdentity.onEnd(function () { window.keoP2p.closeAll(); window.keoCxCall.reset(); window.keoDm.clear(); window.keoFriend.reset(); window.keoCards.reset(); window.keoIntro.reset(); window.keoLan.reset(); window.keoPoint.reset(); window.keoPhone.reset(); window.keoEnroll.reset(); window.keoTransfer.reset(); window.keoLibrary.reset(); window.keoContacts.clear(); window.keoWiki.reset(); window.keoHostClient.reset(); });
+  window.keoIdentity.onEnd(function () { window.keoP2p.closeAll(); window.keoCxCall.reset(); window.keoDm.clear(); window.keoFriend.reset(); window.keoCards.reset(); window.keoIntro.reset(); window.keoLan.reset(); window.keoPoint.reset(); window.keoPhone.reset(); window.keoEnroll.reset(); window.keoTransfer.reset(); window.keoLibrary.reset(); window.keoContacts.clear(); window.keoWiki.reset(); window.keoHostClient.reset(); reactGranted = {}; });
 
   window.addEventListener('message', function (ev) {
     var m = ev.data;

@@ -444,13 +444,51 @@
       return { address: p.address, id: sent.id, seq: sent.seq };
     }
 
+    // A REACTION to a post (a star or a goose, or taking one back): the sealed post { v: 1, kind: 'react', post, what, on } (keo-cxpost.js sealReaction), counted by whoever reads the log
+    // (keo-cxfeed.js reactionsOf). args: { address, post (the id), what: 'star' | 'goose', on: true | false, confirm, via? } -> { address, id, seq, what, on }. It is held to the rules of a
+    // post and refused in words BEFORE the question: a reaction to something that is not in this log, a constellation that is not private (a reaction has no place in the clear),
+    // not a member, a key that is missing, due or not held here. `confirm(what)` is the question: required, and it is the caller's to make it once for a constellation if it wants (the
+    // bridge op does), because a reaction is cheap to take back; it is put AFTER every refusal that does not need the key and the key is read after the answer and overwritten.
+    // Nothing is kept. A log that moved while the question was open is the host's to refuse, in its own words.
+    async function react(args) {
+      var me = await d.self(), a = args || {}, p = d.parse(a.address);
+      if (!p.ok) throw say(p.error);
+      if (typeof a.confirm !== 'function') throw say('A reaction is not sent without asking the person first.');
+      if (a.what !== 'star' && a.what !== 'goose') throw say('That is not a reaction this device can send.');
+      if (typeof a.on !== 'boolean') throw say('A reaction is either put on or taken back.');
+      if (typeof a.post !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(a.post)) throw say('That is not the id of a post.');
+      var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan();
+      if (!info.members[me.did]) throw say('Only a member of ' + p.address + ' may react in it. Join it first, or ask an owner or an admin to add you.');
+      if (!plan.sealed) throw say('Reactions are only kept in a private constellation.');
+      if (info.room && info.room.ephemeral) throw say('This room does not keep its chat, so a reaction cannot be kept in it.');
+      var target = reader.posts().filter(function (x) { return x.id === a.post; })[0];
+      if (!target) throw say('That post is not in ' + p.address + ', or this device no longer holds it.');
+      if (!reader.canPost()) {
+        if (info.epoch.n === 0) throw say('This constellation has no key yet, so nothing can be posted in it. ' + (mayChangeKey(info.members[me.did]) ? 'Give the key from the Constellations window.' : 'An owner or an admin has to give the key first.'));
+        throw say('People have come or left since the last key was made, so the key must be renewed before anybody can react. ' + (mayChangeKey(info.members[me.did]) ? 'Give the key from the Constellations window.' : 'An owner or an admin has to do that first.'));
+      }
+      var n = info.epoch.n, noKey = 'This device does not hold the group\'s current key yet. Open the keys that wait for you first (Approve), then try again.';
+      var held = await d.keys.get(info.cx, n);
+      if (!held) throw say(noKey);
+      wipe(held);
+      var yes = await a.confirm({ address: p.address, host: p.host, name: p.name, what: a.what, on: a.on });
+      if (yes !== true) throw say('Not done: it was not confirmed.');
+      var key = await d.keys.get(info.cx, n), body;
+      if (!key) throw say(noKey);
+      try { body = await d.post.sealReaction(key, { space: info.cx, epoch: n, author: me.did }, { post: a.post, what: a.what, on: a.on }); }
+      catch (e) { throw say(sentenceOf(e, 'That reaction could not be sealed.')); }
+      finally { wipe(key); }
+      var sent = await d.send({ host: p.host, name: p.name, type: 'post', cx: info.cx, body: body, via: a.via });
+      return { address: p.address, id: sent.id, seq: sent.seq, what: a.what, on: a.on };
+    }
+
     // null, or the sentence for why this person cannot make or join a private constellation (their own identity has no mail key). Reads nothing from a host.
     async function sealProblem() {
       var me = await d.self();
       try { await ownKey(me); return null; } catch (e) { return sentenceOf(e, 'This identity cannot be given a private constellation\'s key.'); }
     }
 
-    return { create: create, join: join, invite: invite, keychange: keychange, dropLeft: dropLeft, makeOwner: makeOwner, takeOver: takeOver, post: post, signal: signal, makeRoom: makeRoom, roomSet: roomSet, sealProblem: sealProblem };
+    return { create: create, join: join, invite: invite, keychange: keychange, dropLeft: dropLeft, makeOwner: makeOwner, takeOver: takeOver, post: post, signal: signal, react: react, makeRoom: makeRoom, roomSet: roomSet, sealProblem: sealProblem };
   }
 
   // The page's pieces, looked up when they are used (a file that loads later is found then).

@@ -59,8 +59,9 @@
   // Opens every post the reader holds. o: { reader, keys: { get(space, epoch) -> a key (a Uint8Array to overwrite) or null }, post: keo-cxpost.js }.
   // -> { name, sealed, items, dropped, waiting, broken, texts? }, and for a constellation that is not private (sealed false) the items are its cards in the clear, every one
   //    state 'open' or 'broken' (never 'wait': there is no key to wait for), epoch null, and `texts` is how many plain text posts there are (not cards: not shown)
-  //    items    every post the reader holds, oldest first: { id, seq, author, at (ms), epoch, state: 'open' | 'signal' | 'wait' | 'broken', card? (state open), signal? ('started' |
-  //             'ended', state signal: a call announcement, see callsOf), why? (the others) }
+  //    items    every post the reader holds, oldest first: { id, seq, author, at (ms), epoch, state: 'open' | 'signal' | 'reaction' | 'wait' | 'broken', card? (state open), signal? ('started' |
+  //             'ended', state signal: a call announcement, see callsOf), reaction? ({ post, what, on }, state reaction: see reactionsOf), why? (the others) }
+  //    viewer   the DID the reading is for (or undefined): what `mine` in a post's reactions is worked out for
   //    waiting  how many are under a key this device does not hold; broken how many are held but do not open to a card; dropped how many older ones the reader let go
   async function gather(o) {
     var reader = o.reader, P = o.post, info = reader.info(), space = spaceOf(info, o.viewer);
@@ -71,7 +72,7 @@
         if (why) { it.state = 'broken'; it.why = why; bad++; } else { it.card = c.card; it.state = 'open'; }
         open.push(it);
       });
-      return { name: info.name, sealed: false, items: open, dropped: reader.cardsDropped, waiting: 0, broken: bad, texts: reader.textPosts, space: space };
+      return { name: info.name, sealed: false, items: open, dropped: reader.cardsDropped, waiting: 0, broken: bad, texts: reader.textPosts, space: space, viewer: o.viewer };
     }
     var posts = reader.posts(), byEpoch = {}, items = [], waiting = 0, broken = 0, i;
     posts.forEach(function (p) { (byEpoch[p.epoch] = byEpoch[p.epoch] || []).push(p); });
@@ -86,9 +87,11 @@
           if (!key) { it.state = 'wait'; it.why = trouble ? WORDS.keyless : null; waiting++; }
           else {
             try {
-              // a sealed post is a card or a call announcement (keo-cxpost.js openAny); an announcement is kept apart, never drawn and never counted as broken
+              // a sealed post is a card, a call announcement or a reaction (keo-cxpost.js openAny); the last two are kept apart, never drawn and never counted as broken
               var got = await P.openAny({ kind: 'sealed', sealed: p.sealed }, key, { space: info.cx, author: p.author, epoch: n });
-              if (got.signal) { it.signal = got.signal; it.state = 'signal'; } else { it.card = got.card; it.state = 'open'; }
+              if (got.signal) { it.signal = got.signal; it.state = 'signal'; }
+              else if (got.reaction) { it.reaction = got.reaction; it.state = 'reaction'; }
+              else { it.card = got.card; it.state = 'open'; }
             }
             catch (err) {
               it.state = 'broken'; broken++;
@@ -100,7 +103,7 @@
       } finally { wipe(key); }
     }
     for (i = 0; i < posts.length; i++) items.push(opened[posts[i].id]);
-    return { name: info.name, sealed: true, items: items, dropped: reader.postsDropped, waiting: waiting, broken: broken, space: space };
+    return { name: info.name, sealed: true, items: items, dropped: reader.postsDropped, waiting: waiting, broken: broken, space: space, viewer: o.viewer };
   }
 
   // A ROOM's settings and look, as they stand in its log (keo-cxroom.js; the reader keeps the latest `room-set` unopened, keo-cxlog.js `lookEntry`). o: { reader, keys:
@@ -172,8 +175,40 @@
     return { people: out, count: out.length };
   }
 
+  // REACTIONS, counted on this device from the reactions the members made (keo-cxpost.js sealReaction). Each person's LATEST reaction of one kind to one post decides:
+  // `on: true` means they hold it, `on: false` that they took it back; reacting again is the same, not two. Only a reaction to a post that is READABLE here as a card and was taken
+  // EARLIER in the log counts (the rule replies follow: a post cannot be answered, or starred, before it exists, and one that cannot be read cannot be shown a count). A person's
+  // own reaction to their own post counts like anybody's. The reader holds only the newest posts of a very long log, so the counts are of what it holds and an older reaction may be
+  // missing; they are never made up for what is not held. `viewer` (a DID, or nothing) is whose `mine` is. -> { byPost: { id: { star, goose, mine: { star, goose } } } } for posts with
+  // at least one reaction held; `forPost` gives the zero row for the others. Never a DID: only counts and the viewer's own yes or no.
+  var KINDS = ['star', 'goose'];
+  function zeroRow() { return { star: 0, goose: 0, mine: { star: false, goose: false } }; }
+  function reactionsOf(res) {
+    var byId = Object.create(null), latest = Object.create(null), byPost = Object.create(null);
+    res.items.forEach(function (it) { if (it.state === 'open') byId[it.id] = it; });
+    res.items.forEach(function (it) {
+      if (it.state !== 'reaction' || !it.reaction) return;
+      var t = byId[it.reaction.post];
+      if (!t || t.seq >= it.seq || KINDS.indexOf(it.reaction.what) < 0) return;
+      var k = it.author + '|' + it.reaction.post + '|' + it.reaction.what;
+      if (!latest[k] || it.seq > latest[k].seq) latest[k] = it;
+    });
+    Object.keys(latest).forEach(function (k) {
+      var it = latest[k];
+      if (it.reaction.on !== true) return;
+      var row = byPost[it.reaction.post] || (byPost[it.reaction.post] = zeroRow());
+      row[it.reaction.what]++;
+      if (typeof res.viewer === 'string' && it.author === res.viewer) row.mine[it.reaction.what] = true;
+    });
+    return { byPost: byPost };
+  }
+
   function envelopeOf(it, res, P) { return P.viewEnvelope(it.card, { id: it.id, author: it.author, at: it.at, constellation: res.name }); }
-  function rowOf(it, th, res, P) { return { objId: it.id, replies: (th.kids[it.id] || []).length, envelope: envelopeOf(it, res, P) }; }
+  // `reactions` is counted afresh by every call that makes rows (the page functions below pass it in), so a row handed to the world shares nothing with what any other call hands out
+  function rowOf(it, th, res, P, rx) {
+    var r = rx && rx.byPost[it.id];
+    return { objId: it.id, replies: (th.kids[it.id] || []).length, reactions: r || zeroRow(), envelope: envelopeOf(it, res, P) };
+  }
 
   // What the screen is told besides the posts: how many could not be shown, and why, in words.
   function noteOf(res) {
@@ -200,9 +235,9 @@
     a = a || {};
     var cur = cursorOf(a.cursor), limit = limitOf(a.limit);
     if (!cur.ok) return { error: BAD_CURSOR };
-    var th = threads(res), list = th.top.filter(function (it) { return cur.at === null || it.seq < cur.at; });
+    var th = threads(res), rx = reactionsOf(res), list = th.top.filter(function (it) { return cur.at === null || it.seq < cur.at; });
     var page = list.slice(0, limit);
-    return { postcards: page.map(function (it) { return rowOf(it, th, res, P); }), cursor: list.length > page.length ? String(page[page.length - 1].seq) : null, text: noteOf(res), space: Object.assign({}, res.space) };
+    return { postcards: page.map(function (it) { return rowOf(it, th, res, P, rx); }), cursor: list.length > page.length ? String(page[page.length - 1].seq) : null, text: noteOf(res), space: Object.assign({}, res.space) };
   }
   // One post, whole. -> { postcard: { objId, replies, envelope } } or { error } (a sentence that says whether the post is under a key not held, or does not open)
   function cardOf(res, P, id) {
@@ -212,7 +247,7 @@
     if (it.state === 'wait') return { error: it.why || 'This post is under a key this device does not hold yet. If a key is waiting for you, Approve in the Constellations window opens it.' };
     if (it.state === 'broken') return { error: it.why };
     if (it.state !== 'open') return { error: 'That post is not a postcard.' };
-    return { postcard: rowOf(it, threads(res), res, P) };
+    return { postcard: rowOf(it, threads(res), res, P, reactionsOf(res)) };
   }
   // The direct replies to one post, oldest first. a: { limit?, cursor? }. -> { postcards, cursor, text } or { error }
   function repliesPage(res, P, id, a) {
@@ -220,10 +255,10 @@
     if (badId(id)) return { error: 'That is not the id of a post.' };
     var cur = cursorOf(a.cursor), limit = limitOf(a.limit);
     if (!cur.ok) return { error: BAD_CURSOR };
-    var th = threads(res);
+    var th = threads(res), rx = reactionsOf(res);
     if (!th.byId[id]) return { error: 'There is no post of that id that can be read here.' };
     var list = (th.kids[id] || []).filter(function (it) { return cur.at === null || it.seq > cur.at; }), page = list.slice(0, limit);
-    return { postcards: page.map(function (it) { return rowOf(it, th, res, P); }), cursor: list.length > page.length ? String(page[page.length - 1].seq) : null, text: '' };
+    return { postcards: page.map(function (it) { return rowOf(it, th, res, P, rx); }), cursor: list.length > page.length ? String(page[page.length - 1].seq) : null, text: '' };
   }
 
   // NAMES. A post's author is a DID; the constellation's host may have given that person a name, and `name@host` is what a person is shown instead of the DID
@@ -246,7 +281,7 @@
     return page;
   }
 
-  var logic = { roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, callsOf: callsOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE };
+  var logic = { roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, callsOf: callsOf, reactionsOf: reactionsOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE };
   if (node) { module.exports = logic; return; }
   root.keoCxFeedLogic = logic;
 

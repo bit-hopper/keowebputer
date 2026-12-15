@@ -33,6 +33,12 @@
 // signed statement. keo-cxfeed.js reads them apart from the cards (a call announcement is never drawn as a card and never counted as a broken post); keo-cxcall.js makes them
 // when a person joins and leaves a call. `openPost` still gives cards only: an announcement is refused there in words, `openAny` tells the two apart.
 //
+// A REACTION is the third thing a sealed post may hold: { v: 1, kind: 'react', post, what, on }, nothing else. `post` is the 43-character id of the post reacted to, `what` is
+// 'star' or 'goose', `on` says whether the person now holds that reaction (true) or has taken it back (false). It is sealed as a card is, so the host sees only that a post was
+// made. Nothing in it says who: the author is in the sealed header and the log's own signed statement. A person's LATEST reaction to a post of one kind decides (keo-cxfeed.js
+// reactionsOf), which is how a reaction is taken back without anything being deleted from a log that only grows. A reaction is never drawn as a card and never counted as a
+// broken post; `openPost` refuses it in words as it refuses an announcement.
+//
 // `viewEnvelope` makes the object the kernel's PostCardView draws from. It is NOT an envelope anybody signed and says it is public only because that is the
 // kind the view draws without asking for a passkey; it is for drawing, must never be stored, sent on or given to a check of signatures.
 //
@@ -228,6 +234,20 @@
     return o.kind === SIGNAL_KINDS.started ? 'started' : o.kind === SIGNAL_KINDS.ended ? 'ended' : null;
   }
 
+  // ---- a reaction ---------------------------------------------------------------------------------------------------------------------
+  var REACTIONS = ['star', 'goose'];
+  // -> the body object for a reaction { post, what, on }, or null for anything that is not exactly one. Used both to make one and to read one, so the two can never differ.
+  function reactionOf(r) {
+    if (!isObj(r) || typeof r.post !== 'string' || !EVENT_ID_RE.test(r.post) || REACTIONS.indexOf(r.what) < 0 || typeof r.on !== 'boolean') return null;
+    return { v: 1, kind: 'react', post: r.post, what: r.what, on: r.on };
+  }
+  // -> { post, what, on } for a parsed object that is exactly a reaction, else null
+  function reactionRead(o) {
+    if (!isObj(o) || !only(o, ['v', 'kind', 'post', 'what', 'on']) || o.v !== 1 || o.kind !== 'react') return null;
+    var b = reactionOf(o);
+    return b ? { post: b.post, what: b.what, on: b.on } : null;
+  }
+
   // ---- sealing and opening -------------------------------------------------------------------------------------------------------------
   // ctx: { space (the constellation's id), epoch, author (the DID of whoever posts) }; key: the group key of that epoch. -> the body of the `post` event.
   async function sealPost(key, ctx, card) {
@@ -249,7 +269,19 @@
     return { kind: 'sealed', sealed: sealed };
   }
 
-  // Opens a sealed post and says which of the two it is. -> { card } (rebuilt, never what was parsed) or { signal: 'started' | 'ended' }. Throws as openPost does.
+  // A reaction as the body of a `post` event. r: { post, what: 'star' | 'goose', on: true | false }. ctx and key as for sealPost. Throws 'input' for anything else.
+  async function sealReaction(key, ctx, r) {
+    var o = reactionOf(r);
+    if (!o) throw fail('input', 'That is not a reaction.');
+    var bytes = enc.encode(JSON.stringify(o)), sealed;
+    try { sealed = await ke.sealBody(key, ctx, bytes); } finally { wipe(bytes); }
+    var why = ke.bodyError(sealed, MAX_POST_BYTES);
+    if (why) throw fail('too-big', 'That reaction is too long to send.');
+    return { kind: 'sealed', sealed: sealed };
+  }
+
+  // Opens a sealed post and says which of the three it is. -> { card } (rebuilt, never what was parsed), { signal: 'started' | 'ended' } or { reaction: { post, what, on } }
+  // (rebuilt field by field). Throws as openPost does.
   async function openAny(body, key, ctx) {
     if (!isObj(body) || !only(body, ['kind', 'sealed']) || body.kind !== 'sealed' || !isObj(body.sealed)) throw fail('shape', 'That is not a sealed post.');
     var bytes, text, parsed;
@@ -261,6 +293,8 @@
     } finally { wipe(bytes); }
     var what = signalWhat(parsed);
     if (what) return { signal: what };
+    var react = reactionRead(parsed);
+    if (react) return { reaction: react };
     var r = check(parsed);
     if (r.error) throw fail('card', r.error);
     return { card: r.card };
@@ -272,6 +306,7 @@
   async function openPost(body, key, ctx) {
     var r = await openAny(body, key, ctx);
     if (r.signal) throw fail('card', 'This post is a call announcement, not a card.');
+    if (r.reaction) throw fail('card', 'This post is a reaction, not a card.');
     return r.card;
   }
 
@@ -293,5 +328,5 @@
     return env;
   }
 
-  return { MAX_POST_BYTES: MAX_POST_BYTES, MAX_TITLE: MAX_TITLE, cardError: cardError, excerpt: excerpt, toBytes: toBytes, sealPost: sealPost, openPost: openPost, sealSignal: sealSignal, openAny: openAny, viewEnvelope: viewEnvelope };
+  return { MAX_POST_BYTES: MAX_POST_BYTES, MAX_TITLE: MAX_TITLE, cardError: cardError, excerpt: excerpt, toBytes: toBytes, sealPost: sealPost, openPost: openPost, sealSignal: sealSignal, sealReaction: sealReaction, REACTIONS: REACTIONS.slice(), openAny: openAny, viewEnvelope: viewEnvelope };
 });

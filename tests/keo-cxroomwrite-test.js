@@ -157,7 +157,10 @@ const allZero = (list) => list.length > 0 && list.every((b) => b.every((x) => x 
     { const n = o.sent.length; const m = await rejected(o.w.signal({ address: HOST + '/c/vault-chat', what: 'started' }));
       ok('an announcement in a private room that keeps no chat is refused in words that say so, with nothing sent', /does not keep its chat/.test(m) && o.sent.length === n, m);
       const okp = await o.w.signal({ address: HOST + '/c/vault', what: 'started' });
-      ok('and the parent constellation takes one', okp.address === HOST + '/c/vault' && o.sent.length === n + 1); }
+      ok('and the parent constellation takes one', okp.address === HOST + '/c/vault' && o.sent.length === n + 1);
+      // nor is a reaction kept in it: the words say why, and they come before the words about a post that is not there (the post named here is not in the room, so only the order shows the check)
+      const n2 = o.sent.length, asked2 = o.asked.length, m2 = await rejected(o.w.react({ address: HOST + '/c/vault-chat', post: 'q'.repeat(43), what: 'star', on: true, confirm: o.confirm }));
+      ok('a reaction in a private room that keeps no chat is refused in words that say so, with no question and nothing sent', /does not keep its chat/.test(m2) && o.sent.length === n2 && o.asked.length === asked2, m2); }
     const kept = await o.store.get(w.get('vault-chat').cx, 1);
     ok('the room\'s key is kept, for the room and not for its parent', !!kept && kept.length === 32 && (await o.store.get(w.get('vault').cx, 1)) !== null && (await o.store.get(w.get('vault-chat').cx, 2)) === null);
     const r = await w.read('vault-chat');

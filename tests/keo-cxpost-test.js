@@ -437,6 +437,54 @@ const ctx = (epoch, author, space) => ({ space: space || SP, epoch, author: auth
     ok('it passes the host\'s own size check for a sealed post (keo-epoch.js bodyError with the host\'s cap)', !ep.bodyError((await P.sealSignal(k, c, 'started')).sealed, P.MAX_POST_BYTES));
   });
 
+  // ================================================================ a reaction
+  await section('a reaction', async () => {
+    const k = key32(), c = ctx(3, DID_A), POST = evId(7);
+    const sealRaw = async (bytes, kk, cc) => ({ kind: 'sealed', sealed: await ep.sealBody(kk || k, cc || c, bytes) });
+    const sealJson = (o) => sealRaw(enc.encode(typeof o === 'string' ? o : JSON.stringify(o)));
+    for (const [what, on] of [['star', true], ['star', false], ['goose', true], ['goose', false]]) {
+      const body = await P.sealReaction(k, c, { post: POST, what, on });
+      const got = await P.openAny(body, k, c);
+      ok('a ' + what + (on ? ' put on' : ' taken back') + ' is sealed and opens as that and nothing else', JSON.stringify(got) === JSON.stringify({ reaction: { post: POST, what, on } }), got);
+      ok('...and the sealed body shows none of it in the clear', body.kind === 'sealed' && !JSON.stringify(body).includes(what) && !JSON.stringify(body).includes(POST) && !JSON.stringify(body).includes('react'));
+      ok('...and openPost, which gives cards only, refuses it with the code card and a sentence that says reaction', (await code(() => P.openPost(body, k, c))) === 'card' && /reaction/.test(await msg(() => P.openPost(body, k, c))));
+    }
+    ok('a card and an announcement still open as themselves beside it', (await P.openAny(await P.sealPost(k, c, card('hi')), k, c)).card.kind === 'postcard' && (await P.openAny(await P.sealSignal(k, c, 'started'), k, c)).signal === 'started');
+    const bad = [['a kind that is not star or goose', { post: POST, what: 'heart', on: true }], ['no kind', { post: POST, on: true }], ['an inherited kind', { post: POST, what: 'constructor', on: true }], ['an id that is not a post id', { post: 'x', what: 'star', on: true }],
+      ['no id', { what: 'star', on: true }], ['an id of the right length with a character not allowed', { post: '!' + evId(7).slice(1), what: 'star', on: true }], ['`on` as text', { post: POST, what: 'star', on: 'true' }], ['`on` as a number', { post: POST, what: 'star', on: 1 }],
+      ['no `on`', { post: POST, what: 'star' }], ['nothing', undefined], ['an array', []], ['text', 'star']];
+    for (const [name, r] of bad) ok('a reaction with ' + name + ' is refused before sealing, with the code input', (await code(() => P.sealReaction(k, c, r))) === 'input');
+    ok('the author is in the sealed header: it does not open as another author, in another group or under another key', (await code(async () => P.openAny(await P.sealReaction(k, c, { post: POST, what: 'star', on: true }), k, ctx(3, DID_B)))) === 'damaged' &&
+      (await code(async () => P.openAny(await P.sealReaction(k, c, { post: POST, what: 'star', on: true }), k, ctx(3, DID_A, evId(5))))) === 'damaged' && (await code(async () => P.openAny(await P.sealReaction(k, c, { post: POST, what: 'star', on: true }), key32(), c))) === 'damaged');
+    // the bytes are overwritten whether the sealing worked or not, and after being read
+    {
+      const real = ep.sealBody; let seen = null;
+      ep.sealBody = async (...a) => { seen = a[2]; return real(...a); };
+      try { await P.sealReaction(k, c, { post: POST, what: 'goose', on: true }); } finally { ep.sealBody = real; }
+      ok('the bytes handed to the sealing are overwritten when sealReaction returns', seen instanceof Uint8Array && seen.length > 20 && seen.every((b) => b === 0));
+      let got = null; ep.sealBody = async (a, b, bytes) => { got = bytes; throw new Error('boom'); };
+      try { await P.sealReaction(k, c, { post: POST, what: 'goose', on: true }); } catch (e) { /* the sealing failed, as asked */ } finally { ep.sealBody = real; }
+      ok('and when the sealing fails', got instanceof Uint8Array && got.length > 20 && got.every((b) => b === 0));
+      const realOpen = ep.openBody; let opened = null;
+      ep.openBody = async (...a) => { opened = await realOpen(...a); return opened; };
+      try { await P.openAny(await P.sealReaction(k, c, { post: POST, what: 'star', on: true }), k, c); } finally { ep.openBody = realOpen; }
+      ok('the bytes opened from a reaction are overwritten after they are read', opened instanceof Uint8Array && opened.length > 20 && opened.every((b) => b === 0));
+    }
+    // what is NOT exactly a reaction falls through to the card rules and is refused as not a card
+    const good = { v: 1, kind: 'react', post: POST, what: 'star', on: true };
+    for (const [name, o] of [['an extra member', Object.assign({}, good, { title: 'x' })], ['a version that is not 1', Object.assign({}, good, { v: 2 })], ['a kind that is made up', Object.assign({}, good, { kind: 'reaction' })], ['a missing version', { kind: 'react', post: POST, what: 'star', on: true }],
+      ['a made-up reaction', Object.assign({}, good, { what: 'heart' })], ['an id that is not one', Object.assign({}, good, { post: 'abc' })], ['`on` as text', Object.assign({}, good, { on: 'yes' })], ['a missing post', { v: 1, kind: 'react', what: 'star', on: true }],
+      ['an array', ['react']], ['a text', '"react"'], ['a __proto__ member', '{"v":1,"kind":"react","post":"' + POST + '","what":"star","on":true,"__proto__":{"x":1}}']]) {
+      const r = await code(async () => P.openAny(await sealJson(o), k, c));
+      ok(name + ' is not a reaction: it is refused as not a card', r === 'card', r);
+    }
+    ok('a reaction that opens is a copy rebuilt field by field: it has exactly post, what and on', JSON.stringify(Object.keys((await P.openAny(await sealJson(good), k, c)).reaction).sort()) === '["on","post","what"]');
+    const raw = await ep.openBody((await P.sealReaction(k, c, { post: POST, what: 'star', on: true })).sealed, k, c);
+    ok('the plaintext sealed is exactly { v: 1, kind: "react", post, what, on }', JSON.stringify(JSON.parse(Buffer.from(raw).toString('utf8'))) === JSON.stringify(good), Buffer.from(raw).toString('utf8'));
+    ok('it is small: the whole body is under 500 characters as JSON, and passes the host\'s own size check for a sealed post', JSON.stringify(await P.sealReaction(k, c, { post: POST, what: 'goose', on: false })).length < 500 && !ep.bodyError((await P.sealReaction(k, c, { post: POST, what: 'star', on: true })).sealed, P.MAX_POST_BYTES));
+    ok('the kinds this file sends are star and goose, and changing the list it hands out does not add a kind', JSON.stringify(P.REACTIONS) === '["star","goose"]' && (await (async () => { P.REACTIONS.push('x'); try { return (await code(() => P.sealReaction(k, c, { post: POST, what: 'x', on: true }))) === 'input'; } finally { P.REACTIONS.pop(); } })()));
+  });
+
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) process.exitCode = 1;
 })().catch((e) => { console.error('test stopped on an error: ' + (e && e.stack)); process.exit(1); });

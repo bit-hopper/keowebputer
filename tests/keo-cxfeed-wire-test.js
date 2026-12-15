@@ -237,7 +237,7 @@ const textOfEnv = (env) => env.record.payload.doc.content[0].content[0].text;
     const rows = r.ok ? r.r.postcards : [];
     check('the feed lists the posts that answer nothing readable, newest first: the member\'s own card, then the first card', eq(rows.map((x) => x.objId), [e2, first.id]), rows.map((x) => x.objId));
     check('the first card says it has two replies and the other none', rows.find((x) => x.objId === first.id).replies === 2 && rows.find((x) => x.objId === e2).replies === 0);
-    check('a row is the id, the number of replies and an envelope, and nothing else', rows.every((x) => eq(Object.keys(x).sort(), ['envelope', 'objId', 'replies'])));
+    check('a row is the id, the number of replies, the reactions (counts) and an envelope, and nothing else', rows.every((x) => eq(Object.keys(x).sort(), ['envelope', 'objId', 'reactions', 'replies'])));
     const envFirst = rows.find((x) => x.objId === first.id).envelope;
     check('the envelope names the card\'s id, its author (the page\'s identity), the host\'s own time of receipt, the constellation\'s name and the title and words written', envFirst.objId === first.id && envFirst.did === DID && envFirst.created === receivedAt[first.id] && envFirst.constellation === 'ring' && envFirst.state.title === 'First card' && textOfEnv(envFirst) === 'Hello ring, this is the first card.', envFirst);
     const envE2 = rows.find((x) => x.objId === e2).envelope;

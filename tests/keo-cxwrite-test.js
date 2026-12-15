@@ -459,6 +459,74 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
       ok('a certificate kind given by code in this page reaches the send, and none is added when none is given', o.sent[n].via === 'inception' && o.sent[n + 1].via === undefined, [o.sent[n].via, o.sent[n + 1].via]); }
   });
 
+  await section('react: a star or a goose on a post, or taking it back (the sealed reaction; the question is the caller\'s)', async () => {
+    const zero = (b) => !!b && b.length > 0 && b.every((x) => x === 0);
+    const ADDR = HOST + '/c/reef';
+    const confirmOf = (a) => async (what) => { a.asked.push(what); return a.answer; };
+    const card = (text) => ({ v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] } });
+    const w = world('reef'), o = w.actor(O);
+    await o.w.create({ name: 'reef', host: HOST, join: 'open', sealed: true });
+    const target = await o.w.post({ address: ADDR, card: card('react to me'), confirm: confirmOf(o) });
+    const k1 = await o.store.get(w.H.cx, 1);
+    o.asked.length = 0;
+    const n0 = o.sent.length, listed0 = o.listed.length, changed0 = o.changed, put0 = o.putBytes.length;
+    o.gotBytes.length = 0;
+    const out = await o.w.react({ address: ADDR, post: target.id, what: 'star', on: true, confirm: confirmOf(o) });
+    const ev = w.H.entries[w.H.entries.length - 1];
+    ok('one post event is sent, a sealed body and nothing else, for this constellation', eq(kinds(o).slice(n0), ['post']) && Object.keys(o.sent[n0].body).sort().join() === 'kind,sealed' && o.sent[n0].cx === w.H.cx && eq(ev.msg.hello.body, o.sent[n0].body));
+    ok('the answer is the address, the id, the number and what was done, and nothing else', eq(Object.keys(out).sort(), ['address', 'id', 'on', 'seq', 'what']) && out.address === ADDR && out.seq === w.H.entries.length && out.what === 'star' && out.on === true);
+    ok('it opens, with the key this device kept and the person as author, to that reaction and not to a card', JSON.stringify(await PX.openAny(ev.msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 }).catch((e) => 'threw: ' + e.message)) === JSON.stringify({ reaction: { post: target.id, what: 'star', on: true } }));
+    ok('the question was asked once, after the checks, with the address as parsed, the host, the name, what and whether it is put on', o.asked.length === 1 && eq(o.asked[0], { address: ADDR, host: HOST, name: 'reef', what: 'star', on: true }), o.asked);
+    ok('the key copy read was overwritten (once for the check, once for the sealing) and nothing was kept: no key written, nothing listed, the screen not refreshed by this call', o.gotBytes.length === 2 && o.gotBytes.every(zero) && o.putBytes.length === put0 && o.listed.length === listed0 && o.changed === changed0, [o.gotBytes.length]);
+    await o.w.react({ address: HOST.toUpperCase() + '/c/Reef/', post: target.id, what: 'goose', on: false, confirm: confirmOf(o) });
+    ok('a goose taken back is sealed the same way, the address typed another way is the same constellation', JSON.stringify(await PX.openAny(w.H.entries[w.H.entries.length - 1].msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 })) === JSON.stringify({ reaction: { post: target.id, what: 'goose', on: false } }));
+    const r = await w.read();
+    ok('the real reader applies them, disputes nothing and the constellation can still be posted to', r.info().disputed.length === 0 && r.canPost() === true);
+    ok('the real reader holds the reaction among the posts it keeps, with the person as author', r.posts().length === 3 && r.posts()[1].author === O.did);
+
+    const before = o.sent.length, asked = o.asked.length;
+    const bad = [['a kind that is not star or goose', { post: target.id, what: 'heart', on: true }, /not a reaction/], ['no kind', { post: target.id, on: true }, /not a reaction/], ['`on` that is not true or false', { post: target.id, what: 'star', on: 'yes' }, /put on or taken back/],
+      ['no `on`', { post: target.id, what: 'star' }, /put on or taken back/], ['an id that is not a post id', { post: 'x', what: 'star', on: true }, /not the id of a post/], ['no id', { what: 'star', on: true }, /not the id of a post/],
+      ['an id that no post of this constellation has', { post: 'e'.repeat(43), what: 'star', on: true }, /not in .*reef/], ['an address that is not one', { address: 'nonsense', post: target.id, what: 'star', on: true }, /./],
+      ['a constellation the host does not hold', { address: HOST + '/c/nothere', post: target.id, what: 'star', on: true }, /has no constellation named nothere/]];
+    for (const [what, args, re] of bad) {
+      const m = await rejected(o.w.react(Object.assign({ address: ADDR, confirm: confirmOf(o) }, args)));
+      ok('refused in words, with nothing sent and no question: ' + what, !!m && re.test(m) && o.sent.length === before && o.asked.length === asked, m);
+    }
+    ok('no question function is refused, not skipped: a reaction is never sent without the caller asking', /without asking the person first/.test(await rejected(o.w.react({ address: ADDR, post: target.id, what: 'star', on: true }))) && o.sent.length === before);
+    const x = w.actor(X), mx = await rejected(x.w.react({ address: ADDR, post: target.id, what: 'star', on: true, confirm: confirmOf(x) }));
+    ok('somebody who is not in the constellation is refused, with nothing sent and no question', /Only a member/.test(mx) && x.sent.length === 0 && x.asked.length === 0, mx);
+    // a "no" sends nothing and keeps nothing
+    o.answer = false;
+    const mno = await rejected(o.w.react({ address: ADDR, post: target.id, what: 'star', on: true, confirm: confirmOf(o) }));
+    ok('a "no" is said in words, sends nothing and the key copy read is overwritten', /not confirmed/.test(mno) && o.sent.length === before && o.gotBytes.slice(-1).every(zero), mno);
+    o.answer = true;
+    // a constellation that is not private keeps no reactions
+    const pw = world('open'), po = pw.actor(O);
+    await po.w.create({ name: 'open', host: HOST, join: 'open' });
+    const pt = await po.w.post({ address: HOST + '/c/open', card: card('in the clear'), confirm: confirmOf(po) });
+    po.asked.length = 0;
+    const m1 = await rejected(po.w.react({ address: HOST + '/c/open', post: pt.id, what: 'star', on: true, confirm: confirmOf(po) }));
+    ok('a constellation that is not private is refused in words, with no question and nothing sent', /only kept in a private constellation/.test(m1) && po.asked.length === 0 && po.sent.length === 2, m1);
+    // a key change is due: somebody joined
+    const a = w.actor(A);
+    await a.w.join({ address: ADDR });
+    const m2 = await rejected(o.w.react({ address: ADDR, post: target.id, what: 'star', on: true, confirm: confirmOf(o) }));
+    ok('with a key change due the reaction is refused in words and nothing is sent', /must be renewed before anybody can react/.test(m2) && o.sent.length === before, m2);
+    await o.w.keychange({ address: ADDR });
+    const fresh = w.actor(O), mf = await rejected(fresh.w.react({ address: ADDR, post: target.id, what: 'star', on: true, confirm: confirmOf(fresh) }));
+    ok('a device that does not hold the current key is refused in words, with nothing sent and no question', /does not hold the group's current key/.test(mf) && fresh.sent.length === 0 && fresh.asked.length === 0, mf);
+    // a refusal by the host is said in its words, and the same reaction can then go through, under the new key
+    o.failOn = 'post';
+    const mh = await rejected(o.w.react({ address: ADDR, post: target.id, what: 'star', on: true, confirm: confirmOf(o) }));
+    ok('the host\'s refusal is said in its words', /test refusal/.test(mh), mh);
+    o.failOn = null;
+    const again = await o.w.react({ address: ADDR, post: target.id, what: 'star', on: true, confirm: confirmOf(o) });
+    ok('the same act then goes through as the next number, under the new key (epoch 2), and the reader disputes nothing', again.seq === w.H.entries.length && w.H.entries[w.H.entries.length - 1].msg.hello.body.sealed.epoch === 2 && (await w.read()).info().disputed.length === 0);
+    { const n = o.sent.length; await o.w.react({ address: ADDR, post: target.id, what: 'star', on: true, confirm: confirmOf(o), via: 'inception' }); await o.w.react({ address: ADDR, post: target.id, what: 'star', on: false, confirm: confirmOf(o) });
+      ok('a certificate kind given by code in this page reaches the send, and none is added when none is given', o.sent[n].via === 'inception' && o.sent[n + 1].via === undefined, [o.sent[n].via, o.sent[n + 1].via]); }
+  });
+
   await section('what the file does not do', async () => {
     const w = world('garden'), o = w.actor(O);
     await o.w.create({ name: 'garden', host: HOST, join: 'open' });

@@ -284,7 +284,7 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     const page1 = FD.feedPage(res, PX, {});
     ok('the feed\'s first page is the seven top posts, newest first, and says nothing is left', eq(label(res, page1.postcards.map((p) => p.objId)), ['p8', 'Y', 'X', 'h5', 'p6', 'p4', 'p1']) && page1.cursor === null && /4 posts were left out/.test(page1.text), page1);
     const row = page1.postcards.find((p) => p.objId === ids.p1);
-    ok('a row is the id, the number of direct replies and the envelope for drawing', eq(Object.keys(row).sort(), ['envelope', 'objId', 'replies']) && row.replies === 2 && page1.postcards.find((p) => p.objId === ids.p4).replies === 1 && page1.postcards.find((p) => p.objId === ids.p6).replies === 0);
+    ok('a row is the id, the number of direct replies, the reactions and the envelope for drawing', eq(Object.keys(row).sort(), ['envelope', 'objId', 'reactions', 'replies']) && row.replies === 2 && page1.postcards.find((p) => p.objId === ids.p4).replies === 1 && page1.postcards.find((p) => p.objId === ids.p6).replies === 0);
     const env = row.envelope;
     ok('the envelope is the one keo-cxpost.js makes for drawing: id, author, host\'s time, constellation\'s name, the document and the title', env.objId === ids.p1 && env.did === A.did && env.type === 'postcard' && env.created === S.h.entries.find((e) => e.receipt.event === ids.p1).receipt.receivedAt && env.constellation === 'garden' && env.state.title === 'First' && env.record.payload.doc.content[0].content[0].text === 'Hello garden', env);
     ok('an answer carries what it answers', FD.cardOf(res, PX, ids.p2).postcard.envelope.replyTo.objId === ids.p1);
@@ -418,6 +418,76 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     // a device that does not hold the key: the announcements wait like any post and nobody is in a call
     const none = await FD.gather({ reader: got.reader, keys: { get: async () => null }, post: PX });
     ok('a device with no key sees nobody in a call and counts the posts as waiting, not broken', FD.callsOf(none, now, TTL).count === 0 && none.waiting === 7 && none.broken === 0, [none.waiting, none.broken]);
+  });
+
+  // ------------------------------------------------------------------------------------------------------------------------------------------------
+  // REACTIONS: sealed posts { v: 1, kind: 'react', post, what, on }, read apart from the cards and counted on this device; each person's latest of one kind to one post decides
+  await section('reactions: kept apart from the cards, counted from each person\'s latest, only for a readable earlier post, handed on the row as counts and the viewer\'s own yes or no', async () => {
+    const h = newHost('reefs'), MARK = 2 * MIN;
+    await take(h, O, 'genesis', { name: 'reefs', host: HOST, policy: { join: 'invite', sealed: true } });
+    await take(h, O, 'member-add', { did: A.did }); await take(h, O, 'member-add', { did: B.did });
+    const cx = h.cx;
+    const st = await cs.replay(HOST, h.entries.map((e) => ({ id: e.receipt.event, type: e.msg.hello.type, cx: e.msg.hello.cx, who: e.msg.hello.did, body: e.msg.hello.body })));
+    const m1 = await ep.makeEpoch({ space: cx, epoch: 1, prev: null, reason: 'create', history: false, recipients: sealTo(cs.plan(st.state).sealedTo) });
+    await take(h, O, 'epoch', m1.body, { copies: m1.copies });
+    const id = {};
+    const cardPost = async (label, P, text, replyTo) => { h.tick(MARK); id[label] = (await take(h, P, 'post', await PX.sealPost(m1.key, { space: cx, epoch: 1, author: P.did }, replyTo ? Object.assign(card(text), { replyTo: { id: replyTo } }) : card(text)))).id; };
+    const react = async (label, P, post, what, on, o) => { h.tick(MARK); id[label] = (await take(h, P, 'post', await PX.sealReaction(m1.key, { space: cx, epoch: 1, author: (o && o.sealAs) || P.did }, { post, what, on }))).id; };
+    const FAKE = 'f'.repeat(43);
+    await cardPost('c1', B, 'a card to react to');
+    await cardPost('c2', A, 'another card');
+    await cardPost('r1', A, 'a comment on the first', id.c1);
+    await cardPost('c3', B, 'nobody reacts to this one');
+    await react('a-star-c1', A, id.c1, 'star', true);
+    await react('b-star-c1', B, id.c1, 'star', true);
+    await react('o-star-c1', O, id.c1, 'star', true);
+    await react('b-star-c1-off', B, id.c1, 'star', false);                         // B takes it back: two stars left
+    await react('a-goose-c1', A, id.c1, 'goose', true);
+    await react('a-goose-c1-again', A, id.c1, 'goose', true);                      // the same twice is one
+    await react('a-star-c2', A, id.c2, 'star', true);
+    await react('a-star-c2-off', A, id.c2, 'star', false);
+    await react('a-star-c2-on', A, id.c2, 'star', true);                           // on, off, on: one
+    await react('o-star-r1', O, id.r1, 'star', true);                              // on a comment
+    await react('b-goose-nothing', B, FAKE, 'goose', true);                        // to a post that is not in the log
+    await react('x1', A, id.c2, 'goose', true, { sealAs: B.did });                 // sealed as another author: does not open
+    const got = await readHost(h, 'reefs');
+    ok('(setup) the log with the reactions is read to the end', got.ok === true, got);
+    const keys = { get: async (space, n) => (n === 1 ? new Uint8Array(m1.key) : null) };
+    const res = await FD.gather({ reader: got.reader, keys, post: PX, viewer: A.did });
+    const by = (k) => res.items.find((i) => i.id === id[k]);
+    ok('a reaction is an item of its own state with what it says, and no card', by('a-star-c1').state === 'reaction' && eq(by('a-star-c1').reaction, { post: id.c1, what: 'star', on: true }) && !('card' in by('a-star-c1')) && by('b-star-c1-off').reaction.on === false, by('a-star-c1'));
+    ok('reactions are not counted as broken, not as waiting and not as dropped: only the one sealed as another author is', res.broken === 1 && res.waiting === 0 && res.dropped === 0 && by('x1').state === 'broken', [res.broken, res.waiting, res.dropped]);
+    const th = FD.threads(res), feed = FD.feedPage(res, PX, { limit: 50 });
+    ok('the feed and the threads hold only the cards: no reaction is drawn as a post, and the note says nothing of reactions', th.top.length === 3 && feed.postcards.length === 3 && !/react|star|goose/i.test(FD.noteOf(res)), FD.noteOf(res));
+    const rowOf = (pg, k) => (pg.postcards || [pg.postcard]).find((p) => p.objId === id[k]);
+    const r1 = rowOf(feed, 'c1').reactions, r2 = rowOf(feed, 'c2').reactions;
+    ok('each person\'s latest decides: the first card has two stars (B took theirs back) and one goose (A twice is one)', r1.star === 2 && r1.goose === 1, r1);
+    ok('...and the second card has one star (on, off, on) and no goose (the one sealed as B did not open)', r2.star === 1 && r2.goose === 0, r2);
+    ok('mine is the viewer\'s own yes or no: A holds a star and a goose on the first card and a star on the second', eq(r1.mine, { star: true, goose: true }) && eq(r2.mine, { star: true, goose: false }), [r1.mine, r2.mine]);
+    const asB = await FD.gather({ reader: got.reader, keys, post: PX, viewer: B.did }), bRow = rowOf(FD.feedPage(asB, PX, { limit: 50 }), 'c1').reactions;
+    ok('for B the counts are the same and mine says no (B took their star back)', bRow.star === 2 && bRow.goose === 1 && eq(bRow.mine, { star: false, goose: false }), bRow);
+    const asNobody = await FD.gather({ reader: got.reader, keys, post: PX }), nRow = rowOf(FD.feedPage(asNobody, PX, { limit: 50 }), 'c1').reactions;
+    ok('with no viewer mine is all no, and the counts are still counted', nRow.star === 2 && eq(nRow.mine, { star: false, goose: false }), nRow);
+    ok('one card (cardOf) and a comment (repliesPage) carry the counts too', eq(rowOf(FD.cardOf(res, PX, id.c1), 'c1').reactions, r1) && rowOf(FD.repliesPage(res, PX, id.c1, {}), 'r1').reactions.star === 1, FD.repliesPage(res, PX, id.c1, {}).postcards[0].reactions);
+    ok('a post nobody reacted to has the zero row, and a reaction to something not in the log is nowhere', eq(rowOf(feed, 'c3').reactions, { star: 0, goose: 0, mine: { star: false, goose: false } }) && !JSON.stringify(FD.reactionsOf(res).byPost).includes(FAKE), rowOf(feed, 'c3').reactions);
+    ok('what is handed on is a copy: changing a row does not change the next one', (() => { r1.star = 99; r1.mine.star = false; const again = rowOf(FD.feedPage(res, PX, { limit: 50 }), 'c1').reactions; return again.star === 2 && again.mine.star === true; })());
+    ok('the row holds no DID, no id and no key: counts and the viewer\'s own yes or no', !/did:|"(ct|salt|suite)"|"post"/.test(JSON.stringify(rowOf(feed, 'c1').reactions)) && eq(Object.keys(rowOf(feed, 'c1').reactions).sort(), ['goose', 'mine', 'star']), rowOf(feed, 'c1').reactions);
+
+    // the rules on their own, with items made by hand (a post cannot be reacted to before it exists: the log cannot be made to say so)
+    const T = (seq, o) => Object.assign({ state: 'open', author: B.did, seq, at: 0, id: 'p' + seq, card: card('t') }, o);
+    const R = (seq, who, post, what, on, o) => Object.assign({ state: 'reaction', author: who.did, seq, at: 0, id: 'r' + seq, reaction: { post, what, on } }, o);
+    const rx = (items, viewer) => FD.reactionsOf({ items, viewer }).byPost;
+    ok('a reaction taken EARLIER than the post it names is not counted (nor is one at the same place)', Object.keys(rx([R(1, A, 'p2', 'star', true), T(2)])).length === 0 && Object.keys(rx([T(2), R(2, A, 'p2', 'star', true)])).length === 0);
+    ok('a reaction to a post that cannot be read here (waiting, broken, a call announcement, another reaction) is not counted', Object.keys(rx([T(1, { state: 'wait', card: undefined }), T(2, { state: 'broken', card: undefined }), T(3, { state: 'signal', card: undefined, signal: 'started' }), R(4, A, 'p1', 'star', true), R(5, A, 'p2', 'star', true), R(6, A, 'p3', 'star', true), R(7, A, 'r4', 'star', true)])).length === 0);
+    ok('the latest by NUMBER decides even if the items come in another order', rx([T(1), R(4, A, 'p1', 'star', false), R(3, A, 'p1', 'star', true)])['p1'] === undefined && rx([T(1), R(3, A, 'p1', 'star', false), R(4, A, 'p1', 'star', true)])['p1'].star === 1);
+    ok('a kind is its own: a star taken back leaves a goose', (() => { const r = rx([T(1), R(2, A, 'p1', 'star', true), R(3, A, 'p1', 'goose', true), R(4, A, 'p1', 'star', false)])['p1']; return r.star === 0 && r.goose === 1; })());
+    ok('a person\'s reactions do not count for another person (two people, one each)', (() => { const r = rx([T(1), R(2, A, 'p1', 'star', true), R(3, B, 'p1', 'star', true)], A.did)['p1']; return r.star === 2 && r.mine.star === true && r.mine.goose === false; })());
+    ok('a reaction of a kind this device does not know is not counted', Object.keys(rx([T(1), R(2, A, 'p1', 'heart', true)])).length === 0);
+    ok('a reaction whose `on` is not exactly true is not counted', Object.keys(rx([T(1), R(2, A, 'p1', 'star', 'yes')])).length === 0 && Object.keys(rx([T(1), R(2, A, 'p1', 'star', 1)])).length === 0);
+    ok('an author called __proto__ or constructor is only a name', (() => { const f = { did: '__proto__' }, g = { did: 'constructor' }; const r = rx([T(1), R(2, f, 'p1', 'star', true), R(3, g, 'p1', 'star', true)], '__proto__')['p1']; return r.star === 2 && r.mine.star === true; })());
+    // no key: the reactions wait like any post and nothing is counted
+    const none = await FD.gather({ reader: got.reader, keys: { get: async () => null }, post: PX });
+    ok('a device with no key counts nothing and says the posts wait, not that they are broken', Object.keys(FD.reactionsOf(none).byPost).length === 0 && none.waiting === 16 && none.broken === 0, [none.waiting, none.broken]);
   });
 
   console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
