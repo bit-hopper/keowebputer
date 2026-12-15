@@ -46,11 +46,13 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
       const store = EK.create({ backend: EK.memoryBackend(), key: aesKey, did: P.did });
       const a = { P, store, sent: [], listed: [], changed: 0, failOn: null, reads: 0, putBytes: [], gotBytes: [], ownLogs: 0, ownOverride: null, prepared: 0, friendsReady: false, asked: [], answer: true };
       const d = {
-        self: async () => ({ did: P.did, label: 'test' }),
+        self: async () => ({ did: (a.as || P).did, label: 'test' }),   // `as`: the page's person changed (a sign-out and another sign-in)
         parse: (t) => V.parseAddress(t, rules),   // keo-cxview.js exports its logic in Node
         nameError: cs.nameError, hostError: rules.hostError,
         read: async (g) => {
           a.reads++;
+          // a FAST actor (aopts.readers: { name: reader }) reads readers built once and sends to no host, so many reactions cost little; for how-fast tests only
+          if (aopts.readers) { if (!aopts.readers[g.name]) throw Object.assign(new Error('That host has no constellation of that name.'), { notFound: true }); return { reader: aopts.readers[g.name], copy: async () => { throw new Error('not used'); } }; }
           if (!H.cx || g.name !== H.name) throw Object.assign(new Error('That host has no constellation of that name.'), { notFound: true });
           const r = cl.createReader({ host: HOST, origin: ORIGIN, hostKey: hostKey.publicZ32 });
           const res = await r.add(JSON.parse(JSON.stringify(H.entries)), JSON.parse(JSON.stringify(H.bundles)));
@@ -60,6 +62,7 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
         send: async (s) => {
           a.sent.push(s);
           if (a.failOn && a.failOn === s.type) throw Object.assign(new Error('The host answered 422: test refusal.'), { status: 422 });
+          if (aopts.readers) return { id: 'q' + String(a.sent.length).padStart(42, '0'), seq: a.sent.length, cx: s.cx };
           const st = await H.statement(P, certs[P.did], s.type, s.body, { cx: s.cx });
           const r = await H.receive(st, { copies: s.copies });
           return { id: r.id, seq: H.entries.length, cx: H.cx };
@@ -73,6 +76,7 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
         keys: { put: (s, e, b) => { a.putBytes.push(b); return store.put(s, e, b); }, get: async (s, e) => { a.keyAsks = (a.keyAsks || 0) + 1; const r = await store.get(s, e); if (r) a.gotBytes.push(r); return r; } },
         list: { add: async (g) => { a.listed.push(g); } },
         changed: () => { a.changed++; },
+        now: () => (a.clock === undefined ? Date.now() : a.clock),   // a test sets `clock` to move time without waiting
         epoch: ep, ready, post: PX
       };
       a.w = W.make(d);
@@ -525,6 +529,120 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     ok('the same act then goes through as the next number, under the new key (epoch 2), and the reader disputes nothing', again.seq === w.H.entries.length && w.H.entries[w.H.entries.length - 1].msg.hello.body.sealed.epoch === 2 && (await w.read()).info().disputed.length === 0);
     { const n = o.sent.length; await o.w.react({ address: ADDR, post: target.id, what: 'star', on: true, confirm: confirmOf(o), via: 'inception' }); await o.w.react({ address: ADDR, post: target.id, what: 'star', on: false, confirm: confirmOf(o) });
       ok('a certificate kind given by code in this page reaches the send, and none is added when none is given', o.sent[n].via === 'inception' && o.sent[n + 1].via === undefined, [o.sent[n].via, o.sent[n + 1].via]); }
+  });
+
+  await section('react: how fast one person may react (12 in a minute, 300 in a day, per person and constellation)', async () => {
+    const ADDR = HOST + '/c/pace', ADDR2 = HOST + '/c/pace2';
+    const confirmOf = (a) => async (what) => { a.asked.push(what); return a.answer; };
+    const card = (text) => ({ v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] } });
+    // two constellations: pace has O and A (both hold the key of epoch 2), pace2 has O alone (epoch 1)
+    const w = world('pace'), o = w.actor(O);
+    await o.w.create({ name: 'pace', host: HOST, join: 'open', sealed: true });
+    const target = await o.w.post({ address: ADDR, card: card('go fast'), confirm: confirmOf(o) });
+    await w.actor(A).w.join({ address: ADDR });
+    await o.w.keychange({ address: ADDR });
+    const k2 = await o.store.get(w.H.cx, 2);
+    const w2 = world('pace2'), o2 = w2.actor(O);
+    await o2.w.create({ name: 'pace2', host: HOST, join: 'open', sealed: true });
+    const target2 = await o2.w.post({ address: ADDR2, card: card('go fast too'), confirm: confirmOf(o2) });
+    const k1b = await o2.store.get(w2.H.cx, 1);
+    const readers = { pace: await w.read(), pace2: await w2.read() };
+    // a fast actor reads readers built once and sends to no host; each has its own memory of how fast it has gone, as the page's one writer has
+    const fast = async (P) => { const f = w.actor(P, { readers }); await f.store.put(w.H.cx, 2, new Uint8Array(k2)); await f.store.put(w2.H.cx, 1, new Uint8Array(k1b)); return f; };
+    ok('the setup: both people are members of pace, nothing is due, and a key change was made', readers.pace.canPost() === true && readers.pace2.canPost() === true && readers.pace.info().members[A.did].role === 'member');
+    const T0 = 1750000000000, SEC = 1000, MIN = 60 * SEC, HR = 60 * MIN, DAY = 24 * HR;
+    const go = (a, i, addr, tg) => a.w.react({ address: addr || ADDR, post: (tg || target).id, what: 'star', on: i % 2 === 0, confirm: confirmOf(a) });
+    const slow = async (p) => { try { await p; return null; } catch (e) { return { message: e && e.message, code: e && e.code, retry: e && e.retryAfterMs }; } };
+    // n reactions one after another at the clock times given (or the actor's present clock); how many of them were refused
+    const burst = async (a, n, addr, tg, at) => { let refused = 0; for (let i = 0; i < n; i++) { if (at) a.clock = at(i); if (await slow(go(a, i, addr, tg))) refused++; } return refused; };
+
+    const fo = await fast(O);
+    fo.clock = T0;
+    ok('twelve reactions in one instant are all sent, each asked about (taking one back counts like putting one on)', (await burst(fo, 12)) === 0 && fo.sent.length === 12 && fo.asked.length === 12, [fo.sent.length, fo.asked.length]);
+    const asks0 = fo.keyAsks, sent0 = fo.sent.length, q0 = fo.asked.length;
+    const t13 = await slow(go(fo, 12));
+    ok('the thirteenth is refused in words that say how long to wait, with a code and the wait in milliseconds', !!t13 && /reacting faster than this device sends\. Wait about 60 seconds/.test(t13.message) && t13.code === 'slow-down' && t13.retry === 60000, t13);
+    ok('the refusal comes before the question and before any key is read: nothing sent, nothing asked, no key copy read', fo.sent.length === sent0 && fo.asked.length === q0 && fo.keyAsks === asks0, [fo.sent.length, fo.asked.length, fo.keyAsks, asks0]);
+    fo.clock = T0 + 59999;
+    const t14 = await slow(go(fo, 12));
+    ok('one millisecond before the minute is up it is still refused, and says one second', !!t14 && /Wait about 1 second and/.test(t14.message) && t14.retry === 1, t14);
+    fo.clock = T0 + 60000;
+    ok('at exactly a minute the first twelve have run out and the next one is sent', (await burst(fo, 1)) === 0 && fo.sent.length === sent0 + 1);
+
+    // somebody else, and the same person elsewhere, have counts of their own
+    const fa = await fast(A);
+    fa.clock = T0;
+    ok('another person in the same constellation is not held back by the first one\'s count', (await burst(fa, 12)) === 0 && fa.sent.length === 12);
+    const a13 = await slow(go(fa, 12));
+    ok('and has the same limit of their own', !!a13 && a13.code === 'slow-down', a13);
+    fo.clock = T0 + 30 * SEC;
+    fo.as = A;
+    const asA = await burst(fo, 12);
+    const asA13 = await slow(go(fo, 12));
+    fo.as = null;
+    ok('in one page, when the person at the screen changes, the new person has a count of their own (12 pass, the 13th is refused)', asA === 0 && !!asA13 && asA13.code === 'slow-down', [asA, asA13]);
+    const asO13 = await slow(go(fo, 12));
+    ok('and the first person is still held by theirs when they come back', !!asO13 && asO13.code === 'slow-down', asO13);
+    fo.clock = T0;
+    const before2 = fo.sent.length;
+    const r2 = await burst(fo, 12, ADDR2, target2);
+    const p13 = await slow(go(fo, 12, ADDR2, target2));
+    ok('the same person in another constellation is not held back by pace, and gets the same limit there', r2 === 0 && fo.sent.length === before2 + 12 && !!p13 && p13.code === 'slow-down', [r2, fo.sent.length - before2, p13]);
+
+    // a wait is counted from the oldest of the last twelve, not from the newest
+    const fs1 = await fast(O);
+    ok('twelve spread over eleven seconds are all sent', (await burst(fs1, 12, null, null, (i) => T0 + 4 * HR + i * SEC)) === 0);
+    fs1.clock = T0 + 4 * HR + 12 * SEC + 500;
+    const sp = await slow(go(fs1, 12));
+    ok('the thirteenth waits until the OLDEST of them is a minute old, the seconds rounded up (47.5 s: about 48)', !!sp && sp.retry === 47500 && /Wait about 48 seconds/.test(sp.message), sp);
+
+    // what is not sent is not counted
+    const fn = await fast(O);
+    fn.clock = T0 + 10 * MIN;
+    fn.answer = false;
+    const declined = await burst(fn, 14);
+    fn.answer = true;
+    fn.failOn = 'post';
+    const failed14 = await burst(fn, 14);
+    fn.failOn = null;
+    ok('fourteen "no" answers and fourteen refusals by the host all failed for their own reasons, none for speed', declined === 14 && failed14 === 14 && fn.sent.length === 14 && !fn.sent.some((x) => x.type !== 'post'));
+    ok('and used none of the places: twelve are then sent', (await burst(fn, 12)) === 0 && fn.sent.length === 14 + 12);
+    ok('and then the thirteenth is refused for speed', ((await slow(go(fn, 12))) || {}).code === 'slow-down');
+
+    // two presses at the same moment cannot both take the last place
+    const fp = await fast(O);
+    fp.clock = T0 + 30 * MIN;
+    const both = await Promise.all(Array.from({ length: 13 }, (_, i) => slow(go(fp, i))));
+    ok('thirteen presses started together send twelve and refuse one for speed', fp.sent.length === 12 && both.filter((x) => x && x.code === 'slow-down').length === 1, [fp.sent.length, both.filter(Boolean).length]);
+
+    // the day: 300 in twenty-five minutes, then no more until the first of them is a day old
+    const f = await fast(O);
+    const START2 = T0 + 3 * DAY;
+    const r300 = await burst(f, 300, null, null, (i) => START2 + Math.floor(i / 12) * 61 * SEC + (i % 12) * SEC);
+    ok('twelve a minute for 25 minutes, 300 in all, goes through', r300 === 0 && f.sent.length === 300, [r300, f.sent.length]);
+    f.clock = START2 + 25 * 61 * SEC;
+    const d1 = await slow(go(f, 0));
+    ok('the next one is refused for the day, in words that say it is 300 and when it can go (about 24 hours), and the wait is counted from the OLDEST of the 300', !!d1 && /300 reactions in .*pace in the last day/.test(d1.message) && /about 24 hours/.test(d1.message) && d1.code === 'slow-down' && d1.retry === START2 + DAY - f.clock, d1);
+    f.clock = START2 + DAY - 10 * MIN - 30 * SEC;
+    const dm = await slow(go(f, 0));
+    ok('ten and a half minutes before that it says about 11 minutes (rounded up), not seconds and not hours', !!dm && dm.retry === 630000 && /The next one can go in about 11 minutes\./.test(dm.message), dm);
+    f.clock = START2 + DAY - 1;
+    const d2 = await slow(go(f, 0));
+    ok('a millisecond before the first one is a day old it is still refused', !!d2 && d2.retry === 1, d2);
+    f.clock = START2 + DAY;
+    const sentD = f.sent.length;
+    ok('when the first one is a day old its place comes back: one is sent', (await burst(f, 1)) === 0 && f.sent.length === sentD + 1);
+    ok('and the next is refused again', ((await slow(go(f, 1))) || {}).code === 'slow-down');
+
+    // a clock put far back must not shut a person out for as long
+    const g = await fast(O);
+    g.clock = T0 + 10 * DAY;
+    await burst(g, 12);
+    g.clock = T0;
+    const back = await slow(go(g, 12));
+    ok('a clock turned back a long way does not hold the person for that long: the wait is at most a minute', !!back && back.code === 'slow-down' && back.retry <= 60000, back);
+    const x = w.actor(X, { readers: { pace: readers.pace } });
+    ok('a person who is not a member is refused as before, not as too fast', /Only a member/.test(await rejected(go(x, 0))));
   });
 
   await section('what the file does not do', async () => {

@@ -47,6 +47,7 @@
   //   read({ host, name }) -> { reader, copy } or rejects (`notFound` when the host has none)       send(args) -> { id, seq, cx }   (hostclient sendEvent)
   //   ownLog() -> this identity's log        bookLog(did) -> the log book's verified log of somebody, or null        friend(did) -> { did, name } | null
   //   prepare() (optional: makes `friend` ready)   canPublishOwn() -> boolean             keys: { put(space, epoch, bytes), get(space, epoch) }     list: { add({ host, name }) }     changed()
+  //   now() (optional: milliseconds, for how fast reactions go; the page's is the clock)
   //   epoch: keo-epoch.js        ready: keo-cxready.js        post: keo-cxpost.js (cardError, excerpt, toBytes, sealPost)        room: keo-cxroom.js (rooms only)
   function make(d) {
     async function lookup(host, name) {
@@ -450,6 +451,51 @@
     // not a member, a key that is missing, due or not held here. `confirm(what)` is the question: required, and it is the caller's to make it once for a constellation if it wants (the
     // bridge op does), because a reaction is cheap to take back; it is put AFTER every refusal that does not need the key and the key is read after the answer and overwritten.
     // Nothing is kept. A log that moved while the question was open is the host's to refuse, in its own words.
+    //
+    // HOW FAST: one person may send at most REACT_BURST reactions in any REACT_BURST_MS and REACT_DAY in any REACT_DAY_MS, in one constellation, counting a reaction taken back as
+    // one (it is an entry in the log like the first). Why: the log only grows, a reader gives up on a whole log past keo-cxlog.js MAX_ENTRIES, and a reaction costs a press, so
+    // without a bound one stuck loop or one hand on a button could fill it. The limit is refused in words BEFORE the question and before any key is read, a reaction that is not
+    // sent (a "no", a refusal, a failure) is not counted, and two presses at the same moment cannot both pass on the last place (the place is taken before the question and given back
+    // if nothing is sent). WHAT IT IS NOT: it is kept in this page's memory, by person and constellation (a reload forgets it; a sign-out does not clear it, which keo-cxreact-wire-test.js phase M indicates, by counting more places used than were sent since the sign-in, and does not isolate; another device has its own) and it is only this shell obeying it; a
+    // member who sends events by other means is not held by it, and the host cannot hold them to it because it cannot tell a reaction from a card (both are sealed).
+    var REACT_BURST = 12, REACT_BURST_MS = 60 * 1000, REACT_DAY = 300, REACT_DAY_MS = 24 * 60 * 60 * 1000;
+    var reacted = Object.create(null);
+    function nowMs() { var t = typeof d.now === 'function' ? d.now() : Date.now(); return Number.isFinite(t) ? t : Date.now(); }
+    function waitWords(ms) {
+      var s = Math.max(1, Math.ceil(ms / 1000));
+      if (s <= 90) return s + (s === 1 ? ' second' : ' seconds');
+      var m = Math.ceil(s / 60);
+      if (m <= 90) return m + ' minutes';
+      return Math.ceil(m / 60) + ' hours';
+    }
+    // -> the slot taken ({ t }) or throws the refusal. `key` is the person and the constellation.
+    function takeReactSlot(key, address) {
+      var now = nowMs(), wait = 0, day = false;
+      // a time in the future (the clock was turned back) is taken as now, so a person is never held for as long as it was turned back. The list stays in order of time because
+      // every place is taken at the time of the call and this makes none later than now, so the Nth most recent is always the Nth from the end.
+      var list = (reacted[key] || []).filter(function (s) { return now - s.t < REACT_DAY_MS; });
+      list.forEach(function (s) { if (s.t > now) s.t = now; });
+      // the time left before the REACT_BURST-th most recent place is a minute old (nothing or less when it already is, which is how a full list that is old enough lets a person through)
+      if (list.length >= REACT_BURST) wait = list[list.length - REACT_BURST].t + REACT_BURST_MS - now;
+      if (list.length >= REACT_DAY) { var wd = list[list.length - REACT_DAY].t + REACT_DAY_MS - now; if (wd > wait) { wait = wd; day = true; } }
+      if (wait > 0) {
+        reacted[key] = list;
+        var err = say(day ? 'You have sent ' + REACT_DAY + ' reactions in ' + address + ' in the last day, which is as many as this device sends. The next one can go in about ' + waitWords(wait) + '.'
+          : 'You are reacting faster than this device sends. Wait about ' + waitWords(wait) + ' and try again.');
+        err.code = 'slow-down'; err.retryAfterMs = Math.ceil(wait);
+        throw err;
+      }
+      var slot = { t: now };
+      list.push(slot); reacted[key] = list;
+      return slot;
+    }
+    function giveBackReactSlot(key, slot) {
+      var list = reacted[key];
+      if (!list) return;
+      var at = list.indexOf(slot);
+      if (at >= 0) list.splice(at, 1);
+      if (list.length === 0) delete reacted[key];
+    }
     async function react(args) {
       var me = await d.self(), a = args || {}, p = d.parse(a.address);
       if (!p.ok) throw say(p.error);
@@ -467,19 +513,22 @@
         if (info.epoch.n === 0) throw say('This constellation has no key yet, so nothing can be posted in it. ' + (mayChangeKey(info.members[me.did]) ? 'Give the key from the Constellations window.' : 'An owner or an admin has to give the key first.'));
         throw say('People have come or left since the last key was made, so the key must be renewed before anybody can react. ' + (mayChangeKey(info.members[me.did]) ? 'Give the key from the Constellations window.' : 'An owner or an admin has to do that first.'));
       }
-      var n = info.epoch.n, noKey = 'This device does not hold the group\'s current key yet. Open the keys that wait for you first (Approve), then try again.';
-      var held = await d.keys.get(info.cx, n);
-      if (!held) throw say(noKey);
-      wipe(held);
-      var yes = await a.confirm({ address: p.address, host: p.host, name: p.name, what: a.what, on: a.on });
-      if (yes !== true) throw say('Not done: it was not confirmed.');
-      var key = await d.keys.get(info.cx, n), body;
-      if (!key) throw say(noKey);
-      try { body = await d.post.sealReaction(key, { space: info.cx, epoch: n, author: me.did }, { post: a.post, what: a.what, on: a.on }); }
-      catch (e) { throw say(sentenceOf(e, 'That reaction could not be sealed.')); }
-      finally { wipe(key); }
-      var sent = await d.send({ host: p.host, name: p.name, type: 'post', cx: info.cx, body: body, via: a.via });
-      return { address: p.address, id: sent.id, seq: sent.seq, what: a.what, on: a.on };
+      var slotKey = me.did + '|' + info.cx, slot = takeReactSlot(slotKey, p.address);
+      try {
+        var n = info.epoch.n, noKey = 'This device does not hold the group\'s current key yet. Open the keys that wait for you first (Approve), then try again.';
+        var held = await d.keys.get(info.cx, n);
+        if (!held) throw say(noKey);
+        wipe(held);
+        var yes = await a.confirm({ address: p.address, host: p.host, name: p.name, what: a.what, on: a.on });
+        if (yes !== true) throw say('Not done: it was not confirmed.');
+        var key = await d.keys.get(info.cx, n), body;
+        if (!key) throw say(noKey);
+        try { body = await d.post.sealReaction(key, { space: info.cx, epoch: n, author: me.did }, { post: a.post, what: a.what, on: a.on }); }
+        catch (e) { throw say(sentenceOf(e, 'That reaction could not be sealed.')); }
+        finally { wipe(key); }
+        var sent = await d.send({ host: p.host, name: p.name, type: 'post', cx: info.cx, body: body, via: a.via });
+        return { address: p.address, id: sent.id, seq: sent.seq, what: a.what, on: a.on };
+      } catch (e) { giveBackReactSlot(slotKey, slot); throw e; }
     }
 
     // null, or the sentence for why this person cannot make or join a private constellation (their own identity has no mail key). Reads nothing from a host.

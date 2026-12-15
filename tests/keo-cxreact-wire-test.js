@@ -301,6 +301,25 @@ const card = (text, extra) => Object.assign({ v: 1, kind: 'postcard', title: '',
     r = await react('ring', post1.id, 'goose', false); answers.push(r);
     check('the next one asks nothing: no question and no passkey', r.ok && !(await questionUp()) && (await signCount()) === c0, r);
 
+    // ---- how fast: at most twelve in a minute, per person and constellation, said in words before any question ---------------------------------------------
+    phase = 'M';
+    const bM = posts().length;
+    c0 = await signCount();
+    let sentM = 0, refusedM = null, qUpM = false;
+    for (let i = 0; i < 20 && !refusedM; i++) {
+      r = await react('ring', post1.id, 'star', i % 2 === 0);
+      if (r.ok) sentM++; else refusedM = r;
+      if (await questionUp()) qUpM = true;
+    }
+    note('reactions the page sent in this constellation before it refused one, with the ones sent in the last minute before this phase counted too: ' + sentM);
+    check('pressing again and again, the page refuses one within the thirteenth press of the minute (twelve at most, fewer because earlier ones in the minute count)', !!refusedM && sentM <= 12, [sentM, refusedM]);
+    check('the refusal is in the shell\'s words and says how long to wait', !!refusedM && /^You are reacting faster than this device sends\. Wait about \d+ seconds? and try again\.$/.test(refusedM.e), refusedM);
+    check('no question came for any of those presses, and the authenticator was not asked', !qUpM && (await signCount()) === c0, [qUpM, (await signCount()) - c0]);
+    await sleep(1500);
+    check('the host holds exactly the reactions that were sent, and none for the refused press', posts().length === bM + sentM, [posts().length - bM, sentM]);
+    r = await react('ring', post1.id, 'star', true);
+    check('and the next press a moment later is refused the same way', r.ok === false && /reacting faster/.test(r.e) && posts().length === bM + sentM, r);
+
     // ---- what the page did to the host, and what the world was told -----------------------------------------------------------------------------------
     phase = 'L';
     const own = hostReqs();
