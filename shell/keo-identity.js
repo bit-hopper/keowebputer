@@ -22,7 +22,7 @@
 // second credential on another rpId is enrolled. Nothing here enrolls one.
 // The label is the user's own name for the identity on this device. It is never part of the log and never leaves the
 // device; it is also written into the passkey's user name, so the authenticator's own picker shows it.
-// Not here (later steps of 9.4l): export/import, registering to a host.
+// Not here (later steps of 9.4l): registering to a host. The backup file (exportBackup, backupPreview, importBackup, near the end) is here; its format is keo-backup.js.
 (function () {
   'use strict';
   var kd = window.keoDid;
@@ -1006,7 +1006,103 @@
     return { v: 1, published: true, version: entry.version, seq: ev.seq, time: ev.time, event: ev, diag: diag };
   }
 
+  // ---- the backup file ------------------------------------------------------------------------------------------------------
+  // What the file holds and why the device key is not in it: keo-backup.js. These three are for code in THIS page only, and no bridge op names them: the
+  // file is handed out by the shell's own dialog (a later step), never to the world. Nothing here writes to disk but the record of an import.
+  //
+  // exportBackup: the signed-in identity's file as text. No passkey prompt (everything in the file is public or wrapped under the passkey), but it needs
+  // the person signed in as this identity, so a page that is not theirs cannot ask for it. The text is run through the reader before it is returned:
+  // a file that this version would not take back is never handed out.
+  async function exportBackup(args) {
+    var did = String(args && args.did);
+    if (!window.keoBackup) throw new Error('The backup code is not loaded in this page.');
+    if (!session || session.info.did !== did) throw new Error('Sign in as this identity first.');
+    var rec = await dbGet(did);
+    if (!rec) throw new Error('This identity is no longer on this device.');
+    var obj = window.keoBackup.fromRecord(rec, new Date().toISOString());
+    var text = window.keoBackup.toText(obj);
+    var back = await window.keoBackup.parse(text);
+    return { text: text, name: window.keoBackup.fileName(obj), did: did, label: obj.label, madeAt: obj.madeAt, events: obj.events.length, bytes: text.length, rpId: back.backup.rpId };
+  }
+
+  // backupPreview: what a file is, before anything is asked of the passkey: for the dialog that shows the person what they are about to restore.
+  // `problem` is a sentence when the restore would be refused for a reason that can be known from the file and this device alone, otherwise null.
+  async function backupPreview(args) {
+    if (!window.keoBackup) throw new Error('The backup code is not loaded in this page.');
+    var p = await window.keoBackup.parse(args && args.text), b = p.backup, problem = null;
+    var here = !!(await dbGet(b.did));
+    if (here) problem = 'This identity is already on this device.';
+    else if (b.rpId !== location.origin) problem = 'This backup was made where keo had another address, and its passkey only works there. To bring this identity here, use "Link this webputer to an identity" instead.';
+    return { did: b.did, label: b.label, createdAt: b.createdAt, madeAt: b.madeAt, events: b.events.length, rpId: b.rpId, hereRpId: location.origin, alreadyHere: here, problem: problem,
+      words: window.keoFingerprint ? await window.keoFingerprint.words(b.did) : null };
+  }
+
+  // importBackup: puts an identity back on THIS device from a file. ONE passkey prompt. What it does, in order, and what it refuses before the prompt:
+  //   - the file is read by the strict reader (keo-backup.js); the identity must not be here already (never overwritten); the file's passkey address must be
+  //     this page's own (a passkey is bound to the address it was made on); this device's clock must let a new log event be dated after the log's last one;
+  //   - a NEW device key is made (non-extractable) and an `add-device` event for it is built on the end of the file's log;
+  //   - the passkey signs that event's hash and, in the same answer, unlocks the account secret (PRF); the secret is checked against the file's check value
+  //     and against the discovery key the log names (so a file whose secret is another identity's is refused), and is never kept unwrapped;
+  //   - the finished log is verified, then the record is written, only if the identity is still not here.
+  // Nothing is written unless every step held. It does NOT sign in: the first sign-in is a second prompt, as for any identity on this device.
+  // The old device key is still listed in the log (it is not removed: removing it would be a second prompt, and it is gone with the storage that held it).
+  var restoring = false;
+  function importBackup(args) {
+    if (restoring) return Promise.reject(new Error('An identity is already being restored.'));
+    restoring = true;
+    return doImportBackup(args).then(function (r) { restoring = false; return r; }, function (e) { restoring = false; throw e; });
+  }
+  async function doImportBackup(args) {
+    if (!window.keoBackup) throw new Error('The backup code is not loaded in this page.');
+    var p = await window.keoBackup.parse(args && args.text), b = p.backup, diag = [];
+    if (await dbGet(b.did)) throw new Error('This identity is already on this device, so nothing was changed.');
+    if (b.rpId !== location.origin) throw new Error('This backup was made where keo had another address, and its passkey only works there. To bring this identity here, use "Link this webputer to an identity" instead.');
+    var key = p.state.authority.keys.filter(function (k) { return k.id === b.credentialId; })[0];
+    var log = { inception: b.inception, sigs: b.sigs, events: b.events };
+    var nowMs = Date.now(), clock = kd.newEventTimeError(log, nowMs);
+    if (clock) throw new Error(clock.error);
+    var nowIso = new Date(nowMs).toISOString();
+    var deviceKey = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+    var deviceJwk = plainEcJwk(await crypto.subtle.exportKey('jwk', deviceKey.publicKey));
+    var device = { id: await deviceIdOf(deviceJwk), jwk: deviceJwk, addedAt: nowIso };
+    if (p.state.devices.some(function (d) { return d.id === device.id; })) throw new Error('The new device key is already listed, which should not happen. Nothing was changed.');
+    var ev = await kd.addDeviceEvent(b.events.length ? b.events[b.events.length - 1].event : b.inception, device, nowIso);
+    var H = await kd.eventHash(ev);
+    var a = await ceremony(diag, 'restoring the identity with its passkey', function () { return navigator.credentials.get({ publicKey: {
+      challenge: H, allowCredentials: [{ type: 'public-key', id: kd.unb64u(b.credentialId) }], userVerification: 'required',
+      extensions: { prf: { eval: { first: SALT } } } } }); });
+    var sig = assertionSig(b.credentialId, a);
+    if (!(await kd.verifyAssertion(sig, key.jwk, H))) throw new Error('The passkey answered, but not with the one this identity lists, so nothing was changed.');
+    var prf = prfOf(a);
+    if (!prf) throw new Error('This authenticator did not return a PRF output, so the account secret cannot be unlocked.');
+    var secret;
+    try {
+      secret = await crypto.subtle.unwrapKey('raw', kd.unb64u(b.wrappedAccountSecret), await prfKek(prf), 'AES-KW', { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    } catch (e) { throw new Error('The passkey could not open this backup\'s secret (it may be damaged, or made with another passkey), so nothing was changed.'); }
+    finally { prf.fill(0); }
+    if (kd.b64u(await crypto.subtle.sign('HMAC', secret, enc.encode('keo/check'))) !== b.check) throw new Error('The account secret did not unlock, so nothing was changed.');
+    var disc = await kd.ed25519FromSeed(await kd.discoverySeed(secret, 1));
+    if (disc.publicZ32 !== b.inception.state.discovery.key) throw new Error('The secret in this backup does not belong to the identity it names, so nothing was changed.');
+    var events = b.events.concat([{ event: ev, sigs: { authority: [sig] } }]);
+    var v = await kd.verifyLog({ inception: b.inception, sigs: b.sigs, events: events }, b.did);
+    if (!v.ok) throw new Error('The finished log does not verify: ' + v.error + '. Nothing was changed.');
+    if (!v.state.devices.some(function (d) { return d.id === device.id; })) throw new Error('The log did not take the new device. Nothing was changed.');
+    var rec = { did: b.did, label: b.label, createdAt: b.createdAt, rpId: b.rpId, credentialId: b.credentialId,
+      inception: b.inception, sigs: b.sigs, events: events, wrappedAccountSecret: b.wrappedAccountSecret, check: b.check,
+      deviceKey: { privateKey: deviceKey.privateKey, publicKey: deviceKey.publicKey, publicJwk: deviceJwk }, discoveryKey: disc.privateKey };
+    var exists = false;
+    await withStore('readwrite', function (s) {
+      var g = s.get(rec.did);
+      g.onsuccess = function () { if (g.result) { exists = true; try { g.transaction.abort(); } catch (e) {} return; } s.put(rec); };
+      return g;
+    }).catch(function (e) { if (exists) throw new Error('This identity appeared on this device while the passkey was being asked, so nothing was changed.'); throw e; });
+    var out = summary(rec);
+    out.restored = true; out.deviceId = device.id; out.events = events.length; out.diag = diag;
+    return out;
+  }
+
   window.keoIdentity = { create: create, list: list, rename: rename, remove: remove, signIn: signIn, current: current,
+    exportBackup: exportBackup, backupPreview: backupPreview, importBackup: importBackup,
     signOut: signOut, onEnd: onEnd, resume: resume, sessionWorldKey: sessionWorldKey, place: place, setPlace: setPlace, deviceProof: deviceProof, signWithDevice: signWithDevice, hostCertificate: hostCertificate,
     enrollRequest: enrollRequest, enrollWordsMatch: enrollWordsMatch, enrollCancel: enrollCancel, enrollGrant: enrollGrant, enrollPreview: enrollPreview, enrollComplete: enrollComplete, enrollAccept: enrollAccept,
     mailKeyState: mailKeyState, publishMailKey: publishMailKey, groupKeys: groupKeys, whenGroupKeys: whenGroupKeys, approveGroupKeys: approveGroupKeys };

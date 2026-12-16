@@ -1,0 +1,109 @@
+// The identity backup FILE: what is written, and the one strict reader of it. No storage, no DOM, no passkey: pure functions over keo-did.js, so a Node test
+// can check them. Making a file from the kept record and putting one back are in keo-identity.js (exportBackup, backupPreview, importBackup), which call this.
+//
+// WHAT IS IN THE FILE (version 1), one JSON object with exactly these members:
+//   v, kind        1 and 'keo-identity-backup'
+//   madeAt         when the file was made
+//   did, label, createdAt, rpId, credentialId     as the record keeps them (createdAt is when the identity was made on the device the record came from)
+//   inception, sigs, events                         the identity's whole log as this device holds it (keo-did.js verifyLog checks it)
+//   wrappedAccountSecret, check                     the account secret wrapped under the passkey's PRF output (AES-KW, 40 bytes) and its check value (32 bytes)
+// Everything in it is public or wrapped: the secret opens only with the passkey, which a file cannot hold. The file does name the person's identity, its log
+// and the label they gave it, so it is private in that sense and not secret in the other.
+//
+// WHAT IS NOT IN THE FILE, and why:
+//   the device key      made non-extractable (keo-identity.js create), so it cannot be written down. A restore makes a NEW device key and the passkey adds it to
+//                       the log with an `add-device` event (keo-identity.js importBackup). The old device key stays listed in the log; it is not removed.
+//   the discovery key   made again from the account secret (keo-did.js discoverySeed), so a restore recovers the same key and checks it against the log.
+//   the data stores     (worlds, files, wiki pages, profile, badges, contacts, chat, group keys, host names): a LATER file. The saved worlds and the
+//                       library are sealed under keys made from the account secret, so a store that survives opens again once the identity is back.
+//
+// A BACKUP IS A SNAPSHOT OF THE LOG. A copy made before a device was linked or removed lacks that event: restoring it puts the older log back and the new
+// device's event on top of it, which another device that holds the longer log will see as a log that forked from its own. Make a new file after any change to
+// the identity's devices or passkeys. This file cannot know that it is old: nothing here asks a host or a friend.
+//
+// THE READER IS STRICT because a file is hostile input. It takes only the members above (an unknown or missing member, another version, a text over the
+// limit, a log that does not verify, a DID that is not the log's, a passkey the log does not list, a rpId that is not the one the log records for it: each
+// refused in words), and what it returns is the parsed object only after all of that, so it has exactly the members above and no others.
+(function (root, factory) {
+  var kd = typeof module === 'object' && module.exports ? require('./keo-did.js') : root.keoDid;
+  var api = factory(kd);
+  if (typeof module === 'object' && module.exports) module.exports = api; else root.keoBackup = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (kd) {
+  'use strict';
+
+  var FORMAT = 'keo-identity-backup', VERSION = 1;
+  var MEMBERS = ['v', 'kind', 'madeAt', 'did', 'label', 'createdAt', 'rpId', 'credentialId', 'inception', 'sigs', 'events', 'wrappedAccountSecret', 'check'];
+  var TEXT_MAX = 1048576;          // characters; a log of a few hundred events is far smaller, and a file this big is not one of ours
+  var EVENTS_MAX = 500;
+  var WRAPPED_BYTES = 40, CHECK_BYTES = 32;     // a 32-byte secret wrapped by AES-KW is 40 bytes; the check is an HMAC-SHA-256 output
+
+  function bad(msg) { var e = new Error(msg); e.backup = true; return e; }
+  function isPlain(o) { return !!o && typeof o === 'object' && !Array.isArray(o); }
+  function isoOk(s) { if (typeof s !== 'string') return false; var t = Date.parse(s); return t > 0 && new Date(t).toISOString() === s; }
+  function b64uBytes(s, n) {
+    if (typeof s !== 'string' || !/^[A-Za-z0-9_-]+$/.test(s)) return false;
+    var r; try { r = kd.unb64u(s); } catch (e) { return false; }
+    return kd.b64u(r) === s && (n === undefined || r.length === n);
+  }
+  function labelOk(s) { return typeof s === 'string' && s.length >= 1 && s.length <= 64 && !/[\u0000-\u001f\u007f]/.test(s); }
+
+  // The object to write, from a record as keo-identity.js keeps it. Only the members above are taken, so a key kept in the record can never reach a file
+  // by being added to the record later. Not checked here (parse does that on the text, and exportBackup runs it on its own output).
+  function fromRecord(rec, madeAt) {
+    if (!isPlain(rec)) throw bad('There is no identity record to back up.');
+    var out = {
+      v: VERSION, kind: FORMAT, madeAt: madeAt, did: rec.did, label: rec.label, createdAt: rec.createdAt, rpId: rec.rpId, credentialId: rec.credentialId,
+      inception: rec.inception, sigs: rec.sigs, events: rec.events || [], wrappedAccountSecret: rec.wrappedAccountSecret, check: rec.check };
+    return JSON.parse(JSON.stringify(out));       // a copy, so the file's object shares nothing with the record
+  }
+
+  // The file's text: members in a fixed order, two spaces of indent so a person who opens it sees what it is.
+  function toText(obj) {
+    var o = {};
+    MEMBERS.forEach(function (m) { o[m] = obj[m]; });
+    return JSON.stringify(o, null, 2) + '\n';
+  }
+
+  // A short name for the file that does not carry the label (a label is the person's own word): the start of the identity's discovery key and the day.
+  function fileName(obj) {
+    var p = kd.parseDid(obj.did);
+    return 'keo-identity-' + (p && p.dk ? p.dk.slice(0, 8) : 'backup') + '-' + String(obj.madeAt).slice(0, 10) + '.json';
+  }
+
+  // The reader. `text` is what the file holds. Resolves to { backup, did, state } where `backup` is the checked file and `state` is the log folded
+  // (keo-did.js verifyLog), or throws an Error whose message is a sentence for the person. Reads no storage and asks for no passkey.
+  async function parse(text) {
+    if (typeof text !== 'string') throw bad('That is not a keo identity backup.');
+    if (text.length > TEXT_MAX) throw bad('That file is too big to be a keo identity backup.');
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    var o;
+    try { o = JSON.parse(text); } catch (e) { throw bad('That file is not a keo identity backup (it is not readable as one).'); }
+    if (!isPlain(o) || o.kind !== FORMAT) throw bad('That file is not a keo identity backup.');
+    if (o.v !== VERSION) throw bad('That backup was made by another version of keo (' + (typeof o.v === 'number' ? 'version ' + o.v : 'no version') + '), which this one does not read. Nothing was changed.');
+    var keys = Object.keys(o), i;
+    for (i = 0; i < keys.length; i++) if (MEMBERS.indexOf(keys[i]) < 0) throw bad('That backup holds something this version does not know (' + String(keys[i]).slice(0, 40) + '), so it was not used.');
+    for (i = 0; i < MEMBERS.length; i++) if (!Object.prototype.hasOwnProperty.call(o, MEMBERS[i])) throw bad('That backup is incomplete (it has no "' + MEMBERS[i] + '").');
+    if (!isoOk(o.madeAt) || !isoOk(o.createdAt)) throw bad('That backup has a date that is not a date.');
+    if (!labelOk(o.label)) throw bad('That backup has a name for the identity that cannot be used.');
+    if (typeof o.did !== 'string' || !kd.parseDid(o.did)) throw bad('That backup does not name a keo identity.');
+    if (typeof o.rpId !== 'string' || !o.rpId || o.rpId.length > 300) throw bad('That backup has a passkey address that cannot be used.');
+    if (!b64uBytes(o.credentialId) || o.credentialId.length > 1400) throw bad('That backup has a passkey that cannot be used.');
+    if (!b64uBytes(o.wrappedAccountSecret, WRAPPED_BYTES) || !b64uBytes(o.check, CHECK_BYTES)) throw bad('That backup\'s protected secret is damaged.');
+    if (!isPlain(o.inception) || !isPlain(o.sigs)) throw bad('That backup\'s identity record is damaged.');
+    if (!Array.isArray(o.events)) throw bad('That backup\'s log is damaged.');
+    if (o.events.length > EVENTS_MAX) throw bad('That backup\'s log is longer than this version reads.');
+    var log = { inception: o.inception, sigs: o.sigs, events: o.events };
+    var v = await kd.verifyLog(log, o.did);
+    if (!v.ok) throw bad('That backup\'s identity record does not check out: ' + v.error + '.');
+    var key = v.state.authority.keys.filter(function (k) { return k.id === o.credentialId; })[0];
+    if (!key) throw bad('The passkey in that backup is not one the identity lists, so it was not used.');
+    if (key.kind === 'phone') throw bad('That backup is for an identity held on a phone, which this cannot restore.');
+    if (key.rpId !== o.rpId) throw bad('That backup names a different place for its passkey than the identity itself does, so it was not used.');
+    if (v.state.authority.threshold !== 1) throw bad('That identity needs several passkeys, which this cannot restore yet.');
+    // o holds exactly the members above and each was checked: it is what the file said, and nothing else (a parsed object has only own, plain members)
+    return { backup: o, did: v.did, state: v.state };
+  }
+
+  return { FORMAT: FORMAT, VERSION: VERSION, MEMBERS: MEMBERS.slice(), TEXT_MAX: TEXT_MAX, EVENTS_MAX: EVENTS_MAX, WRAPPED_BYTES: WRAPPED_BYTES, CHECK_BYTES: CHECK_BYTES,
+    fromRecord: fromRecord, toText: toText, fileName: fileName, parse: parse };
+});
