@@ -105,7 +105,8 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
     });
     const center = (p) => [p.x + p.w / 2, p.y + p.h / 2];
     async function click(frame, name) {            // a real mouse click on the middle of the named piece
-      const s = await shown(frame), p = s.pieces[name];
+      let s, p;
+      for (let i = 0; i < 25 && !p; i++) { s = await shown(frame); p = s.pieces[name]; if (!p) await sleep(200); }
       if (!p) throw new Error('no piece ' + name);
       const off = await page.locator('#world').boundingBox(), [x, y] = center(p);
       await page.mouse.click(off.x + x, off.y + y);
