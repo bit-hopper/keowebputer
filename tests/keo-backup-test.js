@@ -37,7 +37,7 @@ const { makeIdentity, withDeviceEvent, strip, NOW } = require('./backup-fixtures
   const text = bk.toText(obj);
   ok('toText: JSON, members in the format\'s order, ends with a newline', text.endsWith('\n') && JSON.stringify(Object.keys(JSON.parse(text))) === JSON.stringify(bk.MEMBERS));
   const fn = bk.fileName(obj);
-  ok('fileName: keo-identity-<8 characters of the discovery key>-<day>.json, and not the label', /^keo-identity-[ybndrfg8ejkmcpqxot1uwisza345h769]{8}-2026-12-16\.json$/.test(fn) && fn.indexOf('Alice') < 0, fn);
+  ok('fileName: keo-identity-<8 characters of the discovery key>-<day>-<hhmmss in UTC>.json, and not the label', /^keo-identity-[ybndrfg8ejkmcpqxot1uwisza345h769]{8}-2026-12-16-093000\.json$/.test(fn) && fn.indexOf('Alice') < 0, fn);
   ok('the file holds no private member of any key (no "d")', (function walk(x) { if (Array.isArray(x)) return x.every(walk); if (x && typeof x === 'object') return Object.keys(x).every((k) => k !== 'd' && walk(x[k])); return true; })(JSON.parse(text)));
 
   // ================================================================ what is accepted

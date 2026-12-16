@@ -187,12 +187,18 @@ const delta = (a, b) => JSON.stringify({ create: b.create - a.create, get: b.get
     st = await waitDialog(frame, 2);
     check('new identity: the dialog offers it', await clickNamed(frame, 'newIdentityBtn', 0));
     await sleep(2500);
+    // the create window begins with the backup folder step: skip it (the folder itself is tests/keo-backupstep-ui-test.js), then the form
+    check('new identity: the window begins with the backup step, and Skip then "Skip without a backup" lead to the form', await clickNamed(frame, 'bkSkip', 0) && (await sleep(800), await clickNamed(frame, 'bkSkipAnyway', 0)));
+    await sleep(1500);
     const c2 = await creds(page);
     await frame.evaluate(() => {
       const hits = []; (function walk(m) { if (m.name === 'labelInput') hits.push(m); (m.submorphs || []).forEach(walk); })($world);
       hits[0].setTextString('Ola');
     });
     check('new identity: the create button was pressed', await clickNamed(frame, 'registerBtn', 0));
+    // the window says what was made (and that no backup was), and Continue opens the new identity's page
+    for (let i = 0; i < 60 && !(await frame.evaluate(() => { let h = false; (function walk(m) { if (m.name === 'bkDoneContinue') h = true; (m.submorphs || []).forEach(walk); })($world); return h; })); i++) await sleep(500);
+    check('new identity: the window says it was made and Continue opens its page', await clickNamed(frame, 'bkDoneContinue', 0));
     frame = await waitForWorld(page, 'homestar', 'Ola');
     check('new identity: two passkey prompts (create, sign the inception) and a session on the home page', delta(c2, await creds(page)) === '{"create":1,"get":1}' && (await keoCall(frame, 'session.current')).r.label === 'Ola', { c2, c3: await creds(page) });
     await page.screenshot({ path: path.join(WORK, 'gate-new-identity.png') });

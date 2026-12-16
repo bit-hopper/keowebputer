@@ -131,15 +131,19 @@ async function waitForWorld(page) {
         const d = lively.BuildSpec('lively.identity.RegisterDialog').createMorph();
         d.openInWorldCenter();
         window.__dlg = d;
-        setTimeout(() => res({ local: d._isLocal, hasLabel: !!d.get('labelInput'), hasHandle: !!d.get('handleInput'), btn: d.get('registerBtn') && d.get('registerBtn').getLabel && d.get('registerBtn').getLabel(), title: d.getTitle && d.getTitle() }), 500);
+        setTimeout(() => res({ local: d._isLocal, step1: !!d.get('bkChoose') && !!d.get('bkSkip'), hasLabel: !!d.get('labelInput'), hasHandle: !!d.get('handleInput'), btn: d.get('registerBtn') && d.get('registerBtn').getLabel && d.get('registerBtn').getLabel(), title: d.getTitle && d.getTitle() }), 500);
       });
     }));
-    check('dialog: inside keo it shows the local form (a label, no handle)', dlg.local === true && dlg.hasLabel === true && dlg.hasHandle === false, dlg);
+    check('dialog: inside keo it begins with the backup folder step (a choose button and a skip, no label yet, no handle)', dlg.local === true && dlg.step1 === true && dlg.hasLabel === false && dlg.hasHandle === false, dlg);
+    await frame.evaluate(() => { window.__dlg._bkSkipAnyway(); });
+    await sleep(500);
+    const form = await frame.evaluate(() => ({ hasLabel: !!window.__dlg.get('labelInput'), hasHandle: !!window.__dlg.get('handleInput') }));
+    check('dialog: after "Skip without a backup" it shows the local form (a label, no handle)', form.hasLabel === true && form.hasHandle === false, form);
     await page.screenshot({ path: path.join(WORK, 'identity-dialog-form.png') });
     await frame.evaluate(() => { window.__dlg.get('labelInput').setTextString('Dialog made'); window.__dlg.register(); });
-    let status = '';
-    for (let i = 0; i < 40; i++) { await sleep(500); status = await frame.evaluate(() => window.__dlg.get('statusText').textString); if (/Created|Could not/.test(status)) break; }
-    check('dialog: creating through it reports the identity on this device', /^Created Dialog made \(keo:[A-Za-z0-9_-]{4}…[A-Za-z0-9_-]{4}\) on this device\./.test(status) && /Not recoverable yet/.test(status), status);
+    let status = '', note = '';
+    for (let i = 0; i < 40; i++) { await sleep(500); const r = await frame.evaluate(() => { const l = window.__dlg.get('bkDoneLead'), n = window.__dlg.get('bkDoneNote'), e = window.__dlg.get('statusText'); return { lead: l ? l.textString : '', note: n ? n.textString : '', err: e ? e.textString : '' }; }); status = r.lead || r.err; note = r.note; if (/Created|Could not/.test(status)) break; }
+    check('dialog: creating through it reports the identity on this device', /^Created Dialog made \(keo:[A-Za-z0-9_-]{4}…[A-Za-z0-9_-]{4}\) on this device\./.test(status) && /Not recoverable yet/.test(note), { status, note });
     await page.screenshot({ path: path.join(WORK, 'identity-dialog-created.png') });
     const l3 = await frame.evaluate(() => new Promise((res) => lively.identity.localIdentity.list((e, r) => res(e ? { err: e.message } : r))));
     check('list: three identities with distinct DIDs and distinct discovery keys', Array.isArray(l3) && l3.length === 3 && new Set(l3.map((x) => x.did)).size === 3 && new Set(l3.map((x) => x.did.split(':')[2])).size === 3, l3);

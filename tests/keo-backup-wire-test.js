@@ -33,7 +33,12 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
   const html = fs.readFileSync(path.join(EXT, 'start.html'), 'utf8'), at = (f) => html.indexOf('<script src="' + f + '"></script>');
   check('start.html loads it after keo-did.js and before keo-identity.js', at('keo-backup.js') > at('keo-did.js') && at('keo-did.js') > 0 && at('keo-backup.js') < at('keo-identity.js'));
   const shellJs = fs.readFileSync(path.join(EXT, 'shell.js'), 'utf8');
-  check('no bridge op in the shell names the backup (the world cannot ask for the file or put one back)', !/exportBackup|importBackup|backupPreview|keoBackup/.test(shellJs));
+  // The shell now calls exportBackup itself, once, when an identity has just been made (the first copy: see keo-backupdest-wire-test.js). That is the only mention.
+  // What must still be true is that the world cannot ask for the FILE or put one back: no op is named for it, and nothing reads or restores one.
+  const opNames = Array.from(shellJs.matchAll(/^    '([a-zA-Z.]+)': function/gm)).map((m) => m[1]);
+  check('no bridge op in the shell hands out, reads, previews or restores a backup file (the ops about backups are the folder\'s state and choice only)',
+    opNames.length > 20 && !opNames.some((n) => /backup|restore/i.test(n) && n !== 'backup.state' && n !== 'backup.pick') && !/importBackup|backupPreview|keoBackup\b/.test(shellJs), opNames.filter((n) => /backup|restore/i.test(n)));
+  check('the shell calls exportBackup in exactly one place, the first copy after an identity is made', (shellJs.match(/exportBackup/g) || []).length === 1 && /afterCreate\(out\.did, mode, function \(x\) \{ return window\.keoIdentity\.exportBackup\(x\); \}\)/.test(shellJs));
 
   const ctx = await chromium.launchPersistentContext(path.join(WORK, 'profile-bkw'), Object.assign({ headless, viewport: { width: 1100, height: 760 },
     args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--host-resolver-rules=MAP localhost ~NOTFOUND, MAP 127.0.0.1 ~NOTFOUND'] }, headless ? { channel: 'chromium' } : {}));
@@ -120,7 +125,7 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
     const text = ex.r && ex.r.text;
     const fileObj = text ? JSON.parse(text) : {};
     check('the file has exactly the thirteen members, in order', JSON.stringify(Object.keys(fileObj)) === JSON.stringify(bkNode.MEMBERS), Object.keys(fileObj));
-    check('the file name is keo-identity-<8>-<day>.json and has no label', /^keo-identity-[a-z0-9]{8}-\d{4}-\d{2}-\d{2}\.json$/.test(ex.r.name) && ex.r.name.indexOf('Alice') < 0, ex.r.name);
+    check('the file name is keo-identity-<8>-<day>-<hhmmss>.json and has no label', /^keo-identity-[a-z0-9]{8}-\d{4}-\d{2}-\d{2}-\d{6}\.json$/.test(ex.r.name) && ex.r.name.indexOf('Alice') < 0, ex.r.name);
     check('the file holds no private member of a key, no device key and no discovery key', !/"d":|deviceKey|discoveryKey|privateKey/.test(text), text.slice(0, 120));
     check('the wrapped secret is 40 bytes and the check value 32', kdNode.unb64u(fileObj.wrappedAccountSecret).length === 40 && kdNode.unb64u(fileObj.check).length === 32);
     check('the file names this origin as the passkey\'s address', fileObj.rpId === ORIGIN, fileObj.rpId);

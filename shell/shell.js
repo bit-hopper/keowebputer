@@ -199,7 +199,26 @@
     // Local identities (keo-identity.js). The world passes plain data and gets plain data back; the
     // passkey ceremonies, the account secret and the keys never leave this page. Each op names its fields explicitly so a
     // hostile world cannot reach anything the identity module does not expose.
-    'identity.create': function (a) { return window.keoIdentity.create({ label: a.label }); },
+    // Making an identity also saves its first backup copy, as the person chose in the window before it: 'folder' (the folder chosen with backup.pick), 'download' (the
+    // browser's downloads) or anything else for none. A copy that could not be saved never undoes the identity: the answer says so in `backup`.
+    'identity.create': function (a) {
+      var mode = a && (a.backup === 'folder' || a.backup === 'download') ? a.backup : 'skip';
+      return window.keoIdentity.create({ label: a.label }).then(function (out) {
+        return window.keoBackupDest.afterCreate(out.did, mode, function (x) { return window.keoIdentity.exportBackup(x); }).then(function (b) { out.backup = b; return out; });
+      });
+    },
+    // The folder the backup goes to. The world can only ASK for it to be chosen: this page puts its own question first (the browser's folder chooser needs a click this page
+    // sees, and the person should know who asked), and the answer is the folder's NAME, never a handle or a path. `state` is { folder, lost }: see keo-backupdest.js.
+    'backup.state': function () { return window.keoBackupDest.state(); },
+    'backup.pick': function () {
+      return window.keoConfirm.ask({
+        title: 'Choose a folder for your backup?', yes: 'Choose folder …', no: 'Cancel', safe: true,
+        text: 'The world you are in asked for this. keo will ask the browser to show its folder chooser, and will keep a copy of your identity\'s backup file in the folder you choose. If you did not just press Choose folder, press Cancel.'
+      }).then(function (yes) {
+        if (!yes) throw new Error('No folder was chosen: it was not confirmed.');
+        return window.keoBackupDest.pick();
+      });
+    },
     'identity.list': function () { return window.keoIdentity.list(); },
     'identity.rename': function (a) { return window.keoIdentity.rename({ did: a.did, label: a.label }); },
     // Removing an identity destroys its key for good, so the world can only ASK: this page puts the question to the person (worded

@@ -64,10 +64,13 @@
     return JSON.stringify(o, null, 2) + '\n';
   }
 
-  // A short name for the file that does not carry the label (a label is the person's own word): the start of the identity's discovery key and the day.
+  // A short name for the file that does not carry the label (a label is the person's own word): the start of the identity's discovery key, then the day and the
+  // time to the second, in UTC (madeAt is in UTC, and a name that changed with the clock's time zone would not be the same name from two machines). The time is there
+  // so that two copies made on one day do not take the same name.
   function fileName(obj) {
-    var p = kd.parseDid(obj.did);
-    return 'keo-identity-' + (p && p.dk ? p.dk.slice(0, 8) : 'backup') + '-' + String(obj.madeAt).slice(0, 10) + '.json';
+    var p = kd.parseDid(obj.did), m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(String(obj.madeAt));
+    var when = m ? m[1] + '-' + m[2] + m[3] + m[4] : String(obj.madeAt).slice(0, 10);
+    return 'keo-identity-' + (p && p.dk ? p.dk.slice(0, 8) : 'backup') + '-' + when + '.json';
   }
 
   // The reader. `text` is what the file holds. Resolves to { backup, did, state } where `backup` is the checked file and `state` is the log folded
