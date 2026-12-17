@@ -250,6 +250,93 @@
         });
       });
     },
+    // The Backup tab of the Settings window (kernel BackupTab, over LocalIdentity). All of them are about the identity that is signed in; none asks the passkey; the world gets
+    // sentences, times, counts, a folder NAME and the names of this identity's own copy files, never a handle, a path, a DID or a file's contents.
+    //   backup.overview -> { kind, folder, lastCopy, count, more, copies: [{ name, at, dayOnly, bytes }], text, downloadedAt }     see keoBackupDest.overview
+    //   backup.allow    -> { folder, lost }     ONE question, then the browser's own OK to use the folder again (the click on the question's button is the click it wants)
+    //   backup.download -> { name, folder }     ONE question, then one of this identity's copies in the folder is handed to the browser's downloads
+    //   backup.file     -> { name }             ONE question, then a fresh backup file made now is handed to the browser's downloads (no folder needed)
+    'backup.overview': function () {
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        return window.keoIdentity.eventCount({ did: s.did }).then(function (n) { return window.keoBackupDest.overview(s.did, n); });
+      });
+    },
+    'backup.allow': function () {
+      return window.keoBackupDest.state().then(function (st) {
+        var name = st.folder || st.lost;
+        if (!name) throw new Error('No backup folder is chosen.');
+        return window.keoConfirm.ask({
+          title: 'Let keo use ' + name + ' again?', yes: 'Allow', no: 'Cancel', safe: true,
+          text: 'The world you are in asked for this. The browser lets a page use a folder only for a while, and keo needs its OK again to save and list backup copies in ' + name + '. keo will ask the browser now. If you did not just press Allow, press Cancel.'
+        }).then(function (yes) {
+          if (!yes) throw new Error('Not allowed: it was not confirmed.');
+          return window.keoBackupDest.allow();
+        });
+      });
+    },
+    'backup.download': function (a) {
+      var name = a && a.name;
+      if (typeof name !== 'string' || !name || name.length > 255) return Promise.reject(new Error('Choose one of the copies.'));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        if (!window.keoBackupDest.ownName(s.did, name)) throw new Error('That is not one of this identity\'s backup copies.');
+        return window.keoBackupDest.state().then(function (st) {
+          var folder = st.folder || st.lost;
+          if (!folder) throw new Error('No backup folder is chosen.');
+          return window.keoConfirm.ask({
+            title: 'Download this backup copy?', yes: 'Download', no: 'Cancel', safe: true,
+            text: 'The world you are in asked for this. keo will hand your browser the file ' + name + ' from the folder ' + folder + ', which goes to your browser\'s downloads. The file is no use without your passkey, but it names your identity and its devices, so keep it somewhere private. If you did not just press Download, press Cancel.'
+          }).then(function (yes) {
+            if (!yes) throw new Error('Not downloaded: it was not confirmed.');
+            return window.keoBackupDest.downloadCopy(s.did, name);
+          });
+        });
+      });
+    },
+    'backup.file': function () {
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        return window.keoConfirm.ask({
+          title: 'Download a backup file?', yes: 'Download', no: 'Cancel', safe: true,
+          text: 'The world you are in asked for this. keo will make a backup file of your identity now and hand it to your browser\'s downloads. keo cannot see afterwards where it went. The file is no use without your passkey, but it names your identity and its devices, so keep it somewhere private. If you did not just press Download, press Cancel.'
+        }).then(function (yes) {
+          if (!yes) throw new Error('Not downloaded: it was not confirmed.');
+          return window.keoBackupDest.saveFile(s.did, exportCopy);
+        });
+      });
+    },
+    // Bringing an identity back from a backup (kernel RestoreDialog, reached from the sign-in window). The texts of the files stay in this page under opaque ids (keo-restore.js);
+    // the world gets words, times, counts and those ids.
+    //   restore.pick    { source: 'folder' | 'file' } -> { source, folder, file, groups: [{ label, copies: [{ id, madeAt, events, bytes, name }] }], refused: [{ name, error }], more }
+    //                   ONE question, then the browser's chooser; the files are read and checked, nothing is written and no passkey is asked
+    //   restore.preview { id } -> { label, createdAt, madeAt, events, alreadyHere, problem, words, folder }
+    //   restore.run     { id } -> { label, events, folder, adopted }     ONE question, then the passkey ONCE; does not sign in
+    //   restore.forget  {}      -> true     lets go of what was read
+    'restore.pick': function (a) {
+      var source = a && a.source;
+      if (source !== 'folder' && source !== 'file') return Promise.reject(new Error('Choose a folder or a file.'));
+      return window.keoConfirm.ask({
+        title: source === 'folder' ? 'Look in a folder for a backup?' : 'Open a backup file?', yes: source === 'folder' ? 'Choose folder …' : 'Choose file …', no: 'Cancel', safe: true,
+        text: 'The world you are in asked for this. keo will ask the browser to show its ' + source + ' chooser, then read ' + (source === 'folder' ? 'the keo backup files in the folder you choose' : 'the file you choose') + ' to see what it holds. Nothing is changed and no passkey is asked yet.' +
+          (source === 'folder' ? ' keo will also ask the browser to let it write there, so that the folder can be kept for your new backup copies.' : '') + ' If you did not just press the button, press Cancel.'
+      }).then(function (yes) {
+        if (!yes) throw new Error('Nothing was chosen: it was not confirmed.');
+        return window.keoRestore.pick(source);
+      });
+    },
+    'restore.preview': function (a) { return window.keoRestore.preview(String(a && a.id)); },
+    'restore.run': function (a) {
+      var d = window.keoRestore.describe(String(a && a.id));
+      return window.keoConfirm.ask({
+        title: 'Restore ' + d.label + ' on this webputer?', yes: 'Restore', no: 'Cancel', safe: true,
+        text: 'The world you are in asked for this. keo will bring the identity ' + d.label + ' back from the backup made ' + new Date(d.madeAt).toLocaleString() + '. Your passkey is asked once. keo makes a new key for this webputer and records it in the identity\'s history; the old keys stay listed there. If you did not just press Restore, press Cancel.'
+      }).then(function (yes) {
+        if (!yes) throw new Error('Not restored: it was not confirmed.');
+        return window.keoRestore.run(String(a && a.id));
+      });
+    },
+    'restore.forget': function () { return window.keoRestore.forget(); },
     'identity.list': function () { return window.keoIdentity.list(); },
     'identity.rename': function (a) { return window.keoIdentity.rename({ did: a.did, label: a.label }); },
     // Removing an identity destroys its key for good, so the world can only ASK: this page puts the question to the person (worded

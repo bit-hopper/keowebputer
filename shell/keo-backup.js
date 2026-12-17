@@ -73,6 +73,24 @@
     return 'keo-identity-' + (p && p.dk ? p.dk.slice(0, 8) : 'backup') + '-' + when + '.json';
   }
 
+  // The first part of every name fileName makes for this identity, so the files of one identity in a folder can be told from another's without opening them.
+  function namePrefix(did) {
+    var p = kd.parseDid(did);
+    return 'keo-identity-' + (p && p.dk ? p.dk.slice(0, 8) : 'backup') + '-';
+  }
+
+  // What a file NAME says, for listing a folder without opening its files; null for a name that is not one of ours. It is only a name: a file given such a name by hand is
+  // listed, and the reader (parse) is what decides whether it is a backup. { who: the identity's short part, at: the time in the name as an ISO date (UTC), dayOnly: the
+  // name has no time (the first names did not), n: the number a taken name got (-2, -3 ...; 1 for none) }.
+  var NAME_RE = /^keo-identity-([A-Za-z0-9]{1,16})-(\d{4})-(\d{2})-(\d{2})(?:-(\d{2})(\d{2})(\d{2}))?(?:-(\d{1,3}))?\.json$/;
+  function parseName(name) {
+    var m = typeof name === 'string' && name.length <= 255 ? NAME_RE.exec(name) : null;
+    if (!m) return null;
+    var dayOnly = m[5] === undefined, t = Date.UTC(+m[2], +m[3] - 1, +m[4], dayOnly ? 0 : +m[5], dayOnly ? 0 : +m[6], dayOnly ? 0 : +m[7]), d = new Date(t);
+    if (!(t > 0) || d.getUTCFullYear() !== +m[2] || d.getUTCMonth() !== +m[3] - 1 || d.getUTCDate() !== +m[4] || (!dayOnly && (d.getUTCHours() !== +m[5] || d.getUTCMinutes() !== +m[6] || d.getUTCSeconds() !== +m[7]))) return null;
+    return { who: m[1], at: d.toISOString(), dayOnly: dayOnly, n: m[8] === undefined ? 1 : +m[8] };
+  }
+
   // The reader. `text` is what the file holds. Resolves to { backup, did, state } where `backup` is the checked file and `state` is the log folded
   // (keo-did.js verifyLog), or throws an Error whose message is a sentence for the person. Reads no storage and asks for no passkey.
   async function parse(text) {
@@ -108,5 +126,5 @@
   }
 
   return { FORMAT: FORMAT, VERSION: VERSION, MEMBERS: MEMBERS.slice(), TEXT_MAX: TEXT_MAX, EVENTS_MAX: EVENTS_MAX, WRAPPED_BYTES: WRAPPED_BYTES, CHECK_BYTES: CHECK_BYTES,
-    fromRecord: fromRecord, toText: toText, fileName: fileName, parse: parse };
+    fromRecord: fromRecord, toText: toText, fileName: fileName, namePrefix: namePrefix, parseName: parseName, parse: parse };
 });
