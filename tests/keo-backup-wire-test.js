@@ -33,12 +33,12 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
   const html = fs.readFileSync(path.join(EXT, 'start.html'), 'utf8'), at = (f) => html.indexOf('<script src="' + f + '"></script>');
   check('start.html loads it after keo-did.js and before keo-identity.js', at('keo-backup.js') > at('keo-did.js') && at('keo-did.js') > 0 && at('keo-backup.js') < at('keo-identity.js'));
   const shellJs = fs.readFileSync(path.join(EXT, 'shell.js'), 'utf8');
-  // The shell now calls exportBackup itself, once, when an identity has just been made (the first copy: see keo-backupdest-wire-test.js). That is the only mention.
+  // The shell calls exportBackup itself in one helper, for the copies it writes to the chosen folder (when an identity is made, when its log grows, on Back up now: see keo-backupdest-wire-test.js and keo-backupchange-wire-test.js). That is the only mention.
   // What must still be true is that the world cannot ask for the FILE or put one back: no op is named for it, and nothing reads or restores one.
   const opNames = Array.from(shellJs.matchAll(/^    '([a-zA-Z.]+)': function/gm)).map((m) => m[1]);
-  check('no bridge op in the shell hands out, reads, previews or restores a backup file (the ops about backups are the folder\'s state and choice only)',
-    opNames.length > 20 && !opNames.some((n) => /backup|restore/i.test(n) && n !== 'backup.state' && n !== 'backup.pick') && !/importBackup|backupPreview|keoBackup\b/.test(shellJs), opNames.filter((n) => /backup|restore/i.test(n)));
-  check('the shell calls exportBackup in exactly one place, the first copy after an identity is made', (shellJs.match(/exportBackup/g) || []).length === 1 && /afterCreate\(out\.did, mode, function \(x\) \{ return window\.keoIdentity\.exportBackup\(x\); \}\)/.test(shellJs));
+  check('no bridge op in the shell hands out, reads, previews or restores a backup file (the ops about backups are the folder\'s state and choice, the notice that a copy is owed, and Back up now)',
+    opNames.length > 20 && !opNames.some((n) => /backup|restore/i.test(n) && n !== 'backup.state' && n !== 'backup.pick' && n !== 'backup.notice' && n !== 'backup.now') && !/importBackup|backupPreview|keoBackup\b/.test(shellJs), opNames.filter((n) => /backup|restore/i.test(n)));
+  check('the shell calls exportBackup in exactly one place, a helper (exportCopy) used for the copies keoBackupDest writes: when an identity is made, when its log grows, on Back up now', (shellJs.match(/exportBackup/g) || []).length === 1 && /function exportCopy\(x\) \{ return window\.keoIdentity\.exportBackup\(x\); \}/.test(shellJs) && /afterCreate\(out\.did, mode, exportCopy\)/.test(shellJs) && /copyNow\(s\.did, exportCopy, true\)/.test(shellJs) && /afterChange\(did, why, exporter\)/.test(shellJs));
 
   const ctx = await chromium.launchPersistentContext(path.join(WORK, 'profile-bkw'), Object.assign({ headless, viewport: { width: 1100, height: 760 },
     args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--host-resolver-rules=MAP localhost ~NOTFOUND, MAP 127.0.0.1 ~NOTFOUND'] }, headless ? { channel: 'chromium' } : {}));

@@ -325,6 +325,21 @@
   var endListeners = [];
   function onEnd(fn) { endListeners.push(fn); }
 
+  // Code in THIS page (the backup copies) asks to be told when a log kept here has just got longer: `fn(did, kind)` where kind is 'device' (a device was linked) or
+  // 'mailkey'. Called after the log is written, never for a rename (the log did not change), never for an identity made or put back (those have their own paths),
+  // and never holding up the caller: a listener that throws or answers late changes nothing here. A page that wants its answer keeps its own promise.
+  var logListeners = [];
+  function onLogGrew(fn) { logListeners.push(fn); }
+  function logGrew(did, kind) { logListeners.forEach(function (fn) { try { Promise.resolve(fn(did, kind)).catch(function () {}); } catch (e) {} }); }
+  // How many events the signed-in identity's kept log holds (the inception is not counted). For code in THIS page only.
+  async function eventCount(args) {
+    var did = String(args && args.did);
+    if (!session || session.info.did !== did) throw new Error('Sign in as this identity first.');
+    var rec = await dbGet(did);
+    if (!rec) throw new Error('This identity is no longer on this device.');
+    return (rec.events || []).length;
+  }
+
   function endSession() {
     if (session) {
       if (session.timer) clearTimeout(session.timer);
@@ -790,6 +805,7 @@
     if (theirs.length <= mine.length) return summary(rec);
     rec.events = theirs;
     await dbPut(rec);
+    logGrew(rec.did, 'device');
     return summary(rec);
   }
 
@@ -1003,6 +1019,7 @@
     if (!v.ok) throw new Error('The log with the mail key does not verify: ' + v.error);
     if (!v.state.encryption || v.state.encryption.key !== entry.key) throw new Error('The log did not take the mail key that was made.');
     await dbAppendEvent(did, events.length, item);
+    logGrew(did, 'mailkey');
     return { v: 1, published: true, version: entry.version, seq: ev.seq, time: ev.time, event: ev, diag: diag };
   }
 
@@ -1103,7 +1120,7 @@
 
   window.keoIdentity = { create: create, list: list, rename: rename, remove: remove, signIn: signIn, current: current,
     exportBackup: exportBackup, backupPreview: backupPreview, importBackup: importBackup,
-    signOut: signOut, onEnd: onEnd, resume: resume, sessionWorldKey: sessionWorldKey, place: place, setPlace: setPlace, deviceProof: deviceProof, signWithDevice: signWithDevice, hostCertificate: hostCertificate,
+    signOut: signOut, onEnd: onEnd, onLogGrew: onLogGrew, eventCount: eventCount, resume: resume, sessionWorldKey: sessionWorldKey, place: place, setPlace: setPlace, deviceProof: deviceProof, signWithDevice: signWithDevice, hostCertificate: hostCertificate,
     enrollRequest: enrollRequest, enrollWordsMatch: enrollWordsMatch, enrollCancel: enrollCancel, enrollGrant: enrollGrant, enrollPreview: enrollPreview, enrollComplete: enrollComplete, enrollAccept: enrollAccept,
     mailKeyState: mailKeyState, publishMailKey: publishMailKey, groupKeys: groupKeys, whenGroupKeys: whenGroupKeys, approveGroupKeys: approveGroupKeys };
 })();

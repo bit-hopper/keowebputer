@@ -11,6 +11,11 @@
 //     deletes anything.
 //   - `afterCreate`: what happens when an identity has just been made: the first copy goes to the folder, or is handed to the browser's downloads, or nothing, as the
 //     person chose. It never throws: a failure is a sentence in the answer, because the identity already exists by then.
+//   - what is remembered per identity (key `copy:<did>`, plain, not sealed: a count and a flag, nothing of the identity): how many events its log held when the last copy
+//     went to the folder, and whether a copy is OWED. A copy is made when the log grows (`afterChange`, called by the page's own code, never by a timer) and when the
+//     person presses Back up now (`copyNow`). A copy that could not be written leaves `owed` set with the reason, and `status` says so until one is written: a copy
+//     owed is never dropped silently. A copy made by download is not tracked (keo cannot see where it went), so nothing is ever owed for it.
+//   - nothing here deletes a copy, and nothing here writes on a clock.
 // What a copy holds is keo-backup.js's business (keo-identity.js exportBackup makes the text); this file only puts text somewhere.
 //
 // Not shown by anything here: that a real folder chooser works from a click that came from the world frame (the shell asks first, so the click is its own), whether a
@@ -99,7 +104,26 @@
       return { folder: folder, name: used };
     }
 
-    // exporter({ did }) -> { text, name }; mode: 'folder', 'download' or anything else (nothing is saved).
+    // What is kept per identity. `did` is only ever a key here (the page's own DIDs); a record that is not of this shape reads as no record.
+    function copyKey(did) { return 'copy:' + String(did); }
+    function cleanCopy(r) {
+      if (!r || typeof r !== 'object') return null;
+      var n = r.events;
+      if (n !== Math.floor(n) || n < 0 || n > 1e9) return null;   // a count that is not a whole number (text, a fraction, nothing) is never equal to its floor
+      return { events: n, at: typeof r.at === 'string' ? r.at.slice(0, 40) : null, name: typeof r.name === 'string' ? r.name.slice(0, 160) : null,
+        owed: r.owed === true, why: typeof r.why === 'string' ? r.why.slice(0, 200) : null, error: typeof r.error === 'string' ? r.error.slice(0, 200) : null };
+    }
+    async function copyOf(did) { try { return cleanCopy(await backend.get(copyKey(did))); } catch (e) { return null; } }
+    function eventsOf(file) { return typeof file.events === 'number' ? file.events : null; }
+
+    // The folder took a copy: remember how long the log was, and that nothing is owed.
+    async function noted(did, file, r) {
+      var n = eventsOf(file);
+      if (n === null) return;
+      await backend.put(copyKey(did), { events: n, at: new Date().toISOString(), name: r.name, owed: false, why: null, error: null });
+    }
+
+    // exporter({ did }) -> { text, name, events }; mode: 'folder', 'download' or anything else (nothing is saved).
     async function afterCreate(did, mode, exporter) {
       mode = mode === 'folder' || mode === 'download' ? mode : 'skip';
       if (mode === 'skip') return { mode: 'skip', saved: false };
@@ -107,13 +131,73 @@
         var file = await exporter({ did: did });
         if (mode === 'download') { await download(file.name, file.text); return { mode: 'download', saved: true, name: file.name }; }
         var r = await writeCopy({ name: file.name, text: file.text });
+        try { await noted(did, file, r); } catch (e) { /* the copy is written; only the note of it is missing, and status then says no copy is known */ }
         return { mode: 'folder', saved: true, folder: r.folder, name: r.name };
       } catch (e) {
         return { mode: mode, saved: false, error: sentence(e) };
       }
     }
 
-    return { state: state, pick: pick, writeCopy: writeCopy, afterCreate: afterCreate };
+    // The identity's log has just grown (`why` is the page's own sentence, e.g. 'A device was linked after your last copy.'). When a folder is chosen: mark a copy as owed
+    // FIRST (so nothing is lost if the write never finishes), then try to write it; success clears the mark, a failure keeps it with the reason. With no folder chosen
+    // there is nowhere to write and nothing is owed. Never throws.
+    async function afterChange(did, why, exporter) {
+      try {
+        var st = await state();
+        if (!st.folder && !st.lost) return { tracked: false, saved: false };
+        var before = await copyOf(did);
+        var base = { events: before ? before.events : 0, at: before ? before.at : null, name: before ? before.name : null };
+        var reason = typeof why === 'string' && why ? why.slice(0, 200) : 'Your identity changed after your last backup copy.';
+        await backend.put(copyKey(did), Object.assign({}, base, { owed: true, why: reason, error: null }));
+        try {
+          var file = await exporter({ did: did });
+          var r = await writeCopy({ name: file.name, text: file.text });
+          await noted(did, file, r);
+          return { tracked: true, saved: true, folder: r.folder, name: r.name };
+        } catch (e) {
+          var msg = sentence(e);
+          // `silent`: the page's own words that the copy could not be made NOW for a reason that will not be true later (nobody signed in): the reason stays, the error is not kept
+          try { await backend.put(copyKey(did), Object.assign({}, base, { owed: true, why: reason, error: e && e.silent === true ? null : msg })); } catch (e2) { /* the mark made above stays */ }
+          return { tracked: true, saved: false, error: msg };
+        }
+      } catch (e) {
+        return { tracked: false, saved: false, error: sentence(e) };
+      }
+    }
+
+    // Back up now, asked for by the person (the page puts its own question first; `allow` says the person has just said yes to it, which is the click the browser wants
+    // before it lets a folder be written again). Writes a copy even if nothing changed. Throws a sentence; nothing is marked as owed by a failure here.
+    async function copyNow(did, exporter, allow) {
+      var rec = await held();
+      if (!rec) throw new Error('No backup folder is chosen.');
+      if (allow && !(await writable(rec.handle))) {
+        var ok = false;
+        try { ok = typeof rec.handle.requestPermission === 'function' && (await rec.handle.requestPermission({ mode: 'readwrite' })) === 'granted'; } catch (e) { ok = false; }
+        if (!ok) throw new Error('The browser did not let keo write to ' + (plainName(rec.handle) || 'the folder') + '. Choose the folder again.');
+      }
+      var file = await exporter({ did: did });
+      var r = await writeCopy({ name: file.name, text: file.text });
+      try { await noted(did, file, r); } catch (e) { /* see afterCreate */ }
+      return { folder: r.folder, name: r.name, events: eventsOf(file) };
+    }
+
+    // What the person is told about this identity's copies, for the notice and the Backup window. `events` is how many events the log holds now.
+    // { tracked, folder, lost, owed, text, needsOk }: `tracked` false when no folder is chosen (nothing to be owed). `owed` is true when a copy was marked owed, when
+    // the log is longer than it was at the last copy (a growth nobody was told of), or when this identity has no copy in the folder at all.
+    async function status(did, events) {
+      var st = await state();
+      if (!st.folder && !st.lost) return { tracked: false, folder: null, lost: null, owed: false, text: null, needsOk: false };
+      var name = st.folder || st.lost, rec = await copyOf(did), why = null;
+      if (!rec) why = 'Your identity has no backup copy in ' + name + ' yet.';
+      else if (rec.owed) why = rec.why || 'Your identity changed after your last backup copy.';
+      else if (typeof events === 'number' && events > rec.events) why = 'Your identity changed after your last backup copy.';
+      var text = why;
+      if (why && st.lost) text = why + ' keo needs your OK to write to ' + name + ' again.';
+      else if (why && rec && rec.error) text = why + ' ' + rec.error;
+      return { tracked: true, folder: st.folder, lost: st.lost, owed: !!why, text: text, needsOk: !!(why && st.lost), lastCopy: rec ? rec.at : null, lastEvents: rec ? rec.events : null };
+    }
+
+    return { state: state, pick: pick, writeCopy: writeCopy, afterCreate: afterCreate, afterChange: afterChange, copyNow: copyNow, status: status };
   }
 
   var api = { create: create, TEXT_MAX: TEXT_MAX };

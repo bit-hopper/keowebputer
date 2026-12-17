@@ -134,6 +134,8 @@
   // the world in this page react (and take its reactions back) in that one constellation until the session ends; a "no" is remembered by keo-confirm.js like any other and grants nothing.
   // The memory holds only a session id and an address, is never given to the world, and is dropped by sign-out (the line that resets the shell's pieces, below).
   var reactGranted = {};
+  // The one place the shell asks keo-identity.js for an identity's backup file: for the copies keoBackupDest writes (when an identity is made, when its log grows, on Back up now).
+  function exportCopy(x) { return window.keoIdentity.exportBackup(x); }
   function reactKey(sid, address) { return sid + '|' + address; }
 
   function cxApprove(own) {
@@ -204,7 +206,7 @@
     'identity.create': function (a) {
       var mode = a && (a.backup === 'folder' || a.backup === 'download') ? a.backup : 'skip';
       return window.keoIdentity.create({ label: a.label }).then(function (out) {
-        return window.keoBackupDest.afterCreate(out.did, mode, function (x) { return window.keoIdentity.exportBackup(x); }).then(function (b) { out.backup = b; return out; });
+        return window.keoBackupDest.afterCreate(out.did, mode, exportCopy).then(function (b) { out.backup = b; return out; });
       });
     },
     // The folder the backup goes to. The world can only ASK for it to be chosen: this page puts its own question first (the browser's folder chooser needs a click this page
@@ -217,6 +219,35 @@
       }).then(function (yes) {
         if (!yes) throw new Error('No folder was chosen: it was not confirmed.');
         return window.keoBackupDest.pick();
+      });
+    },
+    // The notice that a backup copy is owed, and Back up now. Both are about the identity that is signed in and are ordinary reads and one question: no passkey is asked, and
+    // the world gets sentences and a folder NAME, never a handle, a path, a DID or a file's contents.
+    //   backup.notice -> { show, text, needsOk, folder }   `show` only when a folder is chosen and a copy is owed (see keoBackupDest.status); nothing for a signed-out page
+    //   backup.now    -> { folder, name, events }          ONE question, then one more copy in the folder (written even when nothing changed); when the browser wants the
+    //                                                       person's OK to write there again, the question says so and the click on it is that OK
+    'backup.notice': function () {
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) return { show: false, text: null, needsOk: false, folder: null };
+        return window.keoIdentity.eventCount({ did: s.did }).then(function (n) { return window.keoBackupDest.status(s.did, n); }).then(function (st) {
+          return { show: st.owed === true, text: st.owed ? st.text : null, needsOk: st.owed === true && st.needsOk === true, folder: st.folder || st.lost || null };
+        });
+      });
+    },
+    'backup.now': function () {
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        return window.keoBackupDest.state().then(function (st) {
+          var name = st.folder || st.lost;
+          if (!name) throw new Error('No backup folder is chosen.');
+          return window.keoConfirm.ask({
+            title: 'Save a backup copy now?', yes: 'Save a copy', no: 'Cancel', safe: true,
+            text: 'The world you are in asked for this. keo will save one more backup file of your identity in the folder ' + name + (st.lost ? ', and the browser will first ask for your OK to write there again' : '') + '. Old copies are never deleted. If you did not just press Back up now, press Cancel.'
+          }).then(function (yes) {
+            if (!yes) throw new Error('No copy was made: it was not confirmed.');
+            return window.keoBackupDest.copyNow(s.did, exportCopy, true);
+          });
+        });
       });
     },
     'identity.list': function () { return window.keoIdentity.list(); },
@@ -942,6 +973,16 @@
   // Connections, a call under way (closing its connection ends it and stops the camera and microphone) and messages nobody has taken
   // yet belong to the identity that was signed in. However its session ends (sign-out, expiry, removal), they go with it: the
   // connections were proven with that identity's device key, and the next one to sign in must not inherit them.
+  // A copy of the identity goes to the chosen folder whenever its log grows here (a device linked): it is written, or marked as owed with the reason, by keoBackupDest.afterChange.
+  // The file can only be made for the signed-in identity: when it is not that one (the session ended while a device was being linked) the copy stays owed, with no error kept,
+  // because the next sign-in makes that error untrue.
+  window.keoIdentity.onLogGrew(function (did, kind) {
+    var why = kind === 'mailkey' ? 'Your identity published a mail key after your last backup copy.' : 'A device was linked after your last backup copy.';
+    return window.keoIdentity.current().then(function (s) {
+      var exporter = s && s.did === did ? exportCopy : function () { var e = new Error('Sign in as this identity first.'); e.silent = true; throw e; };
+      return window.keoBackupDest.afterChange(did, why, exporter);
+    });
+  });
   window.keoIdentity.onEnd(function () { window.keoP2p.closeAll(); window.keoCxCall.reset(); window.keoDm.clear(); window.keoFriend.reset(); window.keoCards.reset(); window.keoIntro.reset(); window.keoLan.reset(); window.keoPoint.reset(); window.keoPhone.reset(); window.keoEnroll.reset(); window.keoTransfer.reset(); window.keoLibrary.reset(); window.keoContacts.clear(); window.keoWiki.reset(); window.keoHostClient.reset(); reactGranted = {}; });
 
   window.addEventListener('message', function (ev) {
