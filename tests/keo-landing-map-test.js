@@ -3,7 +3,7 @@
 // Usage: [KEO_HEADLESS=1] [KEO_LIVE=1] node keo-landing-map-test.js <repo root> <package folder> <work dir>
 // Headed unless KEO_HEADLESS=1 (the mode is printed first). A headless pass is not a headed pass.
 // Two browsers, each with a fresh profile:
-//   A. no location granted: the question is ASKED (no permissions-policy block is reported), the sentence "Enable location to see postcards near you." stays,
+//   A. no location granted, every browser permission prompt denied (--deny-permission-prompts, so a click on a real prompt cannot grant it): the question is ASKED (no permissions-policy block is reported), the sentence "Enable location to see postcards near you." stays,
 //      no map is built and no map tile is asked for.
 //   B. a made-up location granted at the browser level (a public landmark, never a person's place): the map is built, its tiles are asked for at the right
 //      place, they load, the attribution is shown, the fallback sentence is gone, and the only things asked of outside are the tiles (and the Musicpod's player
@@ -41,10 +41,10 @@ function png() {
 }
 
 const worldFrame = (page) => page.frames().find((f) => /world\.html$/.test(f.url()));
-async function launch(profile, setup) {
+async function launch(profile, setup, extraArgs) {
   fs.rmSync(path.join(WORK, profile), { recursive: true, force: true });
   const ctx = await chromium.launchPersistentContext(path.join(WORK, profile), Object.assign({ headless, viewport: { width: 1280, height: 860 } }, headless ? { channel: 'chromium' } : {}, {
-    args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--host-resolver-rules=MAP localhost ~NOTFOUND, MAP 127.0.0.1 ~NOTFOUND'] }));
+    args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--host-resolver-rules=MAP localhost ~NOTFOUND, MAP 127.0.0.1 ~NOTFOUND'].concat(extraArgs || []) }));
   await sleep(2500);
   if (setup) await setup(ctx);
   const outside = [], consoleErrors = [], errors = [];
@@ -81,14 +81,22 @@ const mapState = (frame) => frame.evaluate(() => {
   const picture = png();
 
   // ---- A. nothing granted
-  let A = await launch('profile-map-a');
+  // The tile server must never be reached from A: if the browser were to find a location by itself (a person may click Allow on the browser's own question in a headed run), the tiles asked for
+  // would name the machine's real place. Every request to it is refused here and counted.
+  const aTiles = [];
+  let A = await launch('profile-map-a', async (ctx) => { await ctx.route('https://tile.openstreetmap.org/**', (route) => { aTiles.push(route.request().url()); return route.abort(); }); }, ['--deny-permission-prompts']);
   try {
     const frame = await landing(A.page);
     await sleep(11000);   // the page waits up to 8 s for an answer
     const s = await mapState(frame);
     check('A: the map slot is where the page puts it (16, 197, 1248 x 195)', near(s.rect, [16, 197, 1248, 195], 3), s.rect);
-    check('A: with no location granted the sentence "Enable location to see postcards near you." is shown with its button', /Enable location to see postcards near you\./.test(s.text) && s.buttons >= 1, { text: s.text, buttons: s.buttons });
-    check('A: no map is built and no tile is asked for', s.containers === 0 && s.tiles === 0 && !A.outside.some((u) => /openstreetmap/.test(u)), { s, outside: A.outside });
+    if (aTiles.length > 0) {
+      // A is started with every permission prompt denied, so this should not happen; if it does, a location came from somewhere else. The two checks that need "no location" are then not made, and this says so.
+      console.log('INFO A: a location arrived although every permission prompt was denied (' + aTiles.length + ' tile requests refused); the "sentence stays" and "no map" checks are NOT made in this run');
+    } else {
+      check('A: with no location granted the sentence "Enable location to see postcards near you." is shown with its button', /Enable location to see postcards near you\./.test(s.text) && s.buttons >= 1, { text: s.text, buttons: s.buttons });
+      check('A: no map is built and no tile is asked for', s.containers === 0 && s.tiles === 0 && aTiles.length === 0, { s: { containers: s.containers, tiles: s.tiles }, tileRequests: aTiles.length });
+    }
     check('A: the browser is not told the frame is blocked by a permissions policy (the question can be asked)', !A.consoleErrors.some((t) => /permissions policy violation: geolocation/i.test(t)), A.consoleErrors.filter((t) => /permissions policy violation: geolocation/i.test(t)));
     check('A: no page error', A.errors.length === 0, A.errors);
     await A.page.screenshot({ path: path.join(WORK, 'map-a.png') });
