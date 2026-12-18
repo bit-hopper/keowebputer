@@ -211,10 +211,10 @@
   #keo-transfer .result { min-height: 18px; margin-top: 10px; color: #d6d9e4; line-height: 1.4; }
 </style>
 <!-- Both frames get their src from shell.js, after its message listener exists (the world's only once keo-gate.js has decided how it starts). -->
-<!-- The start page's map asks for the person's location from inside the world frame, which is sandboxed (an opaque origin). Measured: with no `allow`, and with the
-     plain `allow="geolocation"`, the browser reports a permissions-policy block and the map never starts; `allow="geolocation *"` lets it ask. The browser still asks the
-     person; this only lets it ask. Nothing else is handed down to the world. -->
-<iframe id="world" allow="geolocation *"></iframe>
+<!-- The world frame is NOT given geolocation. The start page's map used to ask for the person's location from here and then asked a public tile server for the
+     pictures around it; that server refuses keo's requests (the frame sends no Referer), so the person's rough area was sent for nothing. Until the map is drawn from a
+     bundled offline map, the map area shows its "Enable location" sentence and nothing is asked of anyone. -->
+<iframe id="world"></iframe>
 <iframe id="vault" title="Identity vault" allow="publickey-credentials-get; publickey-credentials-create" tabindex="-1" aria-hidden="true"></iframe>
 <script src="shell-store.js"></script>
 <script src="keo-overlay.js"></script>
