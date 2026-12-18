@@ -7,3 +7,9 @@ femtoboy/games/HimesQuest.gb
                       the game on the cartridge. It is available free of charge for personal use.
 
 The emulator's own licence and notice are in femtoboy/.
+
+map/map-a.js, map-b.js, map-c.js, map-places.js
+                      world outlines and places from Natural Earth (https://www.naturalearthdata.com/), which is in the public domain; simplified
+                      for drawing. No permission or credit is needed; the map says "Natural Earth" anyway.
+map/map-bay.js        the Bay Area's coast and cities from OpenStreetMap, (c) OpenStreetMap contributors, under the Open Database Licence: see
+                      map/NOTICE-OSM.txt. The map shows that credit.

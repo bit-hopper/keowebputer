@@ -1,4 +1,4 @@
-/* The landing page a signed-out person sees (world/keo-landing.js builds it). A fixed 1920 x 1080 composition that the script scales
+/* The landing page a signed-out person sees (world/keo-landing.js builds it). A fixed 1920 x 1168 composition that the script scales
    to fit the window; nothing in the stage reflows. Every rule is under .kl-root so it cannot touch the world's own morphs and dialogs, and
    the world's base rules (user-select: none, no outline on a focused element) are answered where this page needs it. Fonts are the
    package's own files (fonts/, each with its licence): the page makes no request outside the package.
@@ -53,8 +53,8 @@
 /* The water: the whole window, under everything, never in the way of a click. */
 .kl-water { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; pointer-events: none; z-index: 0; }
 
-/* The 1920 x 1080 composition; left, top and the scale are set by the script. */
-.kl-stage { position: absolute; z-index: 1; width: 1920px; height: 1080px; transform-origin: 0 0; display: flex; flex-direction: column; }
+/* The 1920 x 1168 composition; left, top and the scale are set by the script. */
+.kl-stage { position: absolute; z-index: 1; width: 1920px; height: 1168px; transform-origin: 0 0; display: flex; flex-direction: column; }
 
 /* :where() keeps this rule's weight at nothing, so the classes below can set a button's type */
 :where(.kl-root) button { font: inherit; cursor: pointer; }
@@ -111,8 +111,20 @@
 .kl-trail { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; pointer-events: none; z-index: 2; }
 
 /* The map band: the kernel's own element is placed inside this slot */
-.kl-map-slot { position: relative; z-index: 1; flex: none; margin: 0 24px; height: 292px; }
+.kl-map-slot { position: relative; z-index: 1; flex: none; margin: 0 24px; height: 380px; }
 .kl-map-slot > div { border: 1px solid var(--kl-panel-edge); box-shadow: 0 18px 40px -22px var(--kl-panel-shadow) !important; }   /* !important: the kernel's inline shadow would win */
+
+/* The map's own controls (Leaflet's, plus the "Near me" button), in the page's tool colours so they follow night and day. The credit line
+   sits at the top centre: the bottom corners of the band are covered by the panel and the postcard. */
+.kl-map-slot .leaflet-bar { border: 1px solid var(--kl-tool-edge); box-shadow: none; border-radius: 10px; overflow: hidden; }
+.kl-map-slot .leaflet-bar a, .kl-map-slot .leaflet-bar a:hover { background: var(--kl-tool); color: var(--kl-tool-text); border-bottom-color: var(--kl-tool-edge); }
+.kl-map-slot .leaflet-bar a:hover { background: var(--kl-panel); }
+.kl-map-slot .leaflet-bar a.leaflet-disabled, .kl-map-slot .leaflet-bar a.leaflet-disabled:hover { background: var(--kl-tool); color: var(--kl-tool-text); opacity: 0.4; cursor: default; }
+.kl-map-slot .lively-localmap-near { background: var(--kl-tool) !important; color: var(--kl-tool-text) !important; border: 1px solid var(--kl-tool-edge) !important; font-family: 'Jost', system-ui, sans-serif !important; font-size: 14px !important; font-weight: 600 !important; padding: 8px 16px !important; border-radius: 999px !important; }
+.kl-map-slot .lively-localmap-near:hover { background: var(--kl-panel) !important; }
+.kl-map-slot .leaflet-bottom.leaflet-right { top: 0; bottom: auto; right: auto; left: 50%; transform: translateX(-50%); }
+.kl-map-slot .leaflet-container .leaflet-control-attribution { background: var(--kl-tool); color: var(--kl-tool-text); font: 500 11px 'Jost', system-ui, sans-serif; padding: 2px 8px; border-radius: 0 0 8px 8px; margin: 0; white-space: nowrap; }
+.kl-map-slot .leaflet-control-attribution a { color: var(--kl-link); }
 
 /* Stage: three columns */
 .kl-main { position: relative; z-index: 2; flex: 1 1 0; min-height: 0; padding: 18px 33px 20px; display: grid; grid-template-columns: 440px minmax(0, 1fr) 220px; column-gap: 40px; }

@@ -1,4 +1,4 @@
-// keo landing page, WORLD side: what a signed-out person sees. A plain HTML layer (landing/landing.css, a fixed 1920 x 1080 composition
+// keo landing page, WORLD side: what a signed-out person sees. A plain HTML layer (landing/landing.css, a fixed 1920 x 1168 composition
 // scaled to fit the window) laid over the blank world, on a moving water background (landing/water.js, night or day, switched by a button
 // and remembered on this device), a pixel-block title the pointer breaks up (landing/title.js) and a sparkle trail behind the pointer
 // (landing/trail.js). All three are optional: if a file does not load, the page is drawn without it. It is not a saved world and holds no morphs of its own, but it cannot do without
@@ -16,9 +16,9 @@
 (function () {
   'use strict';
 
-  var W = 1920, H = 1080;
+  var W = 1920, H = 1168;   // 1168: the map band is 380 high (it was 292)
   // Where the Musicpod sits on the stage, and the size it is drawn at (the design's 0.62 of the player's 320 x 600), in stage pixels.
-  var POD = { x: 1667, y: 502, scale: 0.62 };
+  var POD = { x: 1667, y: 590, scale: 0.62 };
 
   // The Webputer mark's tape: a torn strip of pink paper with two creases (a picture only; the name is printed over it as text)
   var TAPE =
@@ -123,6 +123,7 @@
     showTheme();
     if (state.water) { state.water.setTheme(state.theme); state.water.pulse(0.85, 0.08); }
     if (state.title) state.title.redraw();
+    if (state.map) state.map.setStyle(MAP_STYLE[state.theme]);
   }
 
   // The game the cartridge holds, a file of the package beside the emulator (relative to landing/femtoboy/).
@@ -148,6 +149,7 @@
     state.stage.style.top = state.top + 'px';
     state.stage.style.transform = 'scale(' + s + ')';
     placePod();
+    if (state.map) state.map.invalidate();   // the map draws at the size the stage shows it at, so it is drawn again for a new scale
     // the title's blocks are made for one scale: once the window has stopped changing, they are made again for the new one
     if (state.title) { clearTimeout(state.titleTimer); state.titleTimer = setTimeout(function () { if (state.title) state.title.rebuild(); }, 150); }
   }
@@ -225,17 +227,31 @@
     lively.require('lively.identity.SkyWidget').toRun(function () {
       var el = document.createElement('div');
       state.root.querySelector('.kl-top').appendChild(el);
-      state.sky = lively.identity.SkyWidget.open(el);   // places itself at 33, 10, which is where the design has it
+      // Places itself at 33, 10, which is where the design has it. It does not ask for a location of its own (it reckons from the clock's time zone):
+      // the world frame may ask the browser for one, and that question belongs to the map's "Near me" button alone.
+      state.sky = lively.identity.SkyWidget.open(el, { locate: false });
     });
   }
 
+  // The map's colours for each colouring of the page (land, sea, borders, places); the sea is the map's own background.
+  var MAP_STYLE = {
+    night: { sea: '#0a1a38', land: '#18305e', border: 'rgba(150,190,255,0.40)', coast: 'rgba(170,205,255,0.55)', dot: '#e6eeff', label: '#dde7ff', halo: 'rgba(6,14,31,0.85)' },
+    day: { sea: '#bfe6fb', land: '#c8ecd0', border: 'rgba(31,106,66,0.40)', coast: 'rgba(14,58,102,0.38)', dot: '#7a2268', label: '#6b1c5c', halo: 'rgba(255,255,255,0.9)' },
+  };
+
   // The map sets its own position, width, height and margin from the window (a full-width band, 360 px high); here the band is the slot, so those are put back.
+  // It is drawn from the files in landing/map/ (no tile server, nothing asked of the network) and opens on San Francisco. The location is asked
+  // for only when the person presses "Near me". Postcards are not fed to it yet: when something reads them (a mailbox, a constellation), it
+  // calls state.map.setPostcards(list).
   function mountMap() {
     lively.require('lively.identity.LocalMap').toRun(function () {
       var el = document.createElement('div');
       state.root.querySelector('.kl-map-slot').appendChild(el);
-      state.map = lively.identity.LocalMap.open(el);
+      state.map = lively.identity.LocalMap.open(el, { vector: {
+        base: 'landing/map/', center: [37.7749, -122.4194], zoom: 9, minZoom: 3, maxZoom: 9, nearLabel: 'Near me', style: MAP_STYLE[state.theme],
+      } });
       el.style.top = '0px'; el.style.margin = '0px'; el.style.width = '100%'; el.style.height = '100%';
+      state.map.invalidate();   // the map may have been built before the box had its size
     });
   }
 

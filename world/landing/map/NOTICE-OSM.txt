@@ -1,0 +1,18 @@
+map-bay.js: OpenStreetMap data
+==============================
+
+map-bay.js holds data from OpenStreetMap: the coastline of the San Francisco Bay Area (joined into land shapes inside the box named in the file, and
+simplified) and the names and places of its cities and towns.
+
+  Contains data from OpenStreetMap, (c) OpenStreetMap contributors.
+  The data is available under the Open Database Licence (ODbL) 1.0: https://opendatacommons.org/licenses/odbl/1-0/
+  Copyright and licence page of the project: https://www.openstreetmap.org/copyright
+
+map-bay.js is a derived database of that data and is made available under the same licence (the ODbL). Anyone may copy, change and share it as the
+licence allows, as long as they credit OpenStreetMap and its contributors and keep it under the same licence. The rest of this package is not
+part of that database: the map is a produced work drawn from it, and the map shows the credit "(c) OpenStreetMap contributors" with a link to the
+page above.
+
+extension/make-map-data.js made the file from one bounded query of the public query service; the query is written at the top of that script.
+
+The other map files (map-a.js, map-b.js, map-c.js, map-places.js) come from Natural Earth, which is in the public domain (see CREDITS.txt).

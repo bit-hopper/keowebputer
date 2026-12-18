@@ -72,29 +72,29 @@ const closeDialogs = (frame) => frame.evaluate(() => { const all = []; (function
     let frame = await waitFor(page, ready, 'the landing page, its sky widget, map and player');
     await sleep(2500);
 
-    // ---- 1. the page at 1280 x 860: one scale for the whole 1920 x 1080 composition, centred
+    // ---- 1. the page at 1280 x 860: one scale for the whole 1920 x 1168 composition, centred
     const m = await frame.evaluate(() => {
       const s = keoLanding.state, q = (c) => s.root.querySelector(c), r = (el) => { const b = el.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height)]; };
       return { scale: s.scale, stage: r(s.stage), pod: r(s.pod.renderContext().shapeNode), sky: r(q('.lively-skywidget')), theme: r(q('.kl-theme')), map: r(q('.kl-map-slot > div')), title: r(q('.kl-title')), headline: r(q('.kl-headline')),
         menubar: !!$world.get(/^MenuBar/), hidden: $world._MenuBarHidden === true, scrollSize: [document.documentElement.scrollWidth, document.documentElement.scrollHeight], doors: s.root.querySelectorAll('[data-kl]').length };
     });
-    check('1280 x 860: the stage is scaled by 2/3 and centred (1280 x 720, 70 px down)', Math.abs(m.scale - 2 / 3) < 0.001 && near(m.stage, [0, 70, 1280, 720], 1), m);
-    check('1280 x 860: the player sits at its place on the design (1111, 405, 132 x 248)', near(m.pod, [1111, 405, 132, 248], 3), m.pod);
-    check('1280 x 860: the map (16, 197, 1248 x 195) sits at its place and the sky widget is centred in the top row, as high and as tall as the switch beside it', near(m.map, [16, 197, 1248, 195], 2) && Math.abs(m.sky[0] + m.sky[2] / 2 - 640) <= 2 && Math.abs(m.sky[1] - m.theme[1]) <= 1 && Math.abs(m.sky[3] - m.theme[3]) <= 1 && m.sky[2] > 120 && m.sky[2] < 400, { sky: m.sky, theme: m.theme, map: m.map });
+    check('1280 x 860: the stage is scaled by 2/3 and centred (1280 x 779, 41 px down)', Math.abs(m.scale - 2 / 3) < 0.001 && near(m.stage, [0, 41, 1280, 779], 1), m);
+    check('1280 x 860: the player sits at its place on the design (1111, 434, 132 x 248)', near(m.pod, [1111, 434, 132, 248], 3), m.pod);
+    check('1280 x 860: the map (16, 167, 1248 x 253) sits at its place and the sky widget is centred in the top row, as high and as tall as the switch beside it', near(m.map, [16, 167, 1248, 253], 2) && Math.abs(m.sky[0] + m.sky[2] / 2 - 640) <= 2 && Math.abs(m.sky[1] - m.theme[1]) <= 1 && Math.abs(m.sky[3] - m.theme[3]) <= 1 && m.sky[2] > 120 && m.sky[2] < 400, { sky: m.sky, theme: m.theme, map: m.map });
     check('the title and the headline are each on one line', m.title[3] < 90 && m.headline[3] < 60, { title: m.title, headline: m.headline });
     check('no menu bar over the page, and nothing scrolls', !m.menubar && m.hidden && m.scrollSize[0] <= 1280 && m.scrollSize[1] <= 860, m);
     check('the three buttons are there (the door, Sign in, Create a passkey)', m.doors === 3, m.doors);
     await page.screenshot({ path: path.join(WORK, 'landing-1280.png') });
 
     // ---- 2. a bigger window: scale 1, the design's own pixels
-    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.setViewportSize({ width: 1920, height: 1168 });
     await sleep(800);
     const big = await frame.evaluate(() => { const s = keoLanding.state, b = s.pod.renderContext().shapeNode.getBoundingClientRect(), g = s.stage.getBoundingClientRect(); return { scale: s.scale, stage: [Math.round(g.left), Math.round(g.top), Math.round(g.width), Math.round(g.height)], pod: [Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height)] }; });
-    check('1920 x 1080: scale 1, the stage fills the window, the player is at (1667, 502, 198 x 372) as the design has it', big.scale === 1 && near(big.stage, [0, 0, 1920, 1080], 1) && near(big.pod, [1667, 502, 198, 372], 2), big);
+    check('1920 x 1168: scale 1, the stage fills the window, the player is at (1667, 590, 198 x 372) as the design has it', big.scale === 1 && near(big.stage, [0, 0, 1920, 1168], 1) && near(big.pod, [1667, 590, 198, 372], 2), big);
     await page.setViewportSize({ width: 2400, height: 1000 });
     await sleep(800);
     const wide = await frame.evaluate(() => { const g = keoLanding.state.stage.getBoundingClientRect(); return { scale: keoLanding.state.scale, stage: [Math.round(g.left), Math.round(g.top), Math.round(g.width), Math.round(g.height)] }; });
-    check('2400 x 1000 (wider than the design): scaled by the height, centred sideways, the whole picture shown', Math.abs(wide.scale - 1000 / 1080) < 0.001 && near(wide.stage, [(2400 - 1920 * 1000 / 1080) / 2, 0, 1920 * 1000 / 1080, 1000], 1), wide);
+    check('2400 x 1000 (wider than the design): scaled by the height, centred sideways, the whole picture shown', Math.abs(wide.scale - 1000 / 1168) < 0.001 && near(wide.stage, [(2400 - 1920 * 1000 / 1168) / 2, 0, 1920 * 1000 / 1168, 1000], 1), wide);
     await page.setViewportSize({ width: 1280, height: 860 });
     await sleep(800);
 
