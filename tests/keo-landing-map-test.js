@@ -111,7 +111,7 @@ const mapState = (frame) => frame.evaluate(() => {
     for (let i = 0; i < 60; i++) { await sleep(500); s = await mapState(frame); if (s.tiles > 0 && s.loaded === s.tiles) break; }
     await sleep(1500);
     s = await mapState(frame);
-    check('B: a map is built in the slot (the map library's container), still at its place', s.containers >= 1 && near(s.rect, [16, 197, 1248, 195], 3), s);
+    check('B: a map is built in the slot (a container made by the map library), still at its place', s.containers >= 1 && near(s.rect, [16, 197, 1248, 195], 3), s);
     check('B: tiles are drawn and every one of them loaded', s.tiles >= 4 && s.loaded === s.tiles, { tiles: s.tiles, loaded: s.loaded });
     const bad = s.srcs.filter((u) => !/^https:\/\/tile\.openstreetmap\.org\/13\/\d+\/\d+\.png$/.test(u));
     check('B: every tile address has the shape https://tile.openstreetmap.org/13/x/y.png', s.srcs.length > 0 && bad.length === 0, bad.slice(0, 3));
