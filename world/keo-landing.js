@@ -78,8 +78,8 @@
         '</section>' +
         '<section class="kl-centre">' +
           '<div class="kl-welcome kl-panel">' +
-            '<h2 class="kl-headline">Your own tiny computer, inside the browser.</h2>' +
-            '<p class="kl-sub">Build tiny lil worlds, keep up with friends, start a niche social club, collect and keep your media libraries in one place; playlists, watchlists, gamelists. Your data stays locally on your device protected by a passkey.</p>' +
+            '<h2 class="kl-headline">A tiny computer, inside your browser.</h2>' +
+            '<p class="kl-sub">Build your own tiny lil worlds, connect with friends, create communities, and keep your favorite media collections all in one place. Your data stays on your device, secured by a passkey.</p>' +
             '<div class="kl-actions">' +
               '<button class="kl-go" type="button" data-kl="login">Sign in</button>' +
               '<button class="kl-quiet kl-create" type="button" data-kl="register">New here? Create a passkey</button>' +
