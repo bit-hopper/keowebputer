@@ -10,7 +10,10 @@
   'use strict';
 
   var BLEED_X = 48, BLEED_Y = 44;
-  var ACCENTS = ['#FF6B57', '#9B8CFF', '#F472B6', '#22D3EE', '#34D399', '#60A5FA'];
+  // The colours a block takes while it is loose: green, pink, pink, red, purple, blue. Green, red, purple and blue come from a six-band
+  // rainbow palette whose yellow and orange are replaced by pink, which therefore comes up twice as often as each of the others. This pink is
+  // lighter than the title's own outline (#ec4899) so that a loose outline block still visibly changes colour.
+  var ACCENTS = ['#75BD21', '#F472B6', '#F472B6', '#CF0F2B', '#B01CAB', '#00A1DE'];
   var ACCENT_RGB = ACCENTS.map(function (h) { return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]; });
   var WHITE = [255, 255, 255], NIGHT_PINK = [236, 72, 153], DAY_PINK = [219, 39, 119];
 
