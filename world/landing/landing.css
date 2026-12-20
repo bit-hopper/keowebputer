@@ -30,7 +30,7 @@
   --kl-panel: rgba(7, 17, 40, 0.86); --kl-panel-edge: rgba(130, 175, 255, 0.28); --kl-panel-shadow: rgba(2, 8, 22, 0.55);
   --kl-tool: rgba(11, 23, 48, 0.86); --kl-tool-edge: rgba(125, 190, 255, 0.34); --kl-tool-text: #e6eeff;
   --kl-door: #ff5ca8; --kl-door-edge: rgba(255, 130, 190, 0.5);
-  --kl-g1: #a9b4ff; --kl-g2: #e08bff; --kl-g3: #ff86b9;   /* the headline's gradient */
+  --kl-g1: #75bd21; --kl-g2: #ffc728; --kl-g3: #ff661c; --kl-g4: #d4263f; --kl-g5: #b833b3; --kl-g6: #00a1de;   /* the headline's gradient: six bands, green to blue; red and purple a little lighter than the strip so they read on the dark panel */
   --kl-soft: rgba(2, 8, 22, 0.6);
 }
 .kl-root[data-theme="day"] {
@@ -43,7 +43,7 @@
   --kl-panel: rgba(255, 255, 255, 0.88); --kl-panel-edge: rgba(14, 58, 102, 0.16); --kl-panel-shadow: rgba(14, 58, 102, 0.28);
   --kl-tool: rgba(255, 255, 255, 0.9); --kl-tool-edge: rgba(14, 58, 102, 0.2); --kl-tool-text: #0b1930;
   --kl-door: #db2777; --kl-door-edge: rgba(236, 72, 153, 0.4);
-  --kl-g1: #4f56c9; --kl-g2: #a232b8; --kl-g3: #c92f6b;
+  --kl-g1: #5b921a; --kl-g2: #a37f1a; --kl-g3: #df5918; --kl-g4: #cf0f2b; --kl-g5: #b01cab; --kl-g6: #008dc2;   /* the same bands a little darker where the strip is too pale for the light panel (3:1 for large type) */
   --kl-soft: rgba(14, 58, 102, 0.28);
 }
 .kl-root { background: var(--kl-bg); color: var(--kl-head); }
@@ -147,7 +147,7 @@
 .kl-welcome { display: flex; flex-direction: column; gap: 12px; padding: 20px 26px 22px; }
 .kl-headline {
   font-family: 'Pixelify Sans', system-ui, sans-serif; font-weight: 700; font-size: 38px; line-height: 1.15; white-space: nowrap; width: fit-content; max-width: 100%;
-  background: linear-gradient(100deg, var(--kl-g1) 0%, var(--kl-g2) 48%, var(--kl-g3) 100%); -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent;
+  background: linear-gradient(100deg, var(--kl-g1) 0%, var(--kl-g2) 20%, var(--kl-g3) 40%, var(--kl-g4) 60%, var(--kl-g5) 80%, var(--kl-g6) 100%); -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent;
 }
 .kl-sub { max-width: 1040px; font-size: 18px; line-height: 1.55; color: var(--kl-body); }
 .kl-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; padding-top: 6px; }

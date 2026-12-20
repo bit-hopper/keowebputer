@@ -152,7 +152,7 @@ const closeDialogs = (frame) => frame.evaluate(() => { const all = []; (function
       const lowest = contrast.worst.reduce((a, b) => (b.min < a.min ? b : a), { min: 99 });
       console.log('INFO ' + name + ': lowest text contrast ' + lowest.min.toFixed(2) + ' (' + lowest.s + ' "' + lowest.text + '"), over ' + contrast.worst.length + ' lines of text; headline stops: ' + contrast.stops.map((s) => s.min.toFixed(2)).join(', '));
       check(name + ': every line of text is 4.5:1 or better against the darkest and the lightest pixel drawn under it, over three moments of the water', contrast.worst.length >= 10 && contrast.worst.every((w) => w.min >= 4.5), contrast.worst.filter((w) => w.min < 4.5));
-      check(name + ': the headline\'s gradient stops are each 3:1 or better against the pixels under it (large type)', contrast.stops.length === 3 && contrast.stops.every((s) => s.min >= 3), contrast.stops);
+      check(name + ': the headline\'s gradient stops are each 3:1 or better against the pixels under it (large type)', contrast.stops.length === 6 && contrast.stops.every((s) => s.min >= 3), contrast.stops);
     };
     const themeNow = () => frame.evaluate(() => ({ attr: keoLanding.state.root.getAttribute('data-theme'), stored: localStorage.getItem('keo-landing-theme'), label: document.querySelector('.kl-theme').textContent.trim(), pressed: document.querySelector('.kl-theme').getAttribute('aria-pressed') }));
     const skyNow = () => frame.evaluate(() => { const e = document.querySelector('.lively-skywidget'), c = getComputedStyle(e), n = (v) => (v.match(/[\d.]+/g) || []).slice(0, 3).map(Number), l = (a) => 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2];
