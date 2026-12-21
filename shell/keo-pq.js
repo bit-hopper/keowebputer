@@ -2,9 +2,10 @@
 // Pure functions over WebCrypto and the ML-DSA-44 scheme (keo-pqsig.js): no storage, no DOM, no network, no passkey, no log of its own.
 // Loaded as a plain script in the shell page (window.keoPq) and require()d from Node tests.
 //
-// STATUS: a library and nothing else. Nothing in the shell, the build or keo-did.js calls it yet, so no identity, card, proof, statement or
-// wiki edit changes because this file exists. Wiring it into verifyLog, the certificate, the proofs and the host is later work, behind a switch
-// that ships off (the way MAIL_KEY_PUBLISH_ENABLED does).
+// STATUS (2026-12-20): the VERIFYING half is wired: keo-did.js (verifyInception, verifyLog, verifyCurrent), keo-hello.js, keo-cxlog.js, the wiki
+// and the log book call it. Nothing PRODUCES post-quantum material yet: no identity is made with keys, no `set-pq` is published, no certificate,
+// statement or wiki edit is signed with them. The producing functions below (the key pairs, setPqEvent, makeHead, makeCertPq ...) are for tests and
+// for the later slice, behind a switch that ships off (the way MAIL_KEY_PUBLISH_ENABLED does).
 //
 // What it is for. Every signature an identity makes today is classical (P-256 from the passkey and the device key, Ed25519 for the discovery
 // key). A machine able to break those could append events to an identity's log, sign as any device the log lists, and forge a wiki edit. The
@@ -48,6 +49,13 @@
 //        pqHead = { v: 1, alg, version, seq, head: b64u(H(last event)), sig }, sig over purpose 'log-head', body
 //        utf8(did) 0x00 utf8(seq in decimal) 0x00 the 32 head-hash bytes. seq is the last event's seq (0 for the inception alone).
 //
+//   the session certificate's post-quantum signature, a member `pq` of the certificate beside `assertion`:
+//        cert.pq = { alg, version, sig }, sig over purpose 'session', body H(cert without `assertion` and without `pq`) (keo-did.js eventHash, which
+//        leaves out only a member called `sigs`, of the certificate with those two members taken out). The passkey's own assertion is over
+//        H(cert without `assertion`) as it always was, so it COVERS `pq`: the post-quantum signature is made first, then the passkey signs the
+//        certificate with it inside, and a build from before this layer still verifies the passkey half.
+//   a statement, proof, dial or card:  { hello, sig, pq }, pq a device signature over purpose 'statement', body = the bytes `sig` covers.
+//   a wiki edit:                       { event, sig, pq }, pq a device signature over purpose 'wiki', body = the bytes `sig` covers.
 // WHAT THIS FILE DOES NOT DO. It does not verify the passkey signatures of a `set-pq` event (verifyLog's job), does not read a log, does not know
 // what a certificate or a statement looks like (the caller hands it the bytes to sign), and does not decide WHEN a signature is required (that is
 // state.pq in a verified log). The upstream library is not independently audited and is plain JavaScript with no promise of constant-time
@@ -278,6 +286,44 @@
     return why ? 'The post-quantum attestation of this identity\'s log ' + why + '.' : null;
   }
 
+  // ---- the day-to-day half: certificates and device signatures ---------------------------------------------------
+  function plainJwk(j) { return { kty: j.kty, crv: j.crv, x: j.x, y: j.y }; }
+  // H(cert without `assertion` and `pq`), as bytes: what the certificate's post-quantum signature is over (see the header).
+  function certBodyHash(cert) {
+    var bare = {};
+    Object.keys(cert).forEach(function (k) { if (k !== 'assertion' && k !== 'pq') bare[k] = cert[k]; });
+    return kd.eventHash(bare);
+  }
+  // For tests and the later producing slice: the `pq` member of a certificate. Call it BEFORE the passkey signs, because the passkey signs the certificate
+  // with this inside.
+  async function makeCertPq(cert, pair, version) { return authoritySig('session', await certBodyHash(cert), pair, version); }
+  // What an identity WITH post-quantum keys needs of a delegation, beyond the classical checks (the caller runs those first). `pqState` is the
+  // state.pq of the log the delegation is judged against, null for an identity with none (which needs nothing). Resolves null when the delegation
+  // stands, otherwise a clause that begins "the delegation" for the caller to put in its own sentence.
+  async function certPqError(cert, pqState) {
+    if (!pqState) return null;
+    if (!isObj(cert)) return 'the delegation is not a delegation';
+    // A delegation with `via` has no signature to add one to: the log's listing of the device is its only voucher, and the listing is exactly what a
+    // forger of passkey signatures could add (the log's own head attestation keeps them out, but a voucher that nobody signs is not one to lean on)
+    if (cert.via !== undefined) return 'the delegation is one that no passkey signed, which an identity with post-quantum keys does not accept';
+    if (cert.pq === undefined) return 'the delegation has no post-quantum signature, and this identity requires one';
+    var why = authoritySigError(cert.pq, 'session', await certBodyHash(cert), { alg: pqState.alg, version: pqState.version }, unb(pqState.key));
+    return why ? 'the delegation\'s post-quantum signature ' + why : null;
+  }
+  // The device's own post-quantum signature over `bytes` (what the classical signature covers), for the device key `deviceJwk` the delegation names.
+  // `state` is the folded state of the log it is judged against ({ pq, devices }). Null state.pq: nothing is required. Resolves null when it stands,
+  // otherwise a clause that begins "the device" for the caller to put in its own sentence.
+  async function devicePqError(o, purpose, bytes, state, deviceJwk) {
+    if (!state || !state.pq) return null;
+    if (o === undefined) return 'the device\'s post-quantum signature is missing, and this identity requires one';
+    if (!isObj(deviceJwk)) return 'the device key is not a key';
+    var want = kd.canonicalJson(plainJwk(deviceJwk));
+    var listed = (state.devices || []).filter(function (d) { return d && isObj(d.jwk) && kd.canonicalJson(plainJwk(d.jwk)) === want; })[0];
+    if (!listed) return 'the device is not listed by an identity that requires post-quantum signatures';
+    var why = await deviceSigError(o, purpose, bytes, { alg: state.pq.alg, version: state.pq.version }, listed.pq);
+    return why ? 'the device\'s post-quantum signature ' + why : null;
+  }
+
   return {
     ALG: ALG, PK_BYTES: PK_BYTES, SIG_BYTES: SIG_BYTES, SEED_BYTES: SEED_BYTES, VERSIONS_MAX: VERSIONS_MAX, PURPOSES: PURPOSES,
     authoritySeed: authoritySeed, deviceSeed: deviceSeed, authorityKeyPair: authorityKeyPair, deviceKeyPair: deviceKeyPair, pairFromSeed: pairFromSeed,
@@ -286,6 +332,7 @@
     stateError: stateError, commitmentError: commitmentError, deviceEntryError: deviceEntryError,
     setPqEntry: setPqEntry, setPqEvent: setPqEvent, setPqError: setPqError, applySetPq: applySetPq, setPqSigs: setPqSigs, setPqSigsError: setPqSigsError,
     headBody: headBody, makeHead: makeHead, headError: headError, verifyHead: verifyHead,
+    certBodyHash: certBodyHash, makeCertPq: makeCertPq, certPqError: certPqError, devicePqError: devicePqError,
     wipe: wipe
   };
 });

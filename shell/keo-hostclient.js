@@ -5,7 +5,7 @@
 // WHAT IS SENT. A statement { msg: { hello, sig }, bundle }:
 //   hello   { v: 1, purpose: 'keo-host-claim', aud: <the host's origin>, nonce, time, did, bundle: <ref>, name }
 //   sig     the identity's DEVICE key over canonicalJson(hello) (keo-identity.js signWithDevice: no passkey prompt for this)
-//   bundle  { did, inception, inceptionSigs, events, cert }: the identity's log and a delegation certificate whose `aud` is THIS host's origin
+//   bundle  { did, inception, inceptionSigs, events, cert, pqHead? }: the identity's log and a delegation certificate whose `aud` is THIS host's origin
 //           (keo-identity.js hostCertificate: ONE passkey prompt, or none for the first 12.5 hours of an identity made on this device).
 //   ref     base64url SHA-256 of canonicalJson(bundle), so the statement is small and the proof travels beside it.
 // The certificate is for this host alone: a host that receives it cannot use it anywhere else, and the certificate the shell signed in with
@@ -262,6 +262,7 @@
     var proof = await root.keoIdentity.deviceProof();
     if (proof.did !== s.did) throw fail('The session changed.');
     var bundle = { did: s.did, inception: proof.inception, inceptionSigs: proof.sigs, events: proof.events || [], cert: cert };
+    if (proof.pqHead !== undefined) bundle.pqHead = proof.pqHead;
     if (carry) Object.keys(carry).forEach(function (k) { if (bundle[k] !== undefined) throw new Error('A signed field cannot be replaced.'); bundle[k] = carry[k]; });
     var hello = { v: 1, purpose: purpose, aud: origin, nonce: kd.b64u(crypto.getRandomValues(new Uint8Array(16))), time: new Date().toISOString(), did: s.did,
       bundle: kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(bundle)))) };

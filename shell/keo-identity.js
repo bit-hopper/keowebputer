@@ -76,7 +76,17 @@
   }
   // The identity's log as it is kept here: the inception with its signatures, then the events after it (rec.events, absent on a
   // record made before events existed). keo-did.js verifyLog checks it and folds it into the current keys and devices.
-  function logOf(rec) { return { inception: rec.inception, sigs: rec.sigs, events: rec.events || [] }; }
+  function logOf(rec) {
+    var log = { inception: rec.inception, sigs: rec.sigs, events: rec.events || [] };
+    if (rec.pqHead !== undefined) log.pqHead = rec.pqHead;
+    return log;
+  }
+  // This build verifies post-quantum keys in other people's logs but does not yet carry them in an identity of its own: linking, restoring and
+  // keeping a record would drop the attestation of the log's end (rec.pqHead) and the keys a device needs. So an identity that already has them is
+  // refused in these flows, in words, rather than half kept. `v` is a result of kd.verifyLog.
+  function refusePq(v) {
+    if (v && v.ok && v.state && v.state.pq) throw new Error('This identity has post-quantum keys, which this version of keo cannot link, restore or keep yet.');
+  }
   // The authority keys after every event, WITHOUT checking anything: for display only. Whatever decides a signature goes through
   // verifyLog, which does check.
   function keysOf(rec) {
@@ -468,7 +478,10 @@
     if (!session) throw new Error('Sign in first.');
     var info = session.info, rec = await dbGet(info.did);
     if (!rec) throw new Error('This identity is no longer on this device.');
-    return { did: rec.did, inception: rec.inception, sigs: rec.sigs, events: rec.events || [], cert: info.cert };
+    var proof = { did: rec.did, inception: rec.inception, sigs: rec.sigs, events: rec.events || [], cert: info.cert };
+    // the post-quantum attestation of the log's end travels with the log it attests (nothing in this build makes one yet: a record has one only if it was kept with one)
+    if (rec.pqHead !== undefined) proof.pqHead = rec.pqHead;
+    return proof;
   }
   // Signs `bytes` with the device key of the identity `did`, which must still be the one signed in. Never put it behind a
   // bridge op: it signs whatever it is given, so the world could make this device vouch for anything. Callers decide what is
@@ -710,6 +723,7 @@
   async function enrollPreview(grant) {
     var v = await kd.verifyLog({ inception: grant && grant.inception, sigs: grant && grant.sigs, events: grant && grant.events });
     if (!v.ok) throw new Error('That is not a valid grant: ' + v.error);
+    refusePq(v);
     return { did: v.did, words: await window.keoFingerprint.words(v.did) };
   }
 
@@ -727,6 +741,7 @@
     var xw = g.v === 2 ? needPq() : null;
     var base = await kd.verifyLog({ inception: g.inception, sigs: g.sigs, events: g.events });
     if (!base.ok) throw new Error('That is not a valid grant: ' + base.error);
+    refusePq(base);
     if (!(await window.keoFingerprint.matches(base.did, args.confirm))) throw new Error('The words do not match the identity, so nothing was added.');
     if (await dbGet(base.did)) throw new Error('This identity is already on this device.');
     var ev = g.event, add = ev.add || {};
@@ -795,6 +810,7 @@
     if (!Array.isArray(theirs)) throw new Error('That is not a valid log.');
     var v = await kd.verifyLog({ inception: rec.inception, sigs: rec.sigs, events: theirs }, rec.did);
     if (!v.ok) throw new Error('That log does not verify: ' + v.error);
+    refusePq(v);
     var mine = rec.events || [];
     // The shorter of the two must be the start of the longer. If it is not, they disagree about what came first (a fork).
     var common = Math.min(mine.length, theirs.length);
@@ -1103,6 +1119,7 @@
     var events = b.events.concat([{ event: ev, sigs: { authority: [sig] } }]);
     var v = await kd.verifyLog({ inception: b.inception, sigs: b.sigs, events: events }, b.did);
     if (!v.ok) throw new Error('The finished log does not verify: ' + v.error + '. Nothing was changed.');
+    refusePq(v);
     if (!v.state.devices.some(function (d) { return d.id === device.id; })) throw new Error('The log did not take the new device. Nothing was changed.');
     var rec = { did: b.did, label: b.label, createdAt: b.createdAt, rpId: b.rpId, credentialId: b.credentialId,
       inception: b.inception, sigs: b.sigs, events: events, wrappedAccountSecret: b.wrappedAccountSecret, check: b.check,

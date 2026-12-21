@@ -468,7 +468,15 @@ ok('the tag depends on the invitation\'s credentials and fingerprint', tag !== a
   textThrows('the prefix with nothing behind it is refused', () => hello.cardFromText('keocard1.'), /not a valid keo card/);
   textThrows('the prefix with bytes that are not JSON is refused', () => hello.cardFromText('keocard1.AAAA'), /not a valid keo card/);
   textThrows('JSON that is not a card message is refused', () => hello.cardFromText('keocard1.' + kd.b64u(enc.encode('{"a":1}'))), /not a valid keo card/);
-  textThrows('a text far too long is refused before it is decoded', () => hello.cardFromText('keocard1.' + 'A'.repeat(60000)), /too long/);
+  textThrows('a text far too long is refused before it is decoded (past twice the cap of 65,536 characters)', () => hello.cardFromText('keocard1.' + 'A'.repeat(140000)), /too long/);
+  {
+    // the text form checks nothing, so a card with a padding member stands for a card with a long log: 40,000 characters is over the old cap (24,000) and under the new one
+    const padded = (n) => ({ hello: Object.assign({}, cm.hello, { pad: 'x'.repeat(n) }), sig: cm.sig });
+    let mid = null, midBack = null;
+    try { mid = hello.cardToText(padded(30000)); midBack = hello.cardFromText(mid); } catch (e) { mid = 'THREW ' + e.message; }
+    ok('a card text longer than the old cap of 24,000 characters (here ' + String(mid).length + ') is written and read back whole', typeof mid === 'string' && mid.length > 24000 && mid.length < 65536 && midBack && midBack.hello.pad.length === 30000 && midBack.sig === cm.sig, String(mid).slice(0, 60));
+    textThrows('a card whose text would pass 65,536 characters is not written', () => hello.cardToText(padded(50000)), /too long to write/);
+  }
   textThrows('the writer refuses a message that is not a card', () => hello.cardToText(cm.hello), /not a keo card/);
   textThrows('the writer refuses a proof (another purpose)', () => hello.cardToText(JSON.parse(JSON.stringify({ hello: { purpose: 'keo-p2p-channel' }, sig: 's' }))), /not a keo card/);
   ok('text of a message of another purpose reads (the text form checks nothing) and the checker then refuses it',

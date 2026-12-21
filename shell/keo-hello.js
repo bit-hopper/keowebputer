@@ -182,6 +182,7 @@
     var h = { v: 1, purpose: PURPOSE, role: role, fps: fps.slice(), time: new Date(opts.now || Date.now()).toISOString(),
       did: proof.did, inception: proof.inception, inceptionSigs: proof.sigs, cert: proof.cert };
     if (proof.events && proof.events.length) h.events = proof.events;
+    if (proof.pqHead) h.pqHead = proof.pqHead;
     if (opts.name) h.name = String(opts.name).replace(/\s+/g, ' ').trim().slice(0, MAX_NAME);
     return h;
   }
@@ -281,19 +282,28 @@
   // refused for another reason. Any answer other than those is refused, and so is a `pin` that throws or a kept log that does not verify.
   // Not given: the log is checked on its own, as before (callers that have no signed-in session, and the node tests).
   function withBehind(result, who) { if (who.behind) result.behind = true; return result; }
+  // The log a proof, dial or card shows, as the log book takes it: `pqHead` (the post-quantum attestation of the log's end) is a member of it only when the
+  // sender sent one, so a classical identity's log has exactly the shape it always had.
+  function shownLog(h) {
+    var log = { inception: h.inception, sigs: h.inceptionSigs, events: h.events || [] };
+    if (h.pqHead !== undefined) log.pqHead = h.pqHead;
+    return log;
+  }
   async function signerError(msg, h, now, audience, pin) {
-    var v = await kd.verifyLog({ inception: h.inception, sigs: h.inceptionSigs, events: h.events });
+    // verifyCurrent, not verifyLog: for an identity with post-quantum keys the log must carry the attestation that it ends where it says, or an extension
+    // of it with forged passkey signatures would be taken as the identity's present state
+    var v = await kd.verifyCurrent(shownLog(h));
     if (!v.ok) return { error: 'The identity does not verify: ' + v.error };
     if (v.did !== h.did) return { error: 'The identity does not match its proof.' };
     var state = v.state, events = h.events, behind = false;
     if (pin) {
-      var r = await pin(h.did, { inception: h.inception, sigs: h.inceptionSigs, events: h.events || [] });
+      var r = await pin(h.did, shownLog(h));
       var status = r && r.status;
       if (status === 'shorter') {
         // The shown log is an OLDER copy of the one this device keeps. That alone is no reason to refuse the device (an honest device that has
         // only missed a later event shows one too), but nothing it shows may be taken as the identity's present state: the device is checked
         // against the kept, newer log, which names every key and device removed since. A removed device is refused there, as removed.
-        var kv = r.kept && await kd.verifyLog(r.kept, h.did);
+        var kv = r.kept && await kd.verifyCurrent(r.kept, h.did);
         if (!kv || !kv.ok) return { error: 'This device has already seen a newer version of that identity and could not use it to check this one, so an older copy is not trusted.' };
         state = kv.state; events = r.kept.events; behind = true;
       } else if (status === 'fork') return { error: 'That identity\'s history disagrees with what this device has already seen of it, so it is not trusted.' };
@@ -301,8 +311,19 @@
     }
     var ce = await certError(h.cert, state, h.inception, h.did, now, audience, events);
     if (ce) return { error: 'The other side\'s device is not vouched for: ' + ce + '.' };
+    var P = state.pq ? kd.pqLib() : null;
+    if (state.pq) {
+      // An identity with post-quantum keys: the delegation carries a post-quantum signature too (and is not one that no passkey signed)
+      if (!P) return { error: 'This identity has post-quantum keys and this build cannot check them.' };
+      var pce = await P.certPqError(h.cert, state.pq);
+      if (pce) return { error: 'The other side\'s device is not vouched for: ' + pce + '.' };
+    }
     var devKey = await subtle.importKey('jwk', plainJwk(h.cert.devicePubKeyJwk), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
     if (!(await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, devKey, kd.unb64u(msg.sig), signedBytes(h)))) return { error: 'The other side\'s signature does not match.' };
+    if (P) {
+      var pde = await P.devicePqError(msg.pq, 'statement', signedBytes(h), state, h.cert.devicePubKeyJwk);
+      if (pde) return { error: 'The other side\'s signature is not enough for this identity: ' + pde + '.' };
+    }
     return behind ? { did: h.did, behind: true } : { did: h.did };
   }
 
@@ -318,6 +339,7 @@
     var h = { v: 1, purpose: DIAL_PURPOSE, to: o.to, nonce: o.nonce, c: o.c, time: new Date(o.now || Date.now()).toISOString(),
       did: proof.did, inception: proof.inception, inceptionSigs: proof.sigs, cert: proof.cert };
     if (proof.events && proof.events.length) h.events = proof.events;
+    if (proof.pqHead) h.pqHead = proof.pqHead;
     return h;
   }
   // msg = { hello, sig }. opts: { to (the DID this side is), c (the hash of the code that came with it), now, audience, pin (see signerError) }.
@@ -389,6 +411,7 @@
     var h = { v: 1, purpose: CARD_PURPOSE, seq: o.seq, helpers: helpers.map(plainHelper), time: new Date(o.now || Date.now()).toISOString(),
       did: proof.did, inception: proof.inception, inceptionSigs: proof.sigs, cert: proof.cert };
     if (proof.events && proof.events.length) h.events = proof.events;
+    if (proof.pqHead) h.pqHead = proof.pqHead;
     return h;
   }
   // The id the identity's log gives a device key (keo-identity.js): the hash of the key in its canonical form.
@@ -447,10 +470,15 @@
   // adds nothing the signature does not cover, and reading it back proves nothing: the result goes to verifyCard like a card that arrived
   // any other way. A card holds the identity's log and a delegation certificate, so the text is a few kilobytes (too long for a small QR);
   // and the certificate it carries lasts as long as the session that signed it (12 hours), after which verifyCard refuses the card.
-  var CARD_TEXT_PREFIX = 'keocard1.', MAX_CARD_TEXT = 24000;
+  // The cap is 65,536 characters (the size a link code is allowed too, keo-enroll-code.js), since an identity with post-quantum keys adds about 14 KB
+  // to a card (one key and three signatures of ML-DSA-44, written in base64url) and 24,000 characters held only a log with no events after its
+  // inception. A card is pasted or opened from a link, never scanned.
+  var CARD_TEXT_PREFIX = 'keocard1.', MAX_CARD_TEXT = 65536;
   function cardToText(msg) {
     if (!msg || typeof msg.sig !== 'string' || !msg.hello || typeof msg.hello !== 'object' || msg.hello.purpose !== CARD_PURPOSE) throw new Error('That is not a keo card.');
-    var text = CARD_TEXT_PREFIX + kd.b64u(enc.encode(JSON.stringify({ hello: msg.hello, sig: msg.sig })));
+    var body = { hello: msg.hello, sig: msg.sig };
+    if (msg.pq !== undefined) body.pq = msg.pq;
+    var text = CARD_TEXT_PREFIX + kd.b64u(enc.encode(JSON.stringify(body)));
     if (text.length > MAX_CARD_TEXT) throw new Error('That card is too long to write as text.');
     return text;
   }
@@ -466,7 +494,9 @@
     var o;
     try { o = JSON.parse(new TextDecoder().decode(kd.unb64u(m))); } catch (e) { throw new Error('That is not a valid keo card.'); }
     if (!o || typeof o !== 'object' || !o.hello || typeof o.hello !== 'object' || typeof o.sig !== 'string') throw new Error('That is not a valid keo card.');
-    return { hello: o.hello, sig: o.sig };
+    var card = { hello: o.hello, sig: o.sig };
+    if (o.pq !== undefined) card.pq = o.pq;
+    return card;
   }
 
   // ---- an introduction (small enough for a QR) -----------------------------------------------------------------------------------

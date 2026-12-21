@@ -113,9 +113,11 @@
     }
     async function offerLogNow(did, log) {
       var v;
-      try { v = await kd.verifyLog(log, did); } catch (e) { v = { ok: false, error: 'the log could not be checked' }; }
+      // verifyCurrent: a log that is taken as the identity's present state must, for an identity with post-quantum keys, carry the attestation of its end
+      try { v = await kd.verifyCurrent(log, did); } catch (e) { v = { ok: false, error: 'the log could not be checked' }; }
       if (!v.ok) return { status: 'refused', error: 'that identity log does not verify: ' + v.error };
       var clean = { inception: log.inception, sigs: log.sigs, events: (log.events || []).map(function (x) { return { event: x.event, sigs: x.sigs }; }) };
+      if (log.pqHead !== undefined) clean.pqHead = log.pqHead;     // kept with the log it attests: the book hands this log back as the one to check a shorter copy against
       var kept = await pinnedLog(did);
       async function pin() { await write('log', await logKey(did), clean); logs.set(did, clean); }
       if (!kept) { await pin(); return { status: 'new', seq: clean.events.length }; }

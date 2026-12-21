@@ -116,6 +116,8 @@
     var log = { inception: o.inception, sigs: o.sigs, events: o.events };
     var v = await kd.verifyLog(log, o.did);
     if (!v.ok) throw bad('That backup\'s identity record does not check out: ' + v.error + '.');
+    // The file has no member for the attestation of the log's end (pqHead), so a log whose identity has post-quantum keys could not be restored whole.
+    if (v.state.pq) throw bad('That backup is for an identity with post-quantum keys, which this version cannot restore yet.');
     var key = v.state.authority.keys.filter(function (k) { return k.id === o.credentialId; })[0];
     if (!key) throw bad('The passkey in that backup is not one the identity lists, so it was not used.');
     if (key.kind === 'phone') throw bad('That backup is for an identity held on a phone, which this cannot restore.');

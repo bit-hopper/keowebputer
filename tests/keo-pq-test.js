@@ -317,13 +317,16 @@ const argv = process.argv.slice(2), acvpDir = argv.indexOf('--acvp') >= 0 ? argv
   ok('an attestation does not carry over to a log with one more event whose passkey signatures a forger could supply', typeof (await pq.verifyHead({ ...logAt(1, S.head1), events: [...logAt(1).events, { event: { v: 1, type: 'add-device', seq: 2, prev: kd.b64u(await kd.eventHash(S.setPq1.event)), time: '2026-12-20T11:00:00.000Z', add: { device: { id: 'evil' } } }, sigs: { authority: [] } }] }, S.did, st1)) === 'string');
   ok('the sentence says what is missing, in words, with no internal names', /attested/.test(await pq.verifyHead(logAt(1), S.did, st1)) && !/undefined|\[object/.test(await pq.verifyHead(logAt(1), S.did, st1)));
 
-  // ================================================================ the existing code is untouched, and this is not wired
+  // ================================================================ what is wired: only the VERIFYING half (tests/keo-pqverify-test.js covers it); nothing in the shell PRODUCES post-quantum material
   {
     const root = path.join(__dirname, '..');
     const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
-    ok('keo-did.js does not mention the post-quantum layer (the event type list is still the five known)', !/set-pq|pqHead|keoPq|keo-pq|state\.pq/.test(read('shell/keo-did.js')) && /EVENT_TYPES = \['add-authority', 'add-device', 'remove-authority', 'remove-device', 'set-encryption-key'\]/.test(read('shell/keo-did.js')));
-    ok('NOT WIRED: the build does not ship keo-pq.js or keo-pqsig.js and the start page does not load them (change this check when they are wired, on purpose)', !/keo-pq(sig)?\.js/.test(read('extension/build.js')) && !/keo-pq(sig)?\.js/.test(read('shell/start.html')));
-    ok('NOT WIRED: no other file of the shell calls the layer', fs.readdirSync(path.join(root, 'shell')).filter((f) => f.endsWith('.js') && f !== 'keo-pq.js' && f !== 'keo-pqsig.js').every((f) => !/keoPq\b|keo-pq\.js/.test(read('shell/' + f))));
+    ok('WIRED (verifying only): keo-did.js knows the `set-pq` event and finds the layer through its lazy lookup', /EVENT_TYPES = \['add-authority', 'add-device', 'remove-authority', 'remove-device', 'set-encryption-key', 'set-pq'\]/.test(read('shell/keo-did.js')) && /function pqLib\(\)/.test(read('shell/keo-did.js')));
+    ok('WIRED: the build ships keo-pqsig.js and keo-pq.js and the start page loads them after keo-did.js', /'keo-did\.js', 'keo-pqsig\.js', 'keo-pq\.js'/.test(read('extension/build.js')) && read('shell/start.html').indexOf('keo-pq.js') > read('shell/start.html').indexOf('keo-pqsig.js') && read('shell/start.html').indexOf('keo-pqsig.js') > read('shell/start.html').indexOf('keo-did.js'));
+    // the producing functions are the library's own; the shell must not call them yet (a later slice, behind a constant that ships off)
+    const producers = ['authorityKeyPair', 'deviceKeyPair', 'authoritySig', 'deviceSig', 'setPqEntry', 'setPqEvent', 'setPqSigs', 'makeHead', 'makeCertPq', 'commitment'];
+    const callers = fs.readdirSync(path.join(root, 'shell')).filter((f) => f.endsWith('.js') && f !== 'keo-pq.js' && f !== 'keo-pqsig.js').filter((f) => producers.some((n) => new RegExp('\\b(?:keoPq|pq|P|PL|lib)\\.' + n + '\\b').test(read('shell/' + f))));
+    ok('NOT PRODUCING: no other file of the shell calls a producing function of the layer (' + (callers.join(', ') || 'none found') + ')', callers.length === 0);
   }
 
   pq.wipe(a1.seed, a1.secretKey, a2.seed, a2.secretKey, dA.seed, dA.secretKey, dB.seed, dB.secretKey);

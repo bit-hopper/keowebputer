@@ -77,6 +77,14 @@
 
   function isObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
   function hasOnly(o, keys) { return Object.keys(o).every(function (k) { return keys.indexOf(k) >= 0; }); }
+  // The envelope is { event, sig } and, for an identity with post-quantum keys, { event, sig, pq }: pq is the device's post-quantum signature over the same bytes
+  // (keo-pq.js). Here only its SHAPE is bounded, whoever the author is, because the envelope is stored as it came: an object of the four members of a device
+  // signature, each a short value. Whether it is REQUIRED, and whether it verifies, is checkAuthor's (it depends on the author's log).
+  function pqShapeBad(env) {
+    if (env.pq === undefined) return false;
+    var p = env.pq;
+    return !isObj(p) || !hasOnly(p, ['alg', 'version', 'sig', 'key']) || ['alg', 'sig', 'key'].some(function (m) { return typeof p[m] !== 'string' || p[m].length > 4000; }) || typeof p.version !== 'number';
+  }
   function fail(error) { return { ok: false, error: error }; }
   function pending(error, waitFor) { return { ok: false, pending: true, waitFor: waitFor, error: error }; }
   function bytesFromB64u(s) { var b = kd.unb64u(s); if (kd.b64u(b) !== s) throw new Error('not canonical base64url'); return b; }
@@ -148,7 +156,7 @@
   }
   // null when the envelope has the right shape and sizes, else a sentence. Looks at nothing but the shape.
   function shapeError(env) {
-    if (!isObj(env) || !hasOnly(env, ['event', 'sig']) || !isObj(env.event) || typeof env.sig !== 'string') return 'that is not a signed wiki version';
+    if (!isObj(env) || !hasOnly(env, ['event', 'sig', 'pq']) || pqShapeBad(env) || !isObj(env.event) || typeof env.sig !== 'string') return 'that is not a signed wiki version';
     var e = env.event;
     if (!hasOnly(e, ['v', 'purpose', 'objId', 'parents', 'author', 'authorLog', 'clients', 'payload', 'created']) || e.v !== 1 || e.purpose !== PURPOSE) return 'that is not a wiki version event';
     var head = headerError(e);
@@ -258,6 +266,15 @@
       if (sig.length === 64) okSig = await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, await subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: dev.jwk.x, y: dev.jwk.y }, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']), sig, signedBytes(e));
     } catch (x) { okSig = false; }
     if (!okSig) return fail('the signature does not verify');
+    // As of THIS point of the author's log: an identity that had post-quantum keys by then needs the device's post-quantum signature as well, and an edit
+    // that names a point before they were published is a classical edit for good (it could not have been signed any other way). The envelope's `pq` is
+    // read only when the log of that point asks for it.
+    if (v.state.pq) {
+      var P = kd.pqLib();
+      if (!P) return fail('the author\'s identity has post-quantum keys and this build cannot check them');
+      var pde = await P.devicePqError(env.pq, 'wiki', signedBytes(e), v.state, dev.jwk);
+      if (pde) return fail('the author\'s identity requires a post-quantum signature as well, and ' + pde);
+    }
     return { ok: true };
   }
 
@@ -332,7 +349,7 @@
       change: { op: o.change.op, did: o.change.did }, created: o.created || new Date().toISOString() };
   }
   function policyShapeError(env) {
-    if (!isObj(env) || !hasOnly(env, ['event', 'sig']) || !isObj(env.event) || typeof env.sig !== 'string') return 'that is not a signed change of who may write a page';
+    if (!isObj(env) || !hasOnly(env, ['event', 'sig', 'pq']) || pqShapeBad(env) || !isObj(env.event) || typeof env.sig !== 'string') return 'that is not a signed change of who may write a page';
     var e = env.event;
     if (!hasOnly(e, ['v', 'purpose', 'objId', 'parents', 'author', 'authorLog', 'change', 'created']) || e.v !== 1 || e.purpose !== POLICY_PURPOSE) return 'that is not a change of who may write a page';
     var head = headerError(e);

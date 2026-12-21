@@ -66,6 +66,12 @@
   function plainJwk(j) { return { kty: j.kty, crv: j.crv, x: j.x, y: j.y }; }
   function jwkText(j) { return kd.canonicalJson(plainJwk(j)); }
   function signedBytes(hello) { return enc.encode(kd.canonicalJson(hello)); }
+  // The log a bundle carries, as the log book keeps it: `pqHead` (the post-quantum attestation of the log's end) is a member only when the bundle has one.
+  function bundleLog(bundle) {
+    var log = { inception: bundle.inception, sigs: bundle.inceptionSigs, events: bundle.events || [] };
+    if (bundle.pqHead !== undefined) log.pqHead = bundle.pqHead;
+    return log;
+  }
   async function bundleRef(bundle) { return kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(bundle)))); }
   async function helloHash(hello) { return kd.b64u(await kd.eventHash(hello)); }
   async function receiptHash(r) { return kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(r)))); }
@@ -161,8 +167,9 @@
       var t = Date.parse(h.time);
       if (!(t > received - maxQueue)) return fail('That statement is too old.');
       if (t > received + SKEW_MS) return fail('That statement is dated in the future (check the clock).');
-      var log = { inception: bundle.inception, sigs: bundle.inceptionSigs, events: bundle.events || [] };
-      var v = opts.cache && opts.cache.has(ref) ? opts.cache.get(ref) : await kd.verifyLog(log);
+      var log = bundleLog(bundle);
+      // verifyCurrent: an identity with post-quantum keys must show the attestation that its log ends where it does (see keo-did.js)
+      var v = opts.cache && opts.cache.has(ref) ? opts.cache.get(ref) : await kd.verifyCurrent(log);
       if (opts.cache && !opts.cache.has(ref)) opts.cache.set(ref, v);
       if (!v.ok) return fail('The identity does not verify: ' + v.error);
       if (v.did !== h.did) return fail('The identity does not match its proof.');
@@ -172,7 +179,7 @@
         seenAt = (r && r.seenAt) || null;
         if (status === 'shorter') {
           // an older copy of a log this device already keeps: nothing it shows is taken as the present state, the kept, newer log decides
-          var kv = r.kept && (await kd.verifyLog(r.kept, h.did));
+          var kv = r.kept && (await kd.verifyCurrent(r.kept, h.did));
           if (!kv || !kv.ok) return fail('The identity\'s kept log could not be used to check this one.');
           state = kv.state; log = r.kept;
         } else if (status === 'fork') return fail('That identity\'s history disagrees with what this host has already seen of it.');
@@ -181,10 +188,21 @@
       }
       var ce = await certError(bundle.cert, log, state, h.did, t, received, opts.audience, seenAt);
       if (ce) return fail('The device is not vouched for: ' + ce + '.');
+      var P = state.pq ? kd.pqLib() : null;
+      if (state.pq) {
+        // An identity with post-quantum keys: the delegation carries a post-quantum signature too, and is not one that no passkey signed
+        if (!P) return fail('This identity has post-quantum keys and this build cannot check them.');
+        var pce = await P.certPqError(bundle.cert, state.pq);
+        if (pce) return fail('The device is not vouched for: ' + pce + '.');
+      }
       var devKey = await subtle.importKey('jwk', plainJwk(bundle.cert.devicePubKeyJwk), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
       var sigOk = false;
       try { sigOk = await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, devKey, kd.unb64u(msg.sig), signedBytes(h)); } catch (e) { sigOk = false; }
       if (!sigOk) return fail('The signature does not match.');
+      if (P) {
+        var pde = await P.devicePqError(msg.pq, 'statement', signedBytes(h), state, bundle.cert.devicePubKeyJwk);
+        if (pde) return fail('The signature is not enough for this identity: ' + pde + '.');
+      }
       return { ok: true, did: h.did, hello: h, keyed: !!(state && state.encryption) };
     } catch (e) {
       return fail('That statement could not be checked.');
@@ -211,7 +229,7 @@
     var clock = function () { return typeof o.now === 'function' ? o.now() : o.now === undefined ? Date.now() : o.now; };
 
     function noteLog(bundle) {
-      var log = { inception: bundle.inception, sigs: bundle.inceptionSigs, events: bundle.events || [] }, kept = R.logs[bundle.did];
+      var log = bundleLog(bundle), kept = R.logs[bundle.did];
       var c = kd.compareLogs(kept, log);
       if (c.status === 'new' || c.status === 'extended') R.logs[bundle.did] = log;
     }

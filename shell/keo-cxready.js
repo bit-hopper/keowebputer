@@ -40,7 +40,7 @@
     try { log = await logOf(did); } catch (e) { return { ok: false, why: 'no-log', error: 'The record of this identity could not be read.' }; }
     if (!log) return { ok: false, why: 'no-log', error: 'This device holds no record of this identity.' };
     var v;
-    try { v = await kd.verifyLog(log, did); } catch (e) { return { ok: false, why: 'bad-log', error: 'The record of this identity could not be checked.' }; }
+    try { v = await kd.verifyCurrent(log, did); } catch (e) { return { ok: false, why: 'bad-log', error: 'The record of this identity could not be checked.' }; }
     if (!v || !v.ok) return { ok: false, why: 'bad-log', error: 'The record of this identity does not check out' + (v && v.error ? ': ' + v.error : '.') };
     var entry = v.state && v.state.encryption;
     if (!entry) return { ok: false, why: 'no-key', error: 'This identity has not set up a way to receive a group\'s key.' };

@@ -27,7 +27,7 @@
     if (helpers === null || !h.ready() || !h.friend) return Promise.resolve(false);
     return ownCard().then(function (msg) {
       if (!h.ready() || !h.friend) return false;
-      h.send({ t: 'card.set', hello: msg.hello, sig: msg.sig });
+      h.send({ t: 'card.set', hello: msg.hello, sig: msg.sig, pq: msg.pq });
       return true;
     }).catch(function (e) { notes[h.id] = 'could not send our card: ' + (e && e.message || e); return false; });
   }
@@ -51,7 +51,7 @@
     if (counts[h.id] > MAX_CARDS_PER_CONNECTION) throw new Error('too many cards');
     var did = h.peer.did;
     // `pin`: the log book. The card comes over a connection that proved this DID, so its log is pinned like the proof's was.
-    return hello.verifyCard({ hello: m.hello, sig: m.sig }, { did: did, audience: location.origin, pin: function (d, log) { return window.keoWiki.pin(d, log); } }).then(function (v) {
+    return hello.verifyCard({ hello: m.hello, sig: m.sig, pq: m.pq }, { did: did, audience: location.origin, pin: function (d, log) { return window.keoWiki.pin(d, log); } }).then(function (v) {
       if (!v.ok) { notes[h.id] = 'dropped a card: ' + v.error; return; }
       return contacts.setCard(did, v).then(function () { notes[h.id] = 'kept a card (version ' + v.seq + ')'; });
     }).catch(function (e) { notes[h.id] = 'could not keep a card: ' + (e && e.message || e); });
