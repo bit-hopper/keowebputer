@@ -550,7 +550,11 @@
       hostError: function (h) { return hc().hostError(h); },
       read: function (a) { return hc().readConstellation(a); },
       send: function (a) { return hc().sendEvent(a); },
-      ownLog: function () { return root.keoIdentity.deviceProof().then(function (p) { return { inception: p.inception, sigs: p.sigs, events: p.events || [] }; }); },
+      ownLog: function () { return root.keoIdentity.deviceProof().then(function (p) {
+        var log = { inception: p.inception, sigs: p.sigs, events: p.events || [] };
+        if (p.pqHead !== undefined) log.pqHead = p.pqHead;       // the attestation of the log's end goes with a log that has one
+        return log;
+      }); },
       bookLog: function (did) { return root.keoWiki.store().logOf(did); },
       // the friend book is read into memory once per session: `prepare` makes sure it is, and `friend` then answers at once
       prepare: function () { return root.keoContacts.ensure(); },

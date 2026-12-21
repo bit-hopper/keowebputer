@@ -269,13 +269,19 @@
     [fields, extra].forEach(function (more) {
       if (more) Object.keys(more).forEach(function (k) { if (hello[k] !== undefined) throw new Error('A signed field cannot be replaced.'); hello[k] = more[k]; });
     });
-    var sig = await root.keoIdentity.signWithDevice(enc.encode(kd.canonicalJson(hello)), s.did);
-    return { hello: hello, sig: sig, bundle: bundle };
+    var signed = enc.encode(kd.canonicalJson(hello));
+    var sig = await root.keoIdentity.signWithDevice(signed, s.did);
+    // an identity with post-quantum keys adds the device's post-quantum signature over the same bytes (null for any other)
+    var pq = await root.keoIdentity.devicePq(signed, s.did, 'statement');
+    var st = { hello: hello, sig: sig, bundle: bundle };
+    if (pq) st.pq = pq;
+    return st;
   }
   // Sends a statement; resolves the host's answer when it is { ok: true, record }, else rejects with the host's own words and `e.status`.
   // `copies` go beside the statement (a key change's copies: keo-server takes them from the request, never from the statement).
   async function post(url, st, copies) {
     var body = { msg: { hello: st.hello, sig: st.sig }, bundle: st.bundle };
+    if (st.pq) body.msg.pq = st.pq;
     if (copies !== undefined) body.copies = copies;
     var r = await request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (!r.ok || !r.body || r.body.ok !== true) throw fail((r.body && typeof r.body.error === 'string' && r.body.error) || ('The host answered ' + r.status + '.'), { status: r.status });
@@ -383,6 +389,7 @@
     var att = await judge(r.body.record, { host: host, name: name, did: s.did, hello: hello, hostKey: hostKey });
     // The claim kept is the one THIS device sent, not whatever the host handed back with its record: the record's claim hash was checked against it.
     var kept = { attestation: att, sig: r.body.record.sig, claim: { msg: { hello: hello, sig: sig }, bundle: bundle }, keptAt: new Date().toISOString() };
+    if (st.pq) kept.claim.msg.pq = st.pq;
     return serial(async function () {
       var cur = await signedIn();
       if (cur.did !== s.did) throw fail('The session changed.');

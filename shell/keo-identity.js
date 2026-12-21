@@ -35,6 +35,14 @@
   // of the commit before the mail key). It is a constant only so that a test can make an identity the way an older build did (a copy of
   // the package with it false), to test publishing the first key. Never a parameter: nothing a world sends may decide it.
   var MAIL_KEY_IN_INCEPTION = true;
+  // POST-QUANTUM SIGNATURES, THE PRODUCING HALF (pq-format.md; keo-pq.js is the format, keo-did.js and the other readers already CHECK it). OFF in every build.
+  // On, this page (a) gives every NEW identity post-quantum keys in its inception, (b) can publish `set-pq` for an existing one (publishPq, a hard break for
+  // any build that does not know the event), (c) signs sessions, statements, proofs, dials, cards and wiki edits of an identity that has keys with them.
+  // (c) works whatever the switch says: it only uses keys an identity already has, and an identity made by this page with the switch off has none.
+  // Nothing in the world's bridge reaches any of it, and nothing here may be switched on before: every device of the people who will use it runs a build
+  // that VERIFIES (slice 2), a host that can recover its owner exists (prod-ready.md item 4), and the link, restore and backup flows work for such an
+  // identity (they refuse one today: refusePq). Never a parameter: nothing a world sends may decide it. A test turns it on in a scratch copy.
+  var PQ_PRODUCE_ENABLED = false;
 
   // ---- storage: one record per identity, keyed by DID --------------------------------------------------------------
   function openDb() {
@@ -87,6 +95,87 @@
   function refusePq(v) {
     if (v && v.ok && v.state && v.state.pq) throw new Error('This identity has post-quantum keys, which this version of keo cannot link, restore or keep yet.');
   }
+  // ---- post-quantum keys this page holds (see PQ_PRODUCE_ENABLED) ----------------------------------------------------------------
+  // A cheap hint, with no checking, that a record's log may carry post-quantum keys: only used to decide whether to verify the log BEFORE a passkey
+  // prompt (a classical identity keeps exactly the order of steps it always had). What decides is kd.verifyLog's `state.pq`.
+  function looksPq(rec) {
+    return rec.pqHead !== undefined || !!(rec.inception && rec.inception.state && rec.inception.state.pq !== undefined) ||
+      (rec.events || []).some(function (e) { return e && e.event && e.event.type === 'set-pq'; });
+  }
+  function needPqCode() {
+    if (!window.keoPq || !window.keoPqsig) throw new Error('The post-quantum signature code is not loaded in this page.');
+    return window.keoPq;
+  }
+  // What a device needs to sign with its post-quantum key: { version, deviceId, pair (or null), problem (a sentence, or null) }. `devices` is the folded
+  // log's device list. The key is DERIVED from the account secret, never stored; the log must list exactly the key the secret makes for this device.
+  async function pqDeviceMaterial(secret, pqState, devices, deviceJwk) {
+    var P = needPqCode(), id = await deviceIdOf(deviceJwk);
+    var pair = await P.deviceKeyPair(secret, pqState.version, id);
+    var listed = (devices || []).filter(function (d) { return d.id === id; })[0];
+    if (!listed || listed.pq !== await P.commitment(pair.publicKey)) {
+      P.wipe(pair.secretKey, pair.seed);
+      return { version: pqState.version, deviceId: id, pair: null,
+        problem: 'This device is not listed in the identity\'s record with the post-quantum key its account secret makes, so it cannot sign as this identity.' };
+    }
+    return { version: pqState.version, deviceId: id, pair: pair, problem: null };
+  }
+  // The same material kept for a reload: the SEED, sealed under the session's world key (non-extractable) with the identity in the authenticated header.
+  // The seed is all that is kept; the pair is made again from it (key generation is deterministic).
+  function pqAad(did) { return enc.encode('keo/pq-session/v1' + '\u0000' + did); }
+  async function pqSealSeed(worldKey, did, seed) {
+    var iv = rnd(12), ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv, additionalData: pqAad(did) }, worldKey, seed));
+    return { iv: kd.b64u(iv), ct: kd.b64u(ct) };
+  }
+  async function pqOpenSeed(worldKey, did, sealed) {
+    try {
+      if (!sealed || typeof sealed.iv !== 'string' || typeof sealed.ct !== 'string') return null;
+      var seed = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: kd.unb64u(sealed.iv), additionalData: pqAad(did) }, worldKey, kd.unb64u(sealed.ct)));
+      return seed.length === 32 ? seed : null;
+    } catch (e) { return null; }
+  }
+  // The material as the session holds it: the pair in memory, the sealed seed beside it for the saved session record. The seed copy is overwritten.
+  async function pqForSession(worldKey, did, mat) {
+    if (!mat) return null;
+    var out = { version: mat.version, deviceId: mat.deviceId, pair: mat.pair, sealed: null, problem: mat.problem };
+    if (mat.pair) { out.sealed = await pqSealSeed(worldKey, did, mat.pair.seed); mat.pair.seed.fill(0); }
+    return out;
+  }
+  async function pqFromSaved(worldKey, did, saved) {
+    if (!saved) return null;
+    var out = { version: saved.version, deviceId: saved.deviceId, pair: null, sealed: saved.sealed || null, problem: saved.problem || null };
+    if (!out.problem && out.sealed) {
+      var seed = await pqOpenSeed(worldKey, did, out.sealed);
+      if (seed) { try { out.pair = await needPqCode().pairFromSeed(seed); out.pair.seed.fill(0); } catch (e) { out.pair = null; } }
+      if (!out.pair) out.problem = 'The post-quantum key of this session could not be restored: sign in again.';
+    }
+    return out;
+  }
+  function pqWipeSession(p) { if (p && p.pair) { p.pair.secretKey.fill(0); if (p.pair.seed) p.pair.seed.fill(0); } }
+  // One passkey prompt that only unlocks the account secret (a random challenge: nothing is signed). Used where the secret has to be in hand BEFORE
+  // the passkey signs something that contains a post-quantum signature (a session certificate), which a single prompt cannot do: the secret comes out
+  // of the very prompt that signs. Resolves the secret, non-extractable, checked against the record's check value.
+  async function unlockSecret(rec, diag, step) {
+    var a = await ceremony(diag, step, function () { return navigator.credentials.get({ publicKey: {
+      challenge: rnd(32), allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required',
+      extensions: { prf: { eval: { first: SALT } } } } }); });
+    var prf = prfOf(a);
+    if (!prf) throw new Error('No PRF output, so the account secret cannot be unlocked.');
+    var secret;
+    try { secret = await crypto.subtle.unwrapKey('raw', kd.unb64u(rec.wrappedAccountSecret), await prfKek(prf), 'AES-KW', { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']); }
+    finally { prf.fill(0); }
+    if (kd.b64u(await crypto.subtle.sign('HMAC', secret, enc.encode('keo/check'))) !== rec.check) throw new Error('The account secret did not unlock.');
+    return secret;
+  }
+  // A session certificate with its post-quantum signature added (made BEFORE the passkey signs, because the passkey signs the certificate with it inside:
+  // keo-hello.js certError). The authority key it is made with is derived from `secret` and must be the one the log names.
+  async function certWithPq(secret, pqState, cert) {
+    var P = needPqCode(), pair = await P.authorityKeyPair(secret, pqState.version);
+    try {
+      if (kd.b64u(pair.publicKey) !== pqState.key) throw new Error('The post-quantum key in this identity\'s record is not the one its account secret makes, so nothing was signed.');
+      return Object.assign({}, cert, { pq: await P.makeCertPq(cert, pair, pqState.version) });
+    } finally { P.wipe(pair.secretKey, pair.seed); }
+  }
+
   // The authority keys after every event, WITHOUT checking anything: for display only. Whatever decides a signature goes through
   // verifyLog, which does check.
   function keysOf(rec) {
@@ -163,6 +252,7 @@
     var diag = [];
     // Before any passkey is made: an identity without its key would need the later event, and a passkey left behind by a refusal here is clutter.
     if (MAIL_KEY_IN_INCEPTION && (!window.keoMailKey || !window.keoMlkem)) throw new Error('The mail key code is not loaded in this page, so an identity cannot be made.');
+    if (PQ_PRODUCE_ENABLED) needPqCode();
 
     // 1. the passkey. rp.id is omitted on purpose: the default is this origin's host, i.e. the extension id.
     var cred = await ceremony(diag, 'creating the passkey', function () { return navigator.credentials.create({ publicKey: {
@@ -183,6 +273,12 @@
     var disc = await kd.ed25519FromSeed(await kd.discoverySeed(secret, 1));
     var deviceKey = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
     var deviceJwk = plainEcJwk(await crypto.subtle.exportKey('jwk', deviceKey.publicKey));
+    var deviceId = kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(deviceJwk))));
+    // Post-quantum keys (PQ_PRODUCE_ENABLED): the authority key and this device's key, both made from the secret. The inception names the authority key
+    // and a commitment to the device's, so the DID (a hash of the inception) pins both. The secret halves are overwritten below, whatever happens.
+    var pqAuth = null, pqDev = null;
+    if (PQ_PRODUCE_ENABLED) { pqAuth = await window.keoPq.authorityKeyPair(secret, 1); pqDev = await window.keoPq.deviceKeyPair(secret, 1, deviceId); }
+    try {
 
     // 4. the inception event and the DID
     var now = new Date().toISOString();
@@ -191,11 +287,15 @@
       authority: { threshold: 1, keys: [{ id: credentialId, jwk: authJwk, rpId: rpId, kind: attachment === 'cross-platform' ? 'security-key' : 'platform', addedAt: now }] },
       next: null,
       // The device key this identity was made on. Listing it here is what lets the inception signature delegate it.
-      devices: [{ id: kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(deviceJwk)))), jwk: deviceJwk, addedAt: now }],
+      devices: [{ id: deviceId, jwk: deviceJwk, addedAt: now }],
       recovery: { guardians: [], threshold: 2, delayDays: 3 },
       discovery: { key: disc.publicZ32, version: 1 },
       services: [], claims: { handles: [] }, revoked: [] } };
     if (mailEntry) inception.state.encryption = mailEntry;
+    if (pqAuth) {
+      inception.state.pq = { v: 1, alg: window.keoPq.ALG, version: 1, key: kd.b64u(pqAuth.publicKey) };
+      inception.state.devices[0].pq = await window.keoPq.commitment(pqDev.publicKey);
+    }
     var H = await kd.eventHash(inception);
     var did = kd.didFor(disc.publicZ32, kd.b64u(H));
 
@@ -216,10 +316,20 @@
     var sigs = {
       discovery: kd.b64u(await crypto.subtle.sign({ name: 'Ed25519' }, disc.privateKey, H)),
       authority: [assertionSig(credentialId, assertion)] };
+    // the possession proof of the post-quantum key, and the attestation of the log's end (the inception alone: seq 0, head H)
+    var pqHead = null;
+    if (pqAuth) {
+      sigs.pq = window.keoPq.authoritySig('inception', H, pqAuth, 1);
+      pqHead = window.keoPq.makeHead(did, 0, H, pqAuth, 1);
+    }
 
     // 6. never store something the verifier would reject
     var v = await kd.verifyInception({ inception: inception, sigs: sigs });
     if (!v.ok || v.did !== did) throw new Error('The new identity did not verify: ' + (v.error || 'DID mismatch'));
+    if (pqAuth) {
+      var headWhy = await window.keoPq.verifyHead({ inception: inception, sigs: sigs, events: [], pqHead: pqHead }, did, inception.state.pq);
+      if (headWhy) throw new Error('The new identity\'s post-quantum attestation did not verify: ' + headWhy);
+    }
 
     // 7. wrap the secret under the passkey's PRF output, then keep the record
     var wrapped = await crypto.subtle.wrapKey('raw', secret, await prfKek(prf), 'AES-KW');
@@ -231,6 +341,7 @@
       deviceKey: { privateKey: deviceKey.privateKey, publicKey: deviceKey.publicKey, publicJwk: deviceJwk },
       discoveryKey: disc.privateKey
     };
+    if (pqHead) rec.pqHead = pqHead;
     await dbPut(rec);
     // Signing in as the identity just made: the secret is in hand, and the inception's own authority signature is the
     // delegation of this device (cert.via = 'inception': a verifier checks the device key against the verified inception's
@@ -241,7 +352,8 @@
         v: 1, via: 'inception', did: did, devicePubKeyJwk: deviceJwk, authorityKeyId: credentialId,
         issuedAt: now, exp: new Date(Date.parse(now) + SESSION_MS).toISOString(), aud: location.origin, scope: SESSION_SCOPE.slice(),
         assertion: { authenticatorData: sigs.authority[0].authenticatorData, clientDataJSON: sigs.authority[0].clientDataJSON, signature: sigs.authority[0].signature }
-      });
+      }, pqDev ? { version: 1, deviceId: deviceId, pair: pqDev, problem: null } : null);
+      pqDev = null;       // the session holds the pair now (and has overwritten its seed); it is not wiped below
     }
     var out = summary(rec);
     out.session = sessionInfo();
@@ -252,6 +364,7 @@
     out.transports = typeof cred.response.getTransports === 'function' ? cred.response.getTransports() : [];
     out.diag = diag;
     return out;
+    } finally { if (pqAuth) window.keoPq.wipe(pqAuth.secretKey, pqAuth.seed); if (pqDev) window.keoPq.wipe(pqDev.secretKey, pqDev.seed); }
   }
 
   // ---- the rest ------------------------------------------------------------------------------------------------------
@@ -292,7 +405,7 @@
   var SESSION_SCOPE = ['world:read', 'world:write', 'sign'];
   var HEARTBEAT_MS = 20 * 1000, RESUME_WINDOW_MS = 2 * 60 * 1000;
   var SESSION_DB = 'keo-session', SESSION_STORE = 's', TAB_KEY = 'keo.session';
-  var session = null;      // { id, info, worldKey, timer, beat }
+  var session = null;      // { id, info, worldKey, place, pq, timer, beat }; pq is null for an identity with no post-quantum keys (see pqForSession)
   var groupRun = null;     // the group-key opening that signing in started: { sid, state, report, error, promise } (see "group keys" below)
 
   function sessionDb() {
@@ -319,7 +432,9 @@
   }
   function saveSession() {
     if (!session) return Promise.resolve();
-    return sessionTx('readwrite', function (st) { return st.put({ id: session.id, info: session.info, worldKey: session.worldKey, place: session.place || null, seen: Date.now() }); }).catch(function () {});
+    // pq: only the sealed seed and words, never a key (pqSealSeed)
+    var pq = session.pq ? { version: session.pq.version, deviceId: session.pq.deviceId, sealed: session.pq.sealed, problem: session.pq.problem } : null;
+    return sessionTx('readwrite', function (st) { return st.put({ id: session.id, info: session.info, worldKey: session.worldKey, place: session.place || null, pq: pq, seen: Date.now() }); }).catch(function () {});
   }
   // Records nobody has touched within the window belong to a tab that is gone (or a browser that was closed).
   function purgeStale() {
@@ -355,6 +470,7 @@
       if (session.timer) clearTimeout(session.timer);
       if (session.beat) clearInterval(session.beat);
       var id = session.id;
+      pqWipeSession(session.pq);
       session = null;
       groupRun = null;   // the opening of group keys stops at its next step (it asks whether its session is still the one that started it)
       tabId(null);
@@ -391,11 +507,11 @@
     return saveSession().then(function () { return true; });
   }
 
-  function armSession(id, info, worldKey, place) {
+  function armSession(id, info, worldKey, place, pq) {
     var left = Date.parse(info.exp) - Date.now();
     var timer = setTimeout(function () { if (session && session.info === info) endSession(); }, Math.max(0, left));
     var beat = setInterval(function () { if (session && session.id === id) saveSession(); }, HEARTBEAT_MS);
-    session = { id: id, info: info, worldKey: worldKey, place: cleanPlace(place), timer: timer, beat: beat };
+    session = { id: id, info: info, worldKey: worldKey, place: cleanPlace(place), pq: pq || null, timer: timer, beat: beat };
   }
   // The key for saved worlds: one HMAC output of the secret under its own label, kept as a non-extractable AES-GCM key. The
   // label is all that separates it from the discovery seed and the check value, so it is never reused.
@@ -406,11 +522,12 @@
     return key;
   }
   // Starts the session for an identity whose secret was just unlocked (or just made). cert carries its own assertion.
-  async function startSession(rec, secret, worldKey, cert) {
+  // `pqMat` is what pqDeviceMaterial made for an identity that has post-quantum keys (this device's key to sign with), else absent.
+  async function startSession(rec, secret, worldKey, cert, pqMat) {
     await endSession();
     var id = kd.b64u(rnd(16));
     var info = { did: rec.did, label: rec.label, issuedAt: cert.issuedAt, exp: cert.exp, cert: cert };
-    armSession(id, info, worldKey);
+    armSession(id, info, worldKey, null, await pqForSession(worldKey, rec.did, pqMat));
     tabId(id);
     await saveSession();
     return info;
@@ -426,7 +543,7 @@
     if (!rec || Date.now() - rec.seen > RESUME_WINDOW_MS || Date.parse(rec.info.exp) <= Date.now()) { tabId(null); return null; }
     var ident = await dbGet(rec.info.did);
     if (!ident) { tabId(null); return null; }
-    armSession(rec.id, rec.info, rec.worldKey, rec.place);
+    armSession(rec.id, rec.info, rec.worldKey, rec.place, await pqFromSaved(rec.worldKey, rec.info.did, rec.pq));
     await saveSession();
     return sessionInfo();
   }
@@ -436,6 +553,11 @@
   async function signIn(args) {
     var rec = await dbGet(String(args.did));
     if (!rec) throw new Error('No such identity on this device.');
+    // An identity with post-quantum keys signs in by its own path (two prompts). A classical one goes on exactly as it always did.
+    if (looksPq(rec)) {
+      var early = await kd.verifyLog(logOf(rec));
+      if (early.ok && early.state.pq) return signInPq(rec, early);
+    }
     var now = Date.now(), diag = [];
     var cert = { v: 1, did: rec.did, devicePubKeyJwk: rec.deviceKey.publicJwk, issuedAt: new Date(now).toISOString(),
       exp: new Date(now + SESSION_MS).toISOString(), aud: location.origin, scope: SESSION_SCOPE.slice(), authorityKeyId: rec.credentialId };
@@ -469,6 +591,54 @@
     out.groupKeys = startGroupKeys(secret, folded.state, out.mailKey);
     out.diag = diag;
     return out;
+  }
+
+  // Signing in as an identity WITH post-quantum keys: TWO passkey prompts, not one. The session certificate must carry a post-quantum signature that the
+  // passkey then signs over (keo-hello.js certError checks the passkey's signature over the certificate WITH it, so that a build from before the layer
+  // still verifies the passkey half), and that signature needs a key made from the account secret, which comes out of a passkey prompt. A single
+  // prompt that both unlocks the secret and signs the certificate cannot contain a signature made from what it unlocks. (pq-format.md 4.6 said "no new
+  // prompt": that is wrong for this order.) The first prompt only unlocks (a random challenge), the second signs the finished certificate.
+  async function signInPq(rec, folded) {
+    var P = needPqCode(), diag = [];
+    var key = folded.state.authority.keys.filter(function (k) { return k.id === rec.credentialId; })[0];
+    if (!key) throw new Error('This device\'s passkey is not in the identity\'s log.');
+    var secret = await unlockSecret(rec, diag, 'unlocking the account secret');
+    var now = Date.now();
+    var cert = await certWithPq(secret, folded.state.pq, { v: 1, did: rec.did, devicePubKeyJwk: rec.deviceKey.publicJwk, issuedAt: new Date(now).toISOString(),
+      exp: new Date(now + SESSION_MS).toISOString(), aud: location.origin, scope: SESSION_SCOPE.slice(), authorityKeyId: rec.credentialId });
+    var challenge = await kd.eventHash(cert);
+    var a = await ceremony(diag, 'signing in', function () { return navigator.credentials.get({ publicKey: {
+      challenge: challenge, allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required' } }); });
+    var sig = assertionSig(rec.credentialId, a);
+    if (!(await kd.verifyAssertion(sig, key.jwk, challenge))) throw new Error('The passkey assertion did not verify.');
+    var msg = rnd(16), dsig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, rec.deviceKey.privateKey, msg);
+    if (!(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, rec.deviceKey.publicKey, dsig, msg))) throw new Error('The device key did not verify.');
+    var mat = await pqDeviceMaterial(secret, folded.state.pq, folded.state.devices, rec.deviceKey.publicJwk);
+    var info;
+    try {
+      info = await startSession(rec, secret, await worldKeyFrom(secret),
+        Object.assign({}, cert, { assertion: { authenticatorData: sig.authenticatorData, clientDataJSON: sig.clientDataJSON, signature: sig.signature } }), mat);
+    } catch (e) { if (mat.pair) P.wipe(mat.pair.secretKey, mat.pair.seed); throw e; }
+    var out = summary(rec);
+    out.assertionOrigin = JSON.parse(new TextDecoder().decode(a.response.clientDataJSON)).origin;
+    out.secretNonExtractable = secret.extractable === false;
+    out.session = info;
+    out.pq = { version: folded.state.pq.version, ok: !mat.problem, error: mat.problem };
+    out.mailKey = await mailKeyCheck(secret, folded.state);
+    out.groupKeys = startGroupKeys(secret, folded.state, out.mailKey);
+    out.diag = diag;
+    return out;
+  }
+  // The signed-in device's post-quantum signature over `bytes` for `purpose` ('statement' or 'wiki': keo-pq.js PURPOSES), or null when the identity has no
+  // post-quantum keys (a message of such an identity carries none). Like signWithDevice: never behind a bridge op (it signs whatever it is given), no
+  // prompt. The key is made from the account secret, so this proves "whoever holds the secret", NOT "this device" (pq-format.md 4.3). An identity that has
+  // keys and a session that cannot sign with them is an error in words, never a quiet classical message that every verifier would refuse.
+  async function devicePq(bytes, did, purpose) {
+    if (!session || session.info.did !== did) throw new Error('The signed-in identity changed.');
+    var p = session.pq;
+    if (!p) return null;
+    if (!p.pair) throw new Error(p.problem || 'This session cannot sign with the identity\'s post-quantum key: sign in again.');
+    return window.keoPq.deviceSig(purpose, bytes, p.pair, p.version);
   }
 
   // For code in THIS page only (the peer handshake, keo-p2p.js): what a stranger needs to check a signature of the signed-in
@@ -516,6 +686,9 @@
     var cert = { v: 1, did: rec.did, devicePubKeyJwk: rec.deviceKey.publicJwk, issuedAt: new Date(now).toISOString(), exp: null,
       aud: origin, scope: SESSION_SCOPE.slice(), authorityKeyId: rec.credentialId };
     var end = Math.min(now + SESSION_MS, Date.parse(session.info.exp));
+    var pqFolded = null;
+    if (looksPq(rec)) { var f0 = await kd.verifyLog(logOf(rec)); if (f0.ok && f0.state.pq) pqFolded = f0; }
+    if (args.via === 'inception' && pqFolded) throw new Error('This identity has post-quantum keys, so a host needs its passkey to vouch for this device.');
     if (args.via === 'inception') {
       var jwk = rec.deviceKey.publicJwk, listed = ((rec.inception.state && rec.inception.state.devices) || []).some(function (d) {
         return d && d.jwk && plainEcJwk(d.jwk).x === plainEcJwk(jwk).x && plainEcJwk(d.jwk).y === plainEcJwk(jwk).y; });
@@ -528,6 +701,20 @@
     }
     if (!(end - now >= HOST_CERT_MIN_MS)) throw new Error('This session is about to end: sign in again first.');
     cert.exp = new Date(end).toISOString();
+    if (pqFolded) {
+      // two prompts, for the reason signInPq gives: the first unlocks the secret, the second signs the certificate with the post-quantum signature in it
+      var pkey = pqFolded.state.authority.keys.filter(function (k) { return k.id === rec.credentialId; })[0];
+      if (!pkey) throw new Error('This device\'s passkey is not in the identity\'s log.');
+      var psecret = await unlockSecret(rec, diag, 'unlocking the account secret for a host');
+      var pcert = await certWithPq(psecret, pqFolded.state.pq, cert);
+      var pchallenge = await kd.eventHash(pcert);
+      var pa = await ceremony(diag, 'vouching for this device to a host', function () { return navigator.credentials.get({ publicKey: {
+        challenge: pchallenge, allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required' } }); });
+      var psig = assertionSig(rec.credentialId, pa);
+      if (!(await kd.verifyAssertion(psig, pkey.jwk, pchallenge))) throw new Error('The passkey assertion did not verify.');
+      if (!session || session.info.did !== did) throw new Error('The signed-in identity changed.');
+      return Object.assign({}, pcert, { assertion: { authenticatorData: psig.authenticatorData, clientDataJSON: psig.clientDataJSON, signature: psig.signature } });
+    }
     var challenge = await kd.eventHash(cert);
     var a = await ceremony(diag, 'vouching for this device to a host', function () { return navigator.credentials.get({ publicKey: {
       challenge: challenge, allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required' } }); });
@@ -679,6 +866,8 @@
     var folded = await kd.verifyLog(logOf(rec));
     if (!folded.ok) throw new Error('This identity\'s log does not verify: ' + folded.error);
     if (folded.state.authority.threshold !== 1) throw new Error('Adding a device to an identity that needs several passkeys is not supported yet.');
+    // Before the passkey is asked: the other side would refuse the log (enrollPreview), and the secret must not be unlocked to hand to a refusal.
+    refusePq(folded);
     var key = folded.state.authority.keys.filter(function (k) { return k.id === rec.credentialId; })[0];
     if (!key) throw new Error('This device\'s passkey is not in the identity\'s log.');
     var events = rec.events || [];
@@ -962,7 +1151,9 @@
   // Appends one event to the kept log, but only if the log still holds `expectLen` events. The passkey is asked between reading the log and
   // writing it, which can take a minute, and another tab, or the taking of a longer log (enrollAccept), may write in that time: an event
   // made on the old end would then not follow, and the log would be stuck holding a link that verifyLog refuses.
-  function dbAppendEvent(did, expectLen, entry) {
+  // `pqHead`: the attestation of the log's new end, written in the same transaction as the event (an identity with post-quantum keys is not accepted
+  // by a verifier with a log whose attestation covers another end).
+  function dbAppendEvent(did, expectLen, entry, pqHead) {
     var moved = false;
     return withStore('readwrite', function (s) {
       var g = s.get(did);
@@ -970,11 +1161,12 @@
         var r = g.result;
         if (!r || (r.events || []).length !== expectLen) { moved = true; try { g.transaction.abort(); } catch (e) {} return; }
         r.events = (r.events || []).concat([entry]);
+        if (pqHead) r.pqHead = pqHead;
         s.put(r);
       };
       return g;
     }).then(function () { return true; }, function (e) {
-      if (moved) throw new Error('This identity changed on this device while the passkey was being asked, so the mail key was not published. Try again.');
+      if (moved) throw new Error('This identity changed on this device while the passkey was being asked, so nothing was published. Try again.');
       throw e;
     });
   }
@@ -1017,6 +1209,13 @@
     prf.fill(0);
     if (kd.b64u(await crypto.subtle.sign('HMAC', secret, enc.encode('keo/check'))) !== rec.check) throw new Error('The account secret did not unlock.');
     var entry = await window.keoMailKey.entryFor(secret, 1);
+    // an identity with post-quantum keys: the event moves the log's end, so the attestation of the end is made again (the secret is in hand here)
+    var pqPair = null;
+    if (folded.state.pq) {
+      pqPair = await needPqCode().authorityKeyPair(secret, folded.state.pq.version);
+      if (kd.b64u(pqPair.publicKey) !== folded.state.pq.key) { window.keoPq.wipe(pqPair.secretKey, pqPair.seed); throw new Error('The post-quantum key in this identity\'s record is not the one its account secret makes, so nothing was published.'); }
+    }
+    try {
 
     // 2. the event, dated by the clock as it is NOW (the person may have taken a while over the first prompt), and signed by the passkey
     var nowMs = Date.now(), clock = kd.newEventTimeError(logOf(rec), nowMs);
@@ -1034,9 +1233,106 @@
     var v = await kd.verifyLog({ inception: rec.inception, sigs: rec.sigs, events: events.concat([item]) }, did);
     if (!v.ok) throw new Error('The log with the mail key does not verify: ' + v.error);
     if (!v.state.encryption || v.state.encryption.key !== entry.key) throw new Error('The log did not take the mail key that was made.');
-    await dbAppendEvent(did, events.length, item);
+    var head = null;
+    if (pqPair) {
+      head = window.keoPq.makeHead(did, ev.seq, H, pqPair, folded.state.pq.version);
+      var headWhy = await window.keoPq.verifyHead({ inception: rec.inception, sigs: rec.sigs, events: events.concat([item]), pqHead: head }, did, v.state.pq);
+      if (headWhy) throw new Error('The log with the mail key does not verify: ' + headWhy);
+    }
+    await dbAppendEvent(did, events.length, item, head);
     logGrew(did, 'mailkey');
     return { v: 1, published: true, version: entry.version, seq: ev.seq, time: ev.time, event: ev, diag: diag };
+    } finally { if (pqPair) window.keoPq.wipe(pqPair.secretKey, pqPair.seed); }
+  }
+
+  // ---- post-quantum keys for an identity that was made without them ---------------------------------------------------------------
+  // What the signed-in identity's kept log says about post-quantum keys, and whether this build would publish them. No passkey: it reads the log only.
+  async function pqState() {
+    if (!session) throw new Error('Sign in first.');
+    var rec = await dbGet(session.info.did);
+    if (!rec) throw new Error('This identity is no longer on this device.');
+    var folded = await kd.verifyLog(logOf(rec));
+    if (!folded.ok) throw new Error('This identity\'s log does not verify: ' + folded.error);
+    var has = !!folded.state.pq;
+    return { did: rec.did, hasKeys: has, version: has ? folded.state.pq.version : null, switchedOn: PQ_PRODUCE_ENABLED,
+      canPublish: PQ_PRODUCE_ENABLED && !has && folded.state.authority.threshold === 1,
+      thisDeviceCanSign: !!(session.pq && session.pq.pair) };
+  }
+
+  // Publishes the first post-quantum keys of the signed-in identity `args.did`: ONE `set-pq` event, signed by this device's passkey, carrying the new
+  // authority key, a commitment for EVERY device the log lists now (made from the secret: this device derives each one) and the possession proof of
+  // the new key. A HARD break for any build that does not know the event (it refuses the whole log), and nothing takes it back: see PQ_PRODUCE_ENABLED.
+  // TWO passkey prompts, for the reason publishMailKey gives (the event holds a public key that only the first prompt's PRF output can make, so its hash
+  // is unknown until then). The mail key's own publication is not folded into these two (it stays its own act). Nothing is written until the finished
+  // log, with the attestation of its new end, verifies; a refusal before the first prompt (the switch, the clock, keys already there) asks for no passkey.
+  // Only the FIRST version is published here: a new version (a rotation) is not built. The session's own certificate is still a classical one afterwards
+  // (nothing here can sign it: that would be a third prompt), so a verifier refuses it until the person signs in again; the device's key for signing
+  // messages is in the session at once.
+  async function publishPq(args) {
+    if (!PQ_PRODUCE_ENABLED) throw new Error('Post-quantum keys are not switched on in this build.');
+    var did = String(args && args.did);
+    if (!session || session.info.did !== did) throw new Error('Sign in as this identity first.');
+    var P = needPqCode();
+    var rec = await dbGet(did);
+    if (!rec) throw new Error('No such identity on this device.');
+    var folded = await kd.verifyLog(logOf(rec));
+    if (!folded.ok) throw new Error('This identity\'s log does not verify: ' + folded.error);
+    if (folded.state.authority.threshold !== 1) throw new Error('Publishing post-quantum keys for an identity that needs several passkeys is not supported yet.');
+    var key = folded.state.authority.keys.filter(function (k) { return k.id === rec.credentialId; })[0];
+    if (!key) throw new Error('This device\'s passkey is not in the identity\'s log.');
+    if (folded.state.pq) throw new Error('This identity already has post-quantum keys.');
+    var events = rec.events || [], diag = [];
+    var early = kd.newEventTimeError(logOf(rec), Date.now());
+    if (early) throw new Error(early.error);
+
+    // 1. unlock the secret, make the keys
+    var secret = await unlockSecret(rec, diag, 'unlocking the account secret');
+    var pair = await P.authorityKeyPair(secret, 1), listed = [], mine = null;
+    try {
+      var myId = await deviceIdOf(rec.deviceKey.publicJwk);
+      for (var i = 0; i < folded.state.devices.length; i++) {
+        var d = folded.state.devices[i], dp = await P.deviceKeyPair(secret, 1, d.id);
+        listed.push({ id: d.id, publicKey: dp.publicKey });
+        if (d.id === myId) mine = dp; else P.wipe(dp.secretKey, dp.seed);
+      }
+
+      // 2. the event, dated by the clock as it is NOW, and signed by the passkey
+      var nowMs = Date.now(), clock = kd.newEventTimeError(logOf(rec), nowMs);
+      if (clock) throw new Error(clock.error);
+      var ev = await P.setPqEvent(events.length ? events[events.length - 1].event : rec.inception, await P.setPqEntry(pair.publicKey, 1, listed), new Date(nowMs).toISOString());
+      var H = await kd.eventHash(ev);
+      var a2 = await ceremony(diag, 'publishing the post-quantum keys', function () { return navigator.credentials.get({ publicKey: {
+        challenge: H, allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required' } }); });
+      var sig = assertionSig(rec.credentialId, a2);
+      if (!(await kd.verifyAssertion(sig, key.jwk, H))) throw new Error('The passkey assertion did not verify.');
+
+      // 3. the proofs, the attestation of the new end, and the check: never keep a log the verifier would refuse
+      if (!session || session.info.did !== did) throw new Error('The signed-in identity changed.');
+      var sigs = Object.assign({ authority: [sig] }, P.setPqSigs(H, pair, 1, null, 0));
+      var item = { event: ev, sigs: sigs };
+      var head = P.makeHead(did, ev.seq, H, pair, 1);
+      var log = { inception: rec.inception, sigs: rec.sigs, events: events.concat([item]), pqHead: head };
+      var v = await kd.verifyLog(log, did);
+      if (!v.ok) throw new Error('The log with the post-quantum keys does not verify: ' + v.error);
+      if (!v.state.pq || v.state.pq.key !== kd.b64u(pair.publicKey)) throw new Error('The log did not take the post-quantum key that was made.');
+      var headWhy = await P.verifyHead(log, did, v.state.pq);
+      if (headWhy) throw new Error('The log with the post-quantum keys does not verify: ' + headWhy);
+      var mat = mine ? { version: 1, deviceId: myId, pair: mine, problem: null } : null;
+      if (!mat || (await P.commitment(mine.publicKey)) !== (v.state.devices.filter(function (x) { return x.id === myId; })[0] || {}).pq) { mat = null; }
+      await dbAppendEvent(did, events.length, item, head);
+      // the session signs with the new key from now on (a session that was classical gets a post-quantum half; its own certificate does not: see above)
+      if (session && session.info.did === did) {
+        pqWipeSession(session.pq);
+        session.pq = mat ? await pqForSession(session.worldKey, did, mat) : { version: 1, deviceId: myId, pair: null, sealed: null, problem: 'This device is not listed with its post-quantum key, so it cannot sign as this identity.' };
+        if (mat) mine = null;
+        await saveSession();
+      }
+      logGrew(did, 'pq');
+      return { v: 1, published: true, version: 1, seq: ev.seq, time: ev.time, event: ev, devices: listed.length, signInAgain: true, diag: diag };
+    } finally {
+      P.wipe(pair.secretKey, pair.seed);
+      if (mine) P.wipe(mine.secretKey, mine.seed);
+    }
   }
 
   // ---- the backup file ------------------------------------------------------------------------------------------------------
@@ -1139,5 +1435,5 @@
     exportBackup: exportBackup, backupPreview: backupPreview, importBackup: importBackup,
     signOut: signOut, onEnd: onEnd, onLogGrew: onLogGrew, eventCount: eventCount, resume: resume, sessionWorldKey: sessionWorldKey, place: place, setPlace: setPlace, deviceProof: deviceProof, signWithDevice: signWithDevice, hostCertificate: hostCertificate,
     enrollRequest: enrollRequest, enrollWordsMatch: enrollWordsMatch, enrollCancel: enrollCancel, enrollGrant: enrollGrant, enrollPreview: enrollPreview, enrollComplete: enrollComplete, enrollAccept: enrollAccept,
-    mailKeyState: mailKeyState, publishMailKey: publishMailKey, groupKeys: groupKeys, whenGroupKeys: whenGroupKeys, approveGroupKeys: approveGroupKeys };
+    mailKeyState: mailKeyState, publishMailKey: publishMailKey, pqState: pqState, publishPq: publishPq, devicePq: devicePq, groupKeys: groupKeys, whenGroupKeys: whenGroupKeys, approveGroupKeys: approveGroupKeys };
 })();

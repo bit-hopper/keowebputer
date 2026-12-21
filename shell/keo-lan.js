@@ -114,8 +114,10 @@
       var proof = await ident.deviceProof();
       var nonce = kd.b64u(crypto.getRandomValues(new Uint8Array(16)));
       var h = hello.dialBuild(proof, { to: did, nonce: nonce, c: kd.b64u(await kd.sha256(enc.encode(off.code))) });
-      var sig = await ident.signWithDevice(hello.signedBytes(h), proof.did);
-      var bytes = enc.encode(JSON.stringify({ t: 'dial', hello: h, sig: sig, code: off.code }));
+      var signed = hello.signedBytes(h), sig = await ident.signWithDevice(signed, proof.did), pq = await ident.devicePq(signed, proof.did, 'statement');
+      var dial = { t: 'dial', hello: h, sig: sig, code: off.code };
+      if (pq) dial.pq = pq;
+      var bytes = enc.encode(JSON.stringify(dial));
       if (bytes.length > MAX_REQUEST) throw new Error('The request is too large to send.');
       var r = await hostCall('request', { ip: at.ip, port: at.port, body: kd.b64u(bytes) });
       if (r.error) throw new Error(r.error);

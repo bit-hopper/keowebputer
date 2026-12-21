@@ -135,7 +135,14 @@
   async function versionId(event) { return kd.b64u(await kd.sha256(signedBytes(event))); }
   // `signBytes(bytes)` resolves to the raw signature in base64url, as keo-identity.js signWithDevice does (it must be the device key
   // the event names). Never pass anything here that signs for the world: the caller builds the event itself.
-  async function seal(event, signBytes) { return { event: event, sig: await signBytes(signedBytes(event)) }; }
+  // `signPq(bytes)` (optional) resolves to the device's post-quantum signature object over the same bytes (keo-identity.js devicePq with the purpose 'wiki'), or null
+  // for an identity that has no post-quantum keys; the envelope then carries it as `pq`. A caller that has none to give leaves it out and the envelope is the classical one.
+  async function seal(event, signBytes, signPq) {
+    var bytes = signedBytes(event), env = { event: event, sig: await signBytes(bytes) };
+    var pq = signPq ? await signPq(bytes) : null;
+    if (pq) env.pq = pq;
+    return env;
+  }
   // The point of a log an author would write into `authorLog` now: how many events follow the inception, and the hash of the last one.
   async function logPoint(log) {
     var events = log.events || [], last = events.length ? events[events.length - 1].event : log.inception;

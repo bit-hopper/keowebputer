@@ -37,7 +37,11 @@
     return ident.deviceProof().then(function (proof) {
       var seq = Math.max(Math.floor(Date.now() / 1000), lastSeq + 1);
       var h = hello.cardBuild(proof, { helpers: helpers || [], seq: seq });
-      return ident.signWithDevice(hello.signedBytes(h), proof.did).then(function (sig) { lastSeq = seq; return { hello: h, sig: sig }; });
+      var bytes = hello.signedBytes(h);
+      return ident.signWithDevice(bytes, proof.did).then(function (sig) {
+        // an identity with post-quantum keys adds the device's post-quantum signature over the same bytes (null for any other)
+        return ident.devicePq(bytes, proof.did, 'statement').then(function (pq) { lastSeq = seq; var m = { hello: h, sig: sig }; if (pq) m.pq = pq; return m; });
+      });
     });
   }
 

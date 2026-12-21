@@ -290,9 +290,11 @@
   async function sendProof(c) {
     var proof = await ident.deviceProof();
     var h = hello.proofBuild(c.role === 'offerer' ? 'offer' : 'answer', c.fps, proof, { name: c.myName });
-    var sig = await ident.signWithDevice(hello.signedBytes(h), proof.did);
+    var signed = hello.signedBytes(h), sig = await ident.signWithDevice(signed, proof.did), pq = await ident.devicePq(signed, proof.did, 'statement');
     if (c.state === 'closed') return;
-    c.dc.send(JSON.stringify({ t: 'hi', hello: h, sig: sig }));
+    var msg = { t: 'hi', hello: h, sig: sig };
+    if (pq) msg.pq = pq;
+    c.dc.send(JSON.stringify(msg));
   }
   // Their proof arrived. Messages that come behind it while it is being checked wait their turn (c.held), so a file offer sent right
   // after the proof is not mistaken for one sent before it.

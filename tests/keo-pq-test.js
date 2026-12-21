@@ -323,10 +323,14 @@ const argv = process.argv.slice(2), acvpDir = argv.indexOf('--acvp') >= 0 ? argv
     const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
     ok('WIRED (verifying only): keo-did.js knows the `set-pq` event and finds the layer through its lazy lookup', /EVENT_TYPES = \['add-authority', 'add-device', 'remove-authority', 'remove-device', 'set-encryption-key', 'set-pq'\]/.test(read('shell/keo-did.js')) && /function pqLib\(\)/.test(read('shell/keo-did.js')));
     ok('WIRED: the build ships keo-pqsig.js and keo-pq.js and the start page loads them after keo-did.js', /'keo-did\.js', 'keo-pqsig\.js', 'keo-pq\.js'/.test(read('extension/build.js')) && read('shell/start.html').indexOf('keo-pq.js') > read('shell/start.html').indexOf('keo-pqsig.js') && read('shell/start.html').indexOf('keo-pqsig.js') > read('shell/start.html').indexOf('keo-did.js'));
-    // the producing functions are the library's own; the shell must not call them yet (a later slice, behind a constant that ships off)
+    // the producing functions are the library's own; since the producing slice (2026-12-20) ONE file of the shell calls them, keo-identity.js, and what makes NEW material
+    // there (a new identity's keys, `set-pq`) sits behind a constant that ships off. The places that send a signed message call keo-identity.js devicePq, never the library.
     const producers = ['authorityKeyPair', 'deviceKeyPair', 'authoritySig', 'deviceSig', 'setPqEntry', 'setPqEvent', 'setPqSigs', 'makeHead', 'makeCertPq', 'commitment'];
     const callers = fs.readdirSync(path.join(root, 'shell')).filter((f) => f.endsWith('.js') && f !== 'keo-pq.js' && f !== 'keo-pqsig.js').filter((f) => producers.some((n) => new RegExp('\\b(?:keoPq|pq|P|PL|lib)\\.' + n + '\\b').test(read('shell/' + f))));
-    ok('NOT PRODUCING: no other file of the shell calls a producing function of the layer (' + (callers.join(', ') || 'none found') + ')', callers.length === 0);
+    ok('PRODUCING: exactly one file of the shell calls a producing function of the layer, keo-identity.js (' + (callers.join(', ') || 'none found') + ')', callers.length === 1 && callers[0] === 'keo-identity.js');
+    const idjs = read('shell/keo-identity.js');
+    ok('PRODUCING SHIPS OFF: the switch is false in the shipped file, once, and no other line assigns it', (idjs.match(/var PQ_PRODUCE_ENABLED = false;/g) || []).length === 1 && (idjs.match(/PQ_PRODUCE_ENABLED = /g) || []).length === 1);
+    ok('PRODUCING SHIPS OFF: a new identity gets keys only under the switch, and publishing `set-pq` is refused first thing without it', /if \(PQ_PRODUCE_ENABLED\) \{ pqAuth = await window\.keoPq\.authorityKeyPair/.test(idjs) && /async function publishPq\(args\) \{\s*if \(!PQ_PRODUCE_ENABLED\) throw/.test(idjs));
   }
 
   pq.wipe(a1.seed, a1.secretKey, a2.seed, a2.secretKey, dA.seed, dA.secretKey, dB.seed, dB.secretKey);

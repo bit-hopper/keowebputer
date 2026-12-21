@@ -232,7 +232,7 @@
       await offerOwn(proof);
       var point = await W.logPoint(proof.log);
       var ev = await W.buildVersion({ objId: s.objId, parents: s.heads, author: { did: s.did, deviceId: s.deviceId }, authorLog: point, nonces: [s.nonce], update: update });
-      var env = await W.seal(ev, function (bytes) { return identity.sign(bytes, s.did); });
+      var env = await W.seal(ev, function (bytes) { return identity.sign(bytes, s.did); }, identity.signPq ? function (bytes) { return identity.signPq(bytes, s.did); } : undefined);
       // The page may have been deleted while the event was being built (remove() gives its sessions up): adding it now would make a one-edit
       // page out of nothing. Nothing awaits between this check and the call, so a delete that comes after it is queued behind the add.
       if (sessions.get(s.id) !== s) throw new Error(NOT_OPEN);

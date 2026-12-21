@@ -97,13 +97,21 @@
     var kd = window.keoDid;
     return kd.sha256(new TextEncoder().encode(kd.canonicalJson({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y }))).then(kd.b64u);
   }
+  // The signed-in identity's own log as the log book takes it: the post-quantum attestation of the log's end goes with it when the identity has one.
+  function ownLogOf(p) {
+    var log = { inception: p.inception, sigs: p.sigs, events: p.events };
+    if (p.pqHead !== undefined) log.pqHead = p.pqHead;
+    return log;
+  }
   var identityForPages = {
     proof: function () {
       return window.keoIdentity.deviceProof().then(function (p) {
-        return deviceIdOf(p.cert.devicePubKeyJwk).then(function (id) { return { did: p.did, deviceId: id, log: { inception: p.inception, sigs: p.sigs, events: p.events } }; });
+        return deviceIdOf(p.cert.devicePubKeyJwk).then(function (id) { return { did: p.did, deviceId: id, log: ownLogOf(p) }; });
       });
     },
-    sign: function (bytes, did) { return window.keoIdentity.signWithDevice(bytes, did); }
+    sign: function (bytes, did) { return window.keoIdentity.signWithDevice(bytes, did); },
+    // the device's post-quantum signature for a wiki edit (null for an identity with no such keys)
+    signPq: function (bytes, did) { return window.keoIdentity.devicePq(bytes, did, 'wiki'); }
   };
   // The page operations of the signed-in identity (keo-wikipages.js: list, open, edit, close), made on first use and gone with the session.
   // Throws when nobody is signed in.
@@ -146,7 +154,7 @@
   function pin(did, log) {
     var s = store();
     return window.keoIdentity.deviceProof().then(function (p) {
-      return s.offerLog(p.did, { inception: p.inception, sigs: p.sigs, events: p.events });
+      return s.offerLog(p.did, ownLogOf(p));
     }).then(function () { return s.offerLog(did, log); });
   }
   // The same for what ANYONE can send (a dial request on the local network, a card pasted as text): a log is kept only for an identity
