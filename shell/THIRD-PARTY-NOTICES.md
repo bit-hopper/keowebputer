@@ -63,6 +63,19 @@ ML-KEM-768 against the published test sets (Wycheproof, NIST ACVP, the C2SP CCTV
 other implementations on the same inputs (see `dev.md`). `tests/keo-mailkey-test.js` repeats the X-Wing known answers on the built copy. The file is
 not listed in the package build yet: nothing in the shell page loads it until mail exists.
 
+## `keo-pqsig.js` (a built copy of the ML-DSA-44 signature scheme, from the noble libraries)
+
+The ML-DSA-44 signature scheme (FIPS 204) from the npm package `@noble/post-quantum` 0.7.1, with the two libraries it is built on, `@noble/curves` 2.4.0 and
+`@noble/hashes` 2.4.0 (all MIT licence, Paul Miller), bundled into one plain script by `extension/vendor-pqsig.js` with esbuild 0.24.2 (iife, minified, global
+`keoPqsig`, one member `mldsa44`). The code is theirs, unchanged apart from being bundled and cut down to what that one export reaches; the full licence text of all
+three is at the top of the file and must stay there. It is meant to make and check post-quantum signatures beside the classical ones (`keo-pq.js`). To refresh the
+copy, run `node extension/vendor-pqsig.js --pq <the @noble/post-quantum package folder> --esbuild <the esbuild package folder>`; nothing in a package build needs either.
+
+What is and is not known about it: the upstream README says the library has not been independently audited, and it is plain JavaScript with no promise of constant-time
+execution. What was checked here: its ML-DSA-44 against the NIST ACVP known-answer vectors (key generation, signing with and without extra randomness, verification of
+valid and altered signatures: `tests/keo-pq-test.js`, a committed subset by default and every ML-DSA-44 test of the published files with `--acvp`). No second
+implementation of ML-DSA itself was run against it. The file is not listed in the package build yet: nothing in the shell page loads it.
+
 ## `keo-callclient.js` (a built copy of the call relay's browser client, with its media library)
 
 The browser client of the keo call relay (keo-server, `sfu/client/keo-sfu-client.mjs`) together with the media library it uses, bundled into one plain script by
