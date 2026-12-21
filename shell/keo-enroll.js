@@ -193,7 +193,7 @@
         q.request = req; q.where = req.key.rpId.slice(0, 80); q.step = 'confirm'; render();
       } else if (q.mode === 'old' && q.step === 'granted') {
         var done = codec.decode('done', text);
-        var sum = await ident.enrollAccept({ did: q.did, events: done.events });
+        var sum = await ident.enrollAccept({ did: q.did, events: done.events, pqHead: done.pqHead });
         if (open !== q || q.inId !== id) return;
         say('Done. This webputer now lists ' + sum.authorityKeys + ' passkeys for this identity.', 'good');
         emit({ type: 'enroll', kind: 'accepted', did: q.did });

@@ -452,14 +452,23 @@ const cur = (P, o) => kd.verifyCurrent(Object.assign(P.log(), o || {}), P.did);
     ok('copy: keo-hello.js carries pqHead in the proof, the dial and the card it builds (3 places) and reads it back for the log book', (read('keo-hello.js').match(/h\.pqHead = proof\.pqHead/g) || []).length === 3 && has('keo-hello.js', /log\.pqHead = h\.pqHead/));
     ok('copy: keo-cxlog.js makes the log of a bundle with its pqHead, in one place, and the reader keeps it (noteLog) and the statement check uses it (verifyStatement)', has('keo-cxlog.js', /function bundleLog/) && has('keo-cxlog.js', /var log = bundleLog\(bundle\), kept = R\.logs/) && has('keo-cxlog.js', /var log = bundleLog\(bundle\);\s*\n/));
     ok('copy: keo-hostclient.js puts pqHead into the bundle it sends', has('keo-hostclient.js', /bundle\.pqHead = proof\.pqHead/));
-    ok('copy: keo-identity.js hands pqHead out with the log (deviceProof, logOf) and refuses a post-quantum identity where it would have to keep or move one (the definition and five uses: link preview, link complete, link accept, restore, and, since the producing slice, approving a new device)', has('keo-identity.js', /proof\.pqHead = rec\.pqHead/) && has('keo-identity.js', /log\.pqHead = rec\.pqHead/) && (read('keo-identity.js').match(/refusePq\(/g) || []).length === 6 && /function refusePq\(v\) \{\s*if \(v && v\.ok && v\.state && v\.state\.pq\) throw new Error\('This identity has post-quantum keys/.test(read('keo-identity.js')));
+    ok('copy: keo-identity.js hands pqHead out with the log (deviceProof, logOf) and no longer refuses a post-quantum identity anywhere (the refusal is gone; what link, restore and keeping do is tested by behaviour in keo-pqlink-wire-test.js and tests/keo-backup-test.js)', has('keo-identity.js', /proof\.pqHead = rec\.pqHead/) && has('keo-identity.js', /log\.pqHead = rec\.pqHead/) && !/refusePq/.test(read('keo-identity.js')));
     ok('copy: keo-wikistore.js keeps pqHead with the log it pins', has('keo-wikistore.js', /clean\.pqHead = log\.pqHead/));
     ok('copy: keo-cards.js and keo-lan.js hand the post-quantum member on to the check', has('keo-cards.js', /verifyCard\(\{ hello: m\.hello, sig: m\.sig, pq: m\.pq \}/) && has('keo-lan.js', /verifyDial\(\{ hello: msg\.hello, sig: msg\.sig, pq: msg\.pq \}/));
     ok('callers of verifyLog that take a log as how things stand NOW use verifyCurrent: hello, cxlog, cxready, the log book', ['keo-hello.js', 'keo-cxlog.js', 'keo-cxready.js', 'keo-wikistore.js'].every((f) => !/kd\.verifyLog\(/.test(read(f)) && /kd\.verifyCurrent\(/.test(read(f))));
     ok('the one caller that reads a log as of a POINT (the wiki author check) still uses verifyLog', /kd\.verifyLog\(prefix, did\)/.test(read('keo-wikilog.js')));
     ok('producing: the dial (keo-lan.js), the peer hello (keo-p2p.js) and the kept claim record (keo-hostclient.js) carry the device\'s post-quantum signature when there is one (SOURCE-TEXT checks: no two-device test makes a post-quantum dial or hello here)', has('keo-lan.js', /if \(pq\) dial\.pq = pq;/) && has('keo-p2p.js', /if \(pq\) msg\.pq = pq;/) && has('keo-hostclient.js', /if \(st\.pq\) kept\.claim\.msg\.pq = st\.pq;/));
     ok('producing: the log book offer in keo-wiki.js and the own log of keo-cxwrite.js carry pqHead (SOURCE-TEXT checks)', has('keo-wiki.js', /return s\.offerLog\(p\.did, ownLogOf\(p\)\);/) && has('keo-wiki.js', /if \(p\.pqHead !== undefined\) log\.pqHead = p\.pqHead;/) && has('keo-cxwrite.js', /if \(p\.pqHead !== undefined\) log\.pqHead = p\.pqHead;/));
-    ok('keo-backup.js refuses a backup of an identity with post-quantum keys (its file has no member for the attestation)', has('keo-backup.js', /v\.state\.pq\) throw bad/));
+    {
+      // behaviour, not text: the backup reader takes the file of an identity with post-quantum keys (version 2, with the attestation) and not the same file without it
+      const bkN = require(path.join(__dirname, '..', 'shell', 'keo-backup.js')), BP = await F.makePerson({ pq: true }); await BP.addDevice(); await BP.attest();
+      const brec = { did: BP.did, label: 'Pq', createdAt: BP.inception.time, rpId: 'keoapnoighmdpncpbfffhcdgdjgjmpdn', credentialId: BP.keyId, inception: BP.inception, sigs: BP.sigs, events: BP.events, pqHead: BP.pqHead,
+        wrappedAccountSecret: kd.b64u(new Uint8Array(40)), check: kd.b64u(new Uint8Array(32)) };
+      const okFile = await bkN.parse(bkN.toText(bkN.fromRecord(brec, '2026-12-20T10:00:00.000Z'))).then((r) => !!r.state.pq, () => false);
+      const noHead = bkN.fromRecord(Object.assign({}, brec, { pqHead: undefined }), '2026-12-20T10:00:00.000Z');
+      const noHeadRefused = await bkN.parse(bkN.toText(noHead)).then(() => false, (e) => !!e.backup && /pqHead/.test(e.message));
+      ok('backup: the reader takes the file of an identity with post-quantum keys (version 2) and refuses the same file without its attestation (behaviour: parse on a real log)', okFile && noHeadRefused, { okFile, noHeadRefused });
+    }
   }
 
   // ================================================================ 12. the layer is wired: shipped and loaded

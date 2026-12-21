@@ -41,7 +41,8 @@
   // (c) works whatever the switch says: it only uses keys an identity already has, and an identity made by this page with the switch off has none.
   // Nothing in the world's bridge reaches any of it, and nothing here may be switched on before: every device of the people who will use it runs a build
   // that VERIFIES (slice 2), a host that can recover its owner exists (prod-ready.md item 4), and the link, restore and backup flows work for such an
-  // identity (they refuse one today: refusePq). Never a parameter: nothing a world sends may decide it. A test turns it on in a scratch copy.
+  // identity (they do, since the slice after this one: they use only keys the identity already has, so they work whatever this switch says). Never a
+  // parameter: nothing a world sends may decide it. A test turns it on in a scratch copy.
   var PQ_PRODUCE_ENABLED = false;
 
   // ---- storage: one record per identity, keyed by DID --------------------------------------------------------------
@@ -89,11 +90,15 @@
     if (rec.pqHead !== undefined) log.pqHead = rec.pqHead;
     return log;
   }
-  // This build verifies post-quantum keys in other people's logs but does not yet carry them in an identity of its own: linking, restoring and
-  // keeping a record would drop the attestation of the log's end (rec.pqHead) and the keys a device needs. So an identity that already has them is
-  // refused in these flows, in words, rather than half kept. `v` is a result of kd.verifyLog.
-  function refusePq(v) {
-    if (v && v.ok && v.state && v.state.pq) throw new Error('This identity has post-quantum keys, which this version of keo cannot link, restore or keep yet.');
+  // An identity with post-quantum keys moves between devices (a link, a restore from a backup) with its log AND the attestation of the log's end
+  // (rec.pqHead), and what the new device can sign with is made again from the account secret, never carried. So in those flows, before anything is kept,
+  // the secret in hand must make the very authority key the log names (an identity whose secret is not the one its log's keys were made from would sign
+  // nothing a verifier takes), and a device the log lists must carry the commitment to the key the secret makes for it (pqDeviceMaterial). Resolves the
+  // authority key pair (the caller wipes it), or throws `refusal` as the sentence for the person.
+  async function pqAuthorityFor(secret, pqState, refusal) {
+    var P = needPqCode(), pair = await P.authorityKeyPair(secret, pqState.version);
+    if (kd.b64u(pair.publicKey) !== pqState.key) { P.wipe(pair.secretKey, pair.seed); throw new Error(refusal); }
+    return pair;
   }
   // ---- post-quantum keys this page holds (see PQ_PRODUCE_ENABLED) ----------------------------------------------------------------
   // A cheap hint, with no checking, that a record's log may carry post-quantum keys: only used to decide whether to verify the log BEFORE a passkey
@@ -153,17 +158,21 @@
   function pqWipeSession(p) { if (p && p.pair) { p.pair.secretKey.fill(0); if (p.pair.seed) p.pair.seed.fill(0); } }
   // One passkey prompt that only unlocks the account secret (a random challenge: nothing is signed). Used where the secret has to be in hand BEFORE
   // the passkey signs something that contains a post-quantum signature (a session certificate), which a single prompt cannot do: the secret comes out
-  // of the very prompt that signs. Resolves the secret, non-extractable, checked against the record's check value.
-  async function unlockSecret(rec, diag, step) {
+  // of the very prompt that signs. Resolves the secret, checked against the record's check value; non-extractable unless `extractable` (only a link, which
+  // hands the secret to the new device, asks for that, and the caller lets go of it at once). `rec` needs only credentialId, wrappedAccountSecret and check, so
+  // a backup file's object serves too. A refusal after the prompt (the passkey could not open the secret, a secret that is not this identity's) carries
+  // `unlockFailed`, so a caller can add its own words.
+  async function unlockSecret(rec, diag, step, extractable) {
     var a = await ceremony(diag, step, function () { return navigator.credentials.get({ publicKey: {
       challenge: rnd(32), allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required',
       extensions: { prf: { eval: { first: SALT } } } } }); });
     var prf = prfOf(a);
     if (!prf) throw new Error('No PRF output, so the account secret cannot be unlocked.');
-    var secret;
-    try { secret = await crypto.subtle.unwrapKey('raw', kd.unb64u(rec.wrappedAccountSecret), await prfKek(prf), 'AES-KW', { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']); }
+    var secret, fail = function (msg) { var e = new Error(msg); e.unlockFailed = true; return e; };
+    try { secret = await crypto.subtle.unwrapKey('raw', kd.unb64u(rec.wrappedAccountSecret), await prfKek(prf), 'AES-KW', { name: 'HMAC', hash: 'SHA-256' }, extractable === true, ['sign']); }
+    catch (e) { throw fail('The passkey could not open the account secret (it may be damaged, or made with another passkey).'); }
     finally { prf.fill(0); }
-    if (kd.b64u(await crypto.subtle.sign('HMAC', secret, enc.encode('keo/check'))) !== rec.check) throw new Error('The account secret did not unlock.');
+    if (kd.b64u(await crypto.subtle.sign('HMAC', secret, enc.encode('keo/check'))) !== rec.check) throw fail('The account secret did not unlock.');
     return secret;
   }
   // A session certificate with its post-quantum signature added (made BEFORE the passkey signs, because the passkey signs the certificate with it inside:
@@ -866,8 +875,16 @@
     var folded = await kd.verifyLog(logOf(rec));
     if (!folded.ok) throw new Error('This identity\'s log does not verify: ' + folded.error);
     if (folded.state.authority.threshold !== 1) throw new Error('Adding a device to an identity that needs several passkeys is not supported yet.');
-    // Before the passkey is asked: the other side would refuse the log (enrollPreview), and the secret must not be unlocked to hand to a refusal.
-    refusePq(folded);
+    // An identity with post-quantum keys: every key it signs with is made from the account secret, which this grant hands over. A request that asked for
+    // no protection against a future computer (version 1) would carry that secret under a classical seal alone and so give those keys away: refused here,
+    // before a passkey is asked. The log must also carry its attestation (a record that lost it cannot be shown to anybody: verifyCurrent says so).
+    var pqState = folded.state.pq || null, P = null;
+    if (pqState) {
+      if (!xw) throw new Error('The other webputer asked for a link that is not protected against future computers, and this identity\'s keys are. Update it, then start again.');
+      P = needPqCode();
+      var cur = await kd.verifyCurrent(logOf(rec), rec.did);
+      if (!cur.ok) throw new Error('This identity\'s log does not verify: ' + cur.error);
+    }
     var key = folded.state.authority.keys.filter(function (k) { return k.id === rec.credentialId; })[0];
     if (!key) throw new Error('This device\'s passkey is not in the identity\'s log.');
     var events = rec.events || [];
@@ -876,19 +893,44 @@
     // a sentence the person can act on. Read once, so the date checked is the date written.
     var nowMs = Date.now(), clock = kd.newEventTimeError(logOf(rec), nowMs, [req.key.addedAt, req.device.addedAt]);
     if (clock) throw new Error(clock.error);
-    var ev = await kd.addAuthorityEvent(events.length ? events[events.length - 1].event : rec.inception, req.key, req.device, new Date(nowMs).toISOString());
-    var H = await kd.eventHash(ev), diag = [];
+    var ev, H, a, sig, secret, diag = [], pqHead = null, pqPair = null;
+    try {
+    if (!pqState) {
+    ev = await kd.addAuthorityEvent(events.length ? events[events.length - 1].event : rec.inception, req.key, req.device, new Date(nowMs).toISOString());
+    H = await kd.eventHash(ev);
     // one prompt: the assertion signs the event, and the PRF output it carries unlocks the secret to hand over
-    var a = await ceremony(diag, 'approving the new device', function () { return navigator.credentials.get({ publicKey: {
+    a = await ceremony(diag, 'approving the new device', function () { return navigator.credentials.get({ publicKey: {
       challenge: H, allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required',
       extensions: { prf: { eval: { first: SALT } } } } }); });
-    var sig = assertionSig(rec.credentialId, a);
+    sig = assertionSig(rec.credentialId, a);
     if (!(await kd.verifyAssertion(sig, key.jwk, H))) throw new Error('The passkey assertion did not verify.');
     var prf = prfOf(a);
     if (!prf) throw new Error('No PRF output, so the secret cannot be unlocked.');
-    var secret = await crypto.subtle.unwrapKey('raw', kd.unb64u(rec.wrappedAccountSecret), await prfKek(prf), 'AES-KW',
+    secret = await crypto.subtle.unwrapKey('raw', kd.unb64u(rec.wrappedAccountSecret), await prfKek(prf), 'AES-KW',
       { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);          // extractable for the length of this function only
     if (kd.b64u(await crypto.subtle.sign('HMAC', secret, enc.encode('keo/check'))) !== rec.check) throw new Error('The account secret did not unlock.');
+    } else {
+    // TWO prompts, for the reason publishMailKey gives: the event lists the new device's post-quantum commitment, which only the account secret can make, so
+    // the secret is unlocked first (a random challenge) and the second prompt signs the finished event. The attestation of the log's new end is made here
+    // too (it needs the authority key, which comes from the secret) and goes to the new device in the grant.
+    secret = await unlockSecret(rec, diag, 'unlocking the account secret', true);          // extractable for the length of this function only
+    pqPair = await pqAuthorityFor(secret, pqState, 'The post-quantum key in this identity\'s record is not the one its account secret makes, so nothing was approved.');
+    var dp = await P.deviceKeyPair(secret, pqState.version, req.device.id), commit;
+    try { commit = await P.commitment(dp.publicKey); } finally { P.wipe(dp.secretKey, dp.seed); }
+    // the date written is read again: the person may have taken a while over the first prompt
+    nowMs = Date.now(); clock = kd.newEventTimeError(logOf(rec), nowMs, [req.key.addedAt, req.device.addedAt]);
+    if (clock) throw new Error(clock.error);
+    ev = await kd.addAuthorityEvent(events.length ? events[events.length - 1].event : rec.inception, req.key, Object.assign({}, req.device, { pq: commit }), new Date(nowMs).toISOString());
+    H = await kd.eventHash(ev);
+    a = await ceremony(diag, 'approving the new device', function () { return navigator.credentials.get({ publicKey: {
+      challenge: H, allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required' } }); });
+    sig = assertionSig(rec.credentialId, a);
+    if (!(await kd.verifyAssertion(sig, key.jwk, H))) throw new Error('The passkey assertion did not verify.');
+    if (!session || session.info.did !== rec.did) throw new Error('The signed-in identity changed while the passkey was being asked, so nothing was approved.');
+    pqHead = P.makeHead(rec.did, ev.seq, H, pqPair, pqState.version);
+    var headWhy = await P.verifyHead({ inception: rec.inception, sigs: rec.sigs, events: events.concat([{ event: ev, sigs: { authority: [sig] } }]), pqHead: pqHead }, rec.did, pqState);
+    if (headWhy) throw new Error('The attestation of the log with the new device does not verify: ' + headWhy);
+    }
     var raw = new Uint8Array(await crypto.subtle.exportKey('raw', secret));
     var eph = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
     var iv = rnd(12), sealed, ephJwk = plainEcJwk(await crypto.subtle.exportKey('jwk', eph.publicKey)), pqPart = null, shared = null;
@@ -905,14 +947,21 @@
     var grant = { v: xw ? 2 : 1, kind: 'enroll-grant', inception: rec.inception, sigs: rec.sigs, events: events, event: ev, authority: sig,
       ecdh: ephJwk, iv: kd.b64u(iv), sealed: kd.b64u(new Uint8Array(sealed)), check: rec.check };
     if (pqPart) grant.pq = pqPart;
+    if (pqHead) grant.pqHead = pqHead;        // the attestation of the log as it will stand once the new device has signed
     return grant;
+    } finally { if (pqPair) P.wipe(pqPair.secretKey, pqPair.seed); }
   }
 
   // NEW side, before asking the person anything: whose identity this grant is for, and the words to compare with the old device's.
   async function enrollPreview(grant) {
     var v = await kd.verifyLog({ inception: grant && grant.inception, sigs: grant && grant.sigs, events: grant && grant.events });
     if (!v.ok) throw new Error('That is not a valid grant: ' + v.error);
-    refusePq(v);
+    // Before the person is asked anything: a grant for an identity with post-quantum keys that does not carry the attestation of its log, or that this page
+    // could not finish (no code for it), is no use to them (enrollComplete checks the attestation itself, against the finished log).
+    if (v.state.pq) {
+      needPqCode();
+      if (!grant.pqHead || typeof grant.pqHead !== 'object' || Array.isArray(grant.pqHead)) throw new Error('That reply is for an identity with post-quantum keys and does not carry the attestation of its log, so it cannot be used.');
+    }
     return { did: v.did, words: await window.keoFingerprint.words(v.did) };
   }
 
@@ -930,12 +979,33 @@
     var xw = g.v === 2 ? needPq() : null;
     var base = await kd.verifyLog({ inception: g.inception, sigs: g.sigs, events: g.events });
     if (!base.ok) throw new Error('That is not a valid grant: ' + base.error);
-    refusePq(base);
+    // An identity with post-quantum keys: this device must be able to finish it (the code), the reply must be protected against a future computer (the secret
+    // in it is what every one of those keys is made from) and must carry the attestation of the log's new end. All said before a passkey is asked.
+    var pqState = base.state.pq || null, PQ = null;
+    if (pqState) {
+      PQ = needPqCode();
+      if (g.v !== 2) throw new Error('That reply is not protected against future computers, and this identity\'s keys are, so it was not used.');
+      if (!g.pqHead || typeof g.pqHead !== 'object' || Array.isArray(g.pqHead)) throw new Error('That reply does not carry the attestation of the identity\'s log that its post-quantum keys need, so it was not used.');
+    }
     if (!(await window.keoFingerprint.matches(base.did, args.confirm))) throw new Error('The words do not match the identity, so nothing was added.');
     if (await dbGet(base.did)) throw new Error('This identity is already on this device.');
     var ev = g.event, add = ev.add || {};
-    if (kd.canonicalJson(add.key) !== kd.canonicalJson(p.request.key) || kd.canonicalJson(add.device) !== kd.canonicalJson(p.request.device)) {
+    // The device as the request made it, plus (for such an identity) the commitment to its post-quantum key, which the other side made from the secret
+    // and which this side checks against the secret it receives, before anything is kept.
+    var gotDevice = add.device;
+    if (pqState && gotDevice && typeof gotDevice === 'object' && !Array.isArray(gotDevice)) {
+      var devWhy = PQ.deviceEntryError(gotDevice, pqState);
+      if (devWhy) throw new Error('The grant adds this device with no usable post-quantum key (it ' + devWhy + '), so nothing was added.');
+      gotDevice = Object.assign({}, gotDevice); delete gotDevice.pq;
+    }
+    if (kd.canonicalJson(add.key) !== kd.canonicalJson(p.request.key) || kd.canonicalJson(gotDevice) !== kd.canonicalJson(p.request.device)) {
       throw new Error('The grant is not for the request this device made.');
+    }
+    // The attestation must cover the log as it will stand with this device added (the new event is the end). Checked now, before the passkey is asked, against the
+    // event as it is (the new device's signature is not on it yet, and the attestation does not cover signatures); the finished log is checked again below.
+    if (pqState) {
+      var preHead = await PQ.verifyHead({ inception: g.inception, sigs: g.sigs, events: (g.events || []).concat([{ event: ev, sigs: {} }]), pqHead: g.pqHead }, base.did, pqState);
+      if (preHead) throw new Error(preHead + ' Nothing was added.');
     }
     var H = await kd.eventHash(ev), diag = [];
     // this side's passkey signs the same event; the PRF output that comes with it is what will wrap the secret
@@ -947,7 +1017,8 @@
     if (!prf) throw new Error('This authenticator did not return a PRF output, so it cannot protect the account secret.');
     var events = (g.events || []).concat([{ event: ev, sigs: { authority: [g.authority], newKey: newSig } }]);
     var log = { inception: g.inception, sigs: g.sigs, events: events };
-    var v = await kd.verifyLog(log, base.did);
+    if (pqState) log.pqHead = g.pqHead;
+    var v = pqState ? await kd.verifyCurrent(log, base.did) : await kd.verifyLog(log, base.did);
     if (!v.ok) throw new Error('The finished log does not verify: ' + v.error);
     var raw, shared = null;
     try {
@@ -965,6 +1036,15 @@
     if (check !== g.check) throw new Error('The secret in the grant is not this identity\'s.');
     var disc = await kd.ed25519FromSeed(await kd.discoverySeed(secret, 1));
     if (disc.publicZ32 !== g.inception.state.discovery.key) throw new Error('The secret in the grant does not belong to this identity.');
+    // The post-quantum half of the same two checks: the secret must make the authority key the log names, and the key it makes for THIS device must be the one
+    // the grant listed (otherwise this device could never sign as the identity, and would find out only at the first message a verifier refuses).
+    var pqMat = null;
+    if (pqState) {
+      var apair = await pqAuthorityFor(secret, pqState, 'The secret in the grant does not make this identity\'s post-quantum key, so nothing was added.');
+      PQ.wipe(apair.secretKey, apair.seed);
+      pqMat = await pqDeviceMaterial(secret, pqState, v.state.devices, p.request.device.jwk);
+      if (!pqMat.pair) throw new Error('The grant lists this device with a post-quantum key that this device\'s secret does not make, so nothing was added.');
+    }
     var now = new Date().toISOString();
     var wrapped = await crypto.subtle.wrapKey('raw', secret, await prfKek(prf), 'AES-KW');
     var rec = { did: base.did, label: p.label, createdAt: now, rpId: p.request.key.rpId, credentialId: p.request.key.id,
@@ -972,20 +1052,28 @@
       wrappedAccountSecret: kd.b64u(wrapped), check: check,
       deviceKey: { privateKey: p.deviceKey.privateKey, publicKey: p.deviceKey.publicKey, publicJwk: p.request.device.jwk },
       discoveryKey: disc.privateKey };
-    await dbPut(rec);
-    dropPendingEnroll();
-    if (!session) {
-      await startSession(rec, secret, await worldKeyFrom(secret), {
-        v: 1, via: 'log', did: rec.did, devicePubKeyJwk: p.request.device.jwk, authorityKeyId: rec.credentialId,
-        issuedAt: now, exp: new Date(Date.parse(now) + SESSION_MS).toISOString(), aud: location.origin, scope: SESSION_SCOPE.slice(),
-        assertion: { authenticatorData: newSig.authenticatorData, clientDataJSON: newSig.clientDataJSON, signature: newSig.signature }
-      });
-    }
+    if (pqState) rec.pqHead = g.pqHead;
+    var pqUsed = false;
+    try {
+      await dbPut(rec);
+      dropPendingEnroll();
+      if (!session) {
+        // For an identity with post-quantum keys the session holds this device's key (pqMat), so it can sign at once; its certificate is `via: 'log'`, which a
+        // verifier refuses for such an identity until the next sign-in (as for a new identity: see create).
+        pqUsed = true;
+        await startSession(rec, secret, await worldKeyFrom(secret), {
+          v: 1, via: 'log', did: rec.did, devicePubKeyJwk: p.request.device.jwk, authorityKeyId: rec.credentialId,
+          issuedAt: now, exp: new Date(Date.parse(now) + SESSION_MS).toISOString(), aud: location.origin, scope: SESSION_SCOPE.slice(),
+          assertion: { authenticatorData: newSig.authenticatorData, clientDataJSON: newSig.clientDataJSON, signature: newSig.signature }
+        }, pqMat);
+      }
+    } finally { if (pqMat && pqMat.pair && !(pqUsed && session)) PQ.wipe(pqMat.pair.secretKey, pqMat.pair.seed); }
     var out = summary(rec);
     out.session = sessionInfo();
     // A device that has just been given the secret can tell whether the log's mail key is the one it makes from it (as signIn does).
     out.mailKey = await mailKeyCheck(secret, v.state);
     out.done = { v: 1, kind: 'enroll-done', did: rec.did, events: events };
+    if (pqState) out.done.pqHead = g.pqHead;       // the other device keeps the log with the attestation of its end
     out.diag = diag;
     return out;
   }
@@ -999,7 +1087,6 @@
     if (!Array.isArray(theirs)) throw new Error('That is not a valid log.');
     var v = await kd.verifyLog({ inception: rec.inception, sigs: rec.sigs, events: theirs }, rec.did);
     if (!v.ok) throw new Error('That log does not verify: ' + v.error);
-    refusePq(v);
     var mine = rec.events || [];
     // The shorter of the two must be the start of the longer. If it is not, they disagree about what came first (a fork).
     var common = Math.min(mine.length, theirs.length);
@@ -1008,7 +1095,16 @@
     }
     // The same log, or an older copy of it (a code that was kept from before): nothing new, nothing wrong.
     if (theirs.length <= mine.length) return summary(rec);
+    // A longer log of an identity with post-quantum keys is taken as how things stand now only with the attestation of its end (verifyCurrent), which is kept
+    // beside it: a log without one, or with one that covers another end, would be refused by every verifier, so it is refused here and the kept log stays.
+    var head = null;
+    if (v.state.pq) {
+      var cur = await kd.verifyCurrent({ inception: rec.inception, sigs: rec.sigs, events: theirs, pqHead: args.pqHead }, rec.did);
+      if (!cur.ok) throw new Error('That log does not carry a valid attestation of its end, so it was not taken: ' + cur.error);
+      head = args.pqHead;
+    }
     rec.events = theirs;
+    if (head) rec.pqHead = head;
     await dbPut(rec);
     logGrew(rec.did, 'device');
     return summary(rec);
@@ -1373,6 +1469,9 @@
   //   - the passkey signs that event's hash and, in the same answer, unlocks the account secret (PRF); the secret is checked against the file's check value
   //     and against the discovery key the log names (so a file whose secret is another identity's is refused), and is never kept unwrapped;
   //   - the finished log is verified, then the record is written, only if the identity is still not here.
+  // An identity with post-quantum keys (a version 2 file) costs TWO prompts instead: the new device's event lists the commitment to its post-quantum key, which
+  // only the account secret can make, so the first prompt only unlocks the secret and the second signs the finished event (restorePqStep). The new log's end is
+  // attested again with the authority key the secret makes (which must be the one the file's log names), and the record keeps that attestation.
   // Nothing is written unless every step held. It does NOT sign in: the first sign-in is a second prompt, as for any identity on this device.
   // The old device key is still listed in the log (it is not removed: removing it would be a second prompt, and it is gone with the storage that held it).
   var restoring = false;
@@ -1395,6 +1494,11 @@
     var deviceJwk = plainEcJwk(await crypto.subtle.exportKey('jwk', deviceKey.publicKey));
     var device = { id: await deviceIdOf(deviceJwk), jwk: deviceJwk, addedAt: nowIso };
     if (p.state.devices.some(function (d) { return d.id === device.id; })) throw new Error('The new device key is already listed, which should not happen. Nothing was changed.');
+    if (p.state.pq) {
+      needPqCode();          // before a passkey is asked
+      var st = await restorePqStep(b, p, device, diag);
+      return finishImport(b, p, deviceKey, deviceJwk, device, st.ev, st.sig, st.pqHead, st.disc, diag);
+    }
     var ev = await kd.addDeviceEvent(b.events.length ? b.events[b.events.length - 1].event : b.inception, device, nowIso);
     var H = await kd.eventHash(ev);
     var a = await ceremony(diag, 'restoring the identity with its passkey', function () { return navigator.credentials.get({ publicKey: {
@@ -1412,14 +1516,50 @@
     if (kd.b64u(await crypto.subtle.sign('HMAC', secret, enc.encode('keo/check'))) !== b.check) throw new Error('The account secret did not unlock, so nothing was changed.');
     var disc = await kd.ed25519FromSeed(await kd.discoverySeed(secret, 1));
     if (disc.publicZ32 !== b.inception.state.discovery.key) throw new Error('The secret in this backup does not belong to the identity it names, so nothing was changed.');
+    return finishImport(b, p, deviceKey, deviceJwk, device, ev, sig, null, disc, diag);
+  }
+
+  // The post-quantum identity's restore up to the signed event: unlock the secret (prompt 1, nothing signed), check it against the file and against BOTH keys the
+  // log names (the discovery key and the post-quantum authority key), list the new device with the commitment to the key the secret makes for it, have the
+  // passkey sign the finished event (prompt 2) and attest the log's new end. Nothing is written here. Resolves { ev, sig, pqHead, disc }.
+  async function restorePqStep(b, p, device, diag) {
+    var P = needPqCode(), pqState = p.state.pq, key = p.state.authority.keys.filter(function (k) { return k.id === b.credentialId; })[0], pair = null, dp = null;
+    try {
+      var secret;
+      try { secret = await unlockSecret(b, diag, 'unlocking the account secret', false); }
+      catch (e) { if (e && e.unlockFailed) throw new Error(e.message + ' Nothing was changed.'); throw e; }
+      var disc = await kd.ed25519FromSeed(await kd.discoverySeed(secret, 1));
+      if (disc.publicZ32 !== b.inception.state.discovery.key) throw new Error('The secret in this backup does not belong to the identity it names, so nothing was changed.');
+      pair = await pqAuthorityFor(secret, pqState, 'The secret in this backup does not make the post-quantum key the identity lists, so nothing was changed.');
+      dp = await P.deviceKeyPair(secret, pqState.version, device.id);
+      var commit = await P.commitment(dp.publicKey);
+      // the date written is read again: the person may have taken a while over the first prompt
+      var nowMs = Date.now(), clock = kd.newEventTimeError({ inception: b.inception, sigs: b.sigs, events: b.events }, nowMs);
+      if (clock) throw new Error(clock.error);
+      var nowIso = new Date(nowMs).toISOString(), listed = Object.assign({}, device, { addedAt: nowIso, pq: commit });
+      var ev = await kd.addDeviceEvent(b.events.length ? b.events[b.events.length - 1].event : b.inception, listed, nowIso);
+      var H = await kd.eventHash(ev);
+      var a = await ceremony(diag, 'restoring the identity with its passkey', function () { return navigator.credentials.get({ publicKey: {
+        challenge: H, allowCredentials: [{ type: 'public-key', id: kd.unb64u(b.credentialId) }], userVerification: 'required' } }); });
+      var sig = assertionSig(b.credentialId, a);
+      if (!(await kd.verifyAssertion(sig, key.jwk, H))) throw new Error('The passkey answered, but not with the one this identity lists, so nothing was changed.');
+      return { ev: ev, sig: sig, pqHead: P.makeHead(b.did, ev.seq, H, pair, pqState.version), disc: disc };
+    } finally { if (pair) P.wipe(pair.secretKey, pair.seed); if (dp) P.wipe(dp.secretKey, dp.seed); }
+  }
+
+  // The end of a restore, the same for both kinds of identity: check the finished log (for one with post-quantum keys, with the attestation of its end), build
+  // the record and write it, only if the identity is still not here.
+  async function finishImport(b, p, deviceKey, deviceJwk, device, ev, sig, pqHead, disc, diag) {
     var events = b.events.concat([{ event: ev, sigs: { authority: [sig] } }]);
-    var v = await kd.verifyLog({ inception: b.inception, sigs: b.sigs, events: events }, b.did);
+    var log = { inception: b.inception, sigs: b.sigs, events: events };
+    if (pqHead) log.pqHead = pqHead;
+    var v = pqHead ? await kd.verifyCurrent(log, b.did) : await kd.verifyLog(log, b.did);
     if (!v.ok) throw new Error('The finished log does not verify: ' + v.error + '. Nothing was changed.');
-    refusePq(v);
     if (!v.state.devices.some(function (d) { return d.id === device.id; })) throw new Error('The log did not take the new device. Nothing was changed.');
     var rec = { did: b.did, label: b.label, createdAt: b.createdAt, rpId: b.rpId, credentialId: b.credentialId,
       inception: b.inception, sigs: b.sigs, events: events, wrappedAccountSecret: b.wrappedAccountSecret, check: b.check,
       deviceKey: { privateKey: deviceKey.privateKey, publicKey: deviceKey.publicKey, publicJwk: deviceJwk }, discoveryKey: disc.privateKey };
+    if (pqHead) rec.pqHead = pqHead;
     var exists = false;
     await withStore('readwrite', function (s) {
       var g = s.get(rec.did);

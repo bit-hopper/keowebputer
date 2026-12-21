@@ -11,7 +11,7 @@
 //      checked by the shell's own readers, by Node's run of the same code AND by tests/pq-byhand.js (a second hand-written implementation of the written
 //      format that shares only the signature primitive); the keys equal the ones the secret makes by that implementation; no secret half is on the disk
 //      (with a control); signing in asks TWO prompts and the certificate verifies; the key survives a reload (sealed seed) without a prompt; a card,
-//      a wiki edit and a host's claim each carry the device's post-quantum signature (a control takes it away); a link grant is refused before a prompt.
+//      a wiki edit and a host's claim each carry the device's post-quantum signature (a control takes it away); a link grant is made with two prompts and carries the attestation of the new end of the log (the whole of link, restore and backup is in keo-pqlink-wire-test.js).
 //   C  the same copy on the profile of part A: an identity made WITHOUT keys publishes `set-pq` (two prompts, the log and its attestation verify by every
 //      reader, the commitments equal the keys the secret makes), a second publication is refused, the old session's certificate is classical and is refused by
 //      a verifier until a new sign-in.
@@ -335,13 +335,14 @@ function byhandChecks(log, did, rawSecret, label) {
         const cl2 = await call(B.page, async (h) => { try { await window.keoHostClient.claim({ name: 'bob', host: h }); return { claimed: true }; } catch (e) { return { claimed: false, err: e.message }; } }, HOSTB);
         check('a second statement to the same host (a second name, which the host refuses) is judged by the host and asks no passkey: the certificate is held', cl2.ok && cl2.r.claimed === false && !/post-quantum/i.test(cl2.r.err || '') && (await B.signCount()) === sH2, [cl2, (await B.signCount()) - sH2]);
 
-        // linking is refused before a passkey is asked (the other side could not take such a log yet)
+        // linking works for such an identity (the whole of it is tested by keo-pqlink-wire-test.js): here only that it is no longer refused
         const rq = await call(B.page, async () => { const r = await window.keoIdentity.enrollRequest({ label: 'Second' }); return { request: r.request, words: r.words }; });
         if (!rq.ok) check('(setup) a link request was made', false, rq);
         else {
           const sG = await B.signCount();
-          const g = await call(B.page, async (a) => window.keoIdentity.enrollGrant({ did: a.did, request: a.request, confirm: a.words }), { did: DIDB, request: rq.r.request, words: rq.r.words });
-          check('approving a new device for an identity with keys is refused in words with no passkey asked', !g.ok && /post-quantum keys/.test(g.err) && (await B.signCount()) === sG, g);
+          const g = await call(B.page, async (a) => window.keoIdentity.enrollGrant({ did: a.did, request: a.request, confirm: [].concat(a.words).join(' ') }), { did: DIDB, request: rq.r.request, words: rq.r.words });
+          const gPrompts = (await B.signCount()) - sG;
+          check('approving a new device for an identity with keys is no longer refused: it asks two passkey prompts and the grant carries the attestation of the new end of the log', g.ok && gPrompts === 2 && !!g.r.pqHead && g.r.pqHead.seq === 1 && g.r.v === 2, [g.ok ? 'ok' : g.err, gPrompts]);
         }
         await call(B.page, () => window.keoIdentity.enrollCancel());
         check('the page raised no error in part B', errors.filter((e) => /\[B\]/.test(e)).length === 0, errors.filter((e) => /\[B\]/.test(e)));

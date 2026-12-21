@@ -117,7 +117,7 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
     const signedOut = await call('exportBackup', { did: 'did:keo:nobody' });
     check('export: refused for an identity that is not the one signed in', !signedOut.ok && /Sign in as this identity first/.test(signedOut.e), signedOut);
     // a file this version would not take back is never handed out: the writer is made to produce one (another version number) and export must refuse it
-    await page.evaluate(() => { window.__realToText = window.keoBackup.toText; window.keoBackup.toText = (o) => window.__realToText(Object.assign({}, o, { v: 2 })); });
+    await page.evaluate(() => { window.__realToText = window.keoBackup.toText; window.keoBackup.toText = (o) => window.__realToText(Object.assign({}, o, { v: 3 })); });
     const exBad = await call('exportBackup', { did: DID });
     await page.evaluate(() => { window.keoBackup.toText = window.__realToText; });
     check('export: a file the reader itself would refuse is not handed out', !exBad.ok && /another version/.test(exBad.e), exBad);

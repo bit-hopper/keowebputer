@@ -61,11 +61,11 @@ const fileHandle = (name, text) => ({ kind: 'file', name, getFile: async () => (
   ok('folder: every copy has an opaque id and nothing else is a handle', r.groups.every((g) => g.copies.every((c) => /^c\d+$/.test(c.id))) && new Set(r.groups.flatMap((g) => g.copies.map((c) => c.id))).size === 3);
   ok('folder: the browser was asked once for the OK to write (so the folder can be kept afterwards) and the answer no did not stop the reading', f1.calls.requests === 1 && r.groups.length === 2, f1.calls);
 
-  const bad = { 'keo-identity-ab12cd34-2026-12-01-100000.json': 'not json at all', 'keo-identity-ab12cd34-2026-12-02-100000.json': JSON.stringify({ kind: 'keo-identity-backup', v: 2 }), 'keo-identity-ab12cd34-2026-12-03-100000.json': { size: bk.TEXT_MAX + 1, text: 'never read' }, 'keo-identity-ab12cd34-2026-12-04-100000.json': { fails: err('NotReadableError', 'locked') } };
+  const bad = { 'keo-identity-ab12cd34-2026-12-01-100000.json': 'not json at all', 'keo-identity-ab12cd34-2026-12-02-100000.json': JSON.stringify({ kind: 'keo-identity-backup', v: 3 }), 'keo-identity-ab12cd34-2026-12-03-100000.json': { size: bk.TEXT_MAX + 1, text: 'never read' }, 'keo-identity-ab12cd34-2026-12-04-100000.json': { fails: err('NotReadableError', 'locked') } };
   const f2 = folder('mixed', Object.assign({ [a1.name]: a1.text }, bad));
   w = world({ dirPicker: async () => f2 });
   r = await w.api.pick('folder');
-  ok('folder: a file named like ours that the reader refuses is NAMED with the reader\'s sentence', r.refused.some((x) => x.name === 'keo-identity-ab12cd34-2026-12-01-100000.json' && /not a keo identity backup|not readable/.test(x.error)) && r.refused.some((x) => /another version of keo \(version 2\)/.test(x.error)), r.refused);
+  ok('folder: a file named like ours that the reader refuses is NAMED with the reader\'s sentence', r.refused.some((x) => x.name === 'keo-identity-ab12cd34-2026-12-01-100000.json' && /not a keo identity backup|not readable/.test(x.error)) && r.refused.some((x) => /another version of keo \(version 3\)/.test(x.error)), r.refused);
   ok('folder: an oversize file is refused without its text being read, and a file that cannot be opened is named', r.refused.some((x) => /too big/.test(x.error)) && f2.calls.reads.indexOf('text:keo-identity-ab12cd34-2026-12-03-100000.json') < 0 && r.refused.some((x) => /could not read that file: locked/.test(x.error)), r.refused);
   ok('folder: the good copy beside the bad ones is still offered', r.groups.length === 1 && r.groups[0].copies.length === 1 && r.groups.length + r.refused.length === 5, r);
   w = world({ dirPicker: async () => folder('empty', {}) });

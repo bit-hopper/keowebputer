@@ -7,6 +7,12 @@
 //   did, label, createdAt, rpId, credentialId     as the record keeps them (createdAt is when the identity was made on the device the record came from)
 //   inception, sigs, events                         the identity's whole log as this device holds it (keo-did.js verifyLog checks it)
 //   wrappedAccountSecret, check                     the account secret wrapped under the passkey's PRF output (AES-KW, 40 bytes) and its check value (32 bytes)
+// VERSION 2 is the same file for an identity that has post-quantum keys (keo-pq.js), with ONE more member, `pqHead`: the identity's attestation of the log's end
+// (keo-did.js verifyCurrent), which a record keeps beside the log and a restore needs, because a verifier takes such an identity's log as its present state only
+// with it. Nothing else is new: the post-quantum keys are not in the file (they are made again from the account secret, like the discovery key), and the log
+// already names the key and each device's commitment. An identity WITHOUT post-quantum keys is still written as version 1, byte for byte as before, so every
+// build that reads version 1 reads it; a build that does not know version 2 refuses a version 2 file by its number, in words, and changes nothing (that is the
+// right outcome for it: it could not keep the attestation, and an identity restored without it would be refused by every verifier).
 // Everything in it is public or wrapped: the secret opens only with the passkey, which a file cannot hold. The file does name the person's identity, its log
 // and the label they gave it, so it is private in that sense and not secret in the other.
 //
@@ -31,8 +37,9 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (kd) {
   'use strict';
 
-  var FORMAT = 'keo-identity-backup', VERSION = 1;
+  var FORMAT = 'keo-identity-backup', VERSION = 1, VERSION_PQ = 2;
   var MEMBERS = ['v', 'kind', 'madeAt', 'did', 'label', 'createdAt', 'rpId', 'credentialId', 'inception', 'sigs', 'events', 'wrappedAccountSecret', 'check'];
+  var MEMBERS_PQ = ['v', 'kind', 'madeAt', 'did', 'label', 'createdAt', 'rpId', 'credentialId', 'inception', 'sigs', 'events', 'pqHead', 'wrappedAccountSecret', 'check'];
   var TEXT_MAX = 1048576;          // characters; a log of a few hundred events is far smaller, and a file this big is not one of ours
   var EVENTS_MAX = 500;
   var WRAPPED_BYTES = 40, CHECK_BYTES = 32;     // a 32-byte secret wrapped by AES-KW is 40 bytes; the check is an HMAC-SHA-256 output
@@ -47,20 +54,31 @@
   }
   function labelOk(s) { return typeof s === 'string' && s.length >= 1 && s.length <= 64 && !/[\u0000-\u001f\u007f]/.test(s); }
 
+  // Whether a record's log shows post-quantum keys: in the inception, in a `set-pq` event, or by an attestation kept beside it. A hint for choosing the file's
+  // version and nothing more, read without checking anything: the reader (parse) is what decides, and a record that looks post-quantum but is damaged (no
+  // attestation) is written as version 2 without one and refused there, never written as a version 1 file that would pass for a classical identity.
+  function looksPq(rec) {
+    return rec.pqHead !== undefined || !!(isPlain(rec.inception) && isPlain(rec.inception.state) && rec.inception.state.pq !== undefined) ||
+      (Array.isArray(rec.events) && rec.events.some(function (e) { return !!e && isPlain(e.event) && e.event.type === 'set-pq'; }));
+  }
+
   // The object to write, from a record as keo-identity.js keeps it. Only the members above are taken, so a key kept in the record can never reach a file
   // by being added to the record later. Not checked here (parse does that on the text, and exportBackup runs it on its own output).
   function fromRecord(rec, madeAt) {
     if (!isPlain(rec)) throw bad('There is no identity record to back up.');
+    var pq = looksPq(rec);
     var out = {
-      v: VERSION, kind: FORMAT, madeAt: madeAt, did: rec.did, label: rec.label, createdAt: rec.createdAt, rpId: rec.rpId, credentialId: rec.credentialId,
-      inception: rec.inception, sigs: rec.sigs, events: rec.events || [], wrappedAccountSecret: rec.wrappedAccountSecret, check: rec.check };
+      v: pq ? VERSION_PQ : VERSION, kind: FORMAT, madeAt: madeAt, did: rec.did, label: rec.label, createdAt: rec.createdAt, rpId: rec.rpId, credentialId: rec.credentialId,
+      inception: rec.inception, sigs: rec.sigs, events: rec.events || [] };
+    if (pq && rec.pqHead !== undefined) out.pqHead = rec.pqHead;
+    out.wrappedAccountSecret = rec.wrappedAccountSecret; out.check = rec.check;
     return JSON.parse(JSON.stringify(out));       // a copy, so the file's object shares nothing with the record
   }
 
-  // The file's text: members in a fixed order, two spaces of indent so a person who opens it sees what it is.
+  // The file's text: members in a fixed order (the version's own), two spaces of indent so a person who opens it sees what it is.
   function toText(obj) {
     var o = {};
-    MEMBERS.forEach(function (m) { o[m] = obj[m]; });
+    (obj && obj.v === VERSION_PQ ? MEMBERS_PQ : MEMBERS).forEach(function (m) { o[m] = obj[m]; });
     return JSON.stringify(o, null, 2) + '\n';
   }
 
@@ -100,10 +118,11 @@
     var o;
     try { o = JSON.parse(text); } catch (e) { throw bad('That file is not a keo identity backup (it is not readable as one).'); }
     if (!isPlain(o) || o.kind !== FORMAT) throw bad('That file is not a keo identity backup.');
-    if (o.v !== VERSION) throw bad('That backup was made by another version of keo (' + (typeof o.v === 'number' ? 'version ' + o.v : 'no version') + '), which this one does not read. Nothing was changed.');
+    if (o.v !== VERSION && o.v !== VERSION_PQ) throw bad('That backup was made by another version of keo (' + (typeof o.v === 'number' ? 'version ' + o.v : 'no version') + '), which this one does not read. Nothing was changed.');
+    var members = o.v === VERSION_PQ ? MEMBERS_PQ : MEMBERS;
     var keys = Object.keys(o), i;
-    for (i = 0; i < keys.length; i++) if (MEMBERS.indexOf(keys[i]) < 0) throw bad('That backup holds something this version does not know (' + String(keys[i]).slice(0, 40) + '), so it was not used.');
-    for (i = 0; i < MEMBERS.length; i++) if (!Object.prototype.hasOwnProperty.call(o, MEMBERS[i])) throw bad('That backup is incomplete (it has no "' + MEMBERS[i] + '").');
+    for (i = 0; i < keys.length; i++) if (members.indexOf(keys[i]) < 0) throw bad('That backup holds something this version does not know (' + String(keys[i]).slice(0, 40) + '), so it was not used.');
+    for (i = 0; i < members.length; i++) if (!Object.prototype.hasOwnProperty.call(o, members[i])) throw bad('That backup is incomplete (it has no "' + members[i] + '").');
     if (!isoOk(o.madeAt) || !isoOk(o.createdAt)) throw bad('That backup has a date that is not a date.');
     if (!labelOk(o.label)) throw bad('That backup has a name for the identity that cannot be used.');
     if (typeof o.did !== 'string' || !kd.parseDid(o.did)) throw bad('That backup does not name a keo identity.');
@@ -113,20 +132,27 @@
     if (!isPlain(o.inception) || !isPlain(o.sigs)) throw bad('That backup\'s identity record is damaged.');
     if (!Array.isArray(o.events)) throw bad('That backup\'s log is damaged.');
     if (o.events.length > EVENTS_MAX) throw bad('That backup\'s log is longer than this version reads.');
-    var log = { inception: o.inception, sigs: o.sigs, events: o.events };
-    var v = await kd.verifyLog(log, o.did);
+    var log = { inception: o.inception, sigs: o.sigs, events: o.events }, v;
+    if (o.v === VERSION_PQ) {
+      // The attestation travels with the log and must cover ITS end (verifyCurrent): a file whose log was cut or extended after the attestation was made,
+      // or whose attestation is not by the identity's own post-quantum key, is refused here, not at the first use.
+      if (!isPlain(o.pqHead)) throw bad('That backup\'s attestation of its log is damaged.');
+      log.pqHead = o.pqHead;
+      v = await kd.verifyCurrent(log, o.did);
+    } else v = await kd.verifyLog(log, o.did);
     if (!v.ok) throw bad('That backup\'s identity record does not check out: ' + v.error + '.');
-    // The file has no member for the attestation of the log's end (pqHead), so a log whose identity has post-quantum keys could not be restored whole.
-    if (v.state.pq) throw bad('That backup is for an identity with post-quantum keys, which this version cannot restore yet.');
+    // The two versions are not interchangeable: version 1 has no attestation, so it cannot hold an identity that needs one, and version 2 is for those only.
+    if (o.v === VERSION && v.state.pq) throw bad('That backup is for an identity with post-quantum keys but does not carry the attestation of its log that such an identity needs, so it was not used.');
+    if (o.v === VERSION_PQ && !v.state.pq) throw bad('That backup says its identity has post-quantum keys, and the identity\'s record shows none, so it was not used.');
     var key = v.state.authority.keys.filter(function (k) { return k.id === o.credentialId; })[0];
     if (!key) throw bad('The passkey in that backup is not one the identity lists, so it was not used.');
     if (key.kind === 'phone') throw bad('That backup is for an identity held on a phone, which this cannot restore.');
     if (key.rpId !== o.rpId) throw bad('That backup names a different place for its passkey than the identity itself does, so it was not used.');
     if (v.state.authority.threshold !== 1) throw bad('That identity needs several passkeys, which this cannot restore yet.');
-    // o holds exactly the members above and each was checked: it is what the file said, and nothing else (a parsed object has only own, plain members)
+    // o holds exactly the members of its version and each was checked: it is what the file said, and nothing else (a parsed object has only own, plain members)
     return { backup: o, did: v.did, state: v.state };
   }
 
-  return { FORMAT: FORMAT, VERSION: VERSION, MEMBERS: MEMBERS.slice(), TEXT_MAX: TEXT_MAX, EVENTS_MAX: EVENTS_MAX, WRAPPED_BYTES: WRAPPED_BYTES, CHECK_BYTES: CHECK_BYTES,
+  return { FORMAT: FORMAT, VERSION: VERSION, VERSION_PQ: VERSION_PQ, MEMBERS: MEMBERS.slice(), MEMBERS_PQ: MEMBERS_PQ.slice(), TEXT_MAX: TEXT_MAX, EVENTS_MAX: EVENTS_MAX, WRAPPED_BYTES: WRAPPED_BYTES, CHECK_BYTES: CHECK_BYTES,
     fromRecord: fromRecord, toText: toText, fileName: fileName, namePrefix: namePrefix, parseName: parseName, parse: parse };
 });

@@ -4,7 +4,10 @@
 // passkey and the page's IndexedDB: tests/keo-backup-wire-test.js).
 // Usage: node keo-backup-test.js
 const path = require('path');
+const fs = require('fs'), os = require('os'), cp = require('child_process');
 const kd = require(path.join(__dirname, '..', 'shell', 'keo-did.js'));
+const pqLib = require(path.join(__dirname, '..', 'shell', 'keo-pq.js'));       // loaded so that keo-did.js finds it (it looks it up when a log shows post-quantum material)
+const F = require('./pq-fixtures.js');
 const bk = require(path.join(__dirname, '..', 'shell', 'keo-backup.js'));
 const subtle = globalThis.crypto.subtle;
 const enc = new TextEncoder();
@@ -61,7 +64,8 @@ const { makeIdentity, withDeviceEvent, strip, NOW } = require('./backup-fixtures
   await refused('refuses JSON that is a list', '[]', 'not a keo identity backup');
   await refused('refuses JSON that is null', 'null', 'not a keo identity backup');
   await refused('refuses another kind of file', Object.assign(J(), { kind: 'keo-data-backup' }), 'not a keo identity backup');
-  await refused('refuses another version (says which)', Object.assign(J(), { v: 2 }), 'version 2');
+  await refused('refuses another version (says which)', Object.assign(J(), { v: 3 }), 'version 3');
+  await refused('refuses version 2 on a file that has no attestation member (version 2 is the post-quantum file)', Object.assign(J(), { v: 2 }), 'incomplete');
   await refused('refuses a version that is text', Object.assign(J(), { v: '1' }), 'no version');
   await refused('refuses a file with no version', (() => { const o = J(); delete o.v; return o; })(), 'no version');
   await refused('refuses a file over the size limit', ' '.repeat(bk.TEXT_MAX + 1), 'too big');
@@ -119,6 +123,86 @@ const { makeIdentity, withDeviceEvent, strip, NOW } = require('./backup-fixtures
   await refused('refuses an identity held on a phone', bk.fromRecord(recP, MADE), 'phone');
   ok('the phone identity\'s own log did verify (the refusal above is about the phone, not a broken log)', (await kd.verifyLog({ inception: recP.inception, sigs: recP.sigs, events: [] }, recP.did)).ok);
   ok('a second ordinary identity is accepted (the refusals above are not a reader that refuses everything)', (await read(bk.toText(obj2))).ok);
+
+  // ================================================================ an identity WITH post-quantum keys (version 2: one more member, the attestation of the log's end)
+  // Identities made with keo-did.js and keo-pq.js through tests/pq-fixtures.js (an imitated passkey, the real signatures otherwise). The record is what keo-identity.js keeps:
+  // the log, the attestation `pqHead` beside it, and the wrapped secret and check value (wrapped under a random key here, as in the classical fixture).
+  const recOf = async (P, extra) => {
+    const secretRaw = new Uint8Array(await subtle.exportKey('raw', P.secret));
+    const kek = await subtle.importKey('raw', crypto.getRandomValues(new Uint8Array(32)), 'AES-KW', false, ['wrapKey']);
+    const wrapped = await subtle.wrapKey('raw', P.secret, kek, 'AES-KW');
+    const rec = { did: P.did, label: 'Pq laptop', createdAt: P.inception.time, rpId: 'keoapnoighmdpncpbfffhcdgdjgjmpdn', credentialId: P.keyId,
+      inception: clone(P.inception), sigs: clone(P.sigs), events: clone(P.events), wrappedAccountSecret: kd.b64u(new Uint8Array(wrapped)),
+      check: kd.b64u(new Uint8Array(await subtle.sign('HMAC', P.secret, enc.encode('keo/check')))) };
+    if (P.pqHead) rec.pqHead = clone(P.pqHead);
+    secretRaw.fill(0);
+    return Object.assign(rec, extra || {});
+  };
+  const PQ = await F.makePerson({ pq: true }); await PQ.addDevice(); await PQ.attest();
+  const recPq = await recOf(PQ), objPq = bk.fromRecord(recPq, MADE), textPq = bk.toText(objPq);
+  ok('pq: a record with post-quantum keys is written as version 2 with the fourteen members, the attestation after the log', objPq.v === 2 && bk.VERSION_PQ === 2 && JSON.stringify(Object.keys(objPq)) === JSON.stringify(bk.MEMBERS_PQ) && bk.MEMBERS_PQ.length === 14 && bk.MEMBERS_PQ.indexOf('pqHead') === bk.MEMBERS_PQ.indexOf('events') + 1);
+  ok('pq: the attestation in the file is the record\'s, a copy that shares nothing with it', JSON.stringify(objPq.pqHead) === JSON.stringify(recPq.pqHead) && objPq.pqHead !== recPq.pqHead);
+  ok('pq: the text holds the members in the version\'s order', JSON.stringify(Object.keys(JSON.parse(textPq))) === JSON.stringify(bk.MEMBERS_PQ));
+  const goodPq = await read(textPq);
+  ok('pq: the file is accepted, with the DID, the folded log (post-quantum state, two devices) and the attestation as written', goodPq.ok && goodPq.r.did === PQ.did && !!goodPq.r.state.pq && goodPq.r.state.devices.length === 2 && JSON.stringify(goodPq.r.backup.pqHead) === JSON.stringify(PQ.pqHead), goodPq.msg);
+  ok('pq: the file holds no private member of any key, and no member that is a secret key (no "d", no seed)', !/"d"|seed|secretKey/i.test(textPq));
+  const PU = await F.makePerson(); await PU.addDevice(); await PU.setPq(); await PU.attest();                 // a classical identity that later published set-pq
+  const goodU = await read(bk.toText(bk.fromRecord(await recOf(PU), MADE)));
+  ok('pq: an identity that published `set-pq` after it was made is written as version 2 and accepted', goodU.ok && !!goodU.r.state.pq, goodU.msg);
+  const CL = await F.makePerson(); await CL.addDevice();
+  const recCl = await recOf(CL), objCl = bk.fromRecord(recCl, MADE);
+  ok('classical: an identity with no post-quantum keys is still written as version 1 with the thirteen members and no attestation', objCl.v === 1 && JSON.stringify(Object.keys(objCl)) === JSON.stringify(bk.MEMBERS) && !('pqHead' in objCl) && (await read(bk.toText(objCl))).ok);
+  const JP = () => JSON.parse(textPq);
+  await refused('pq: a version 1 file of an identity with post-quantum keys (made by hand, the attestation left out) is refused in words about the attestation', (() => { const o = JP(); delete o.pqHead; o.v = 1; return o; })(), 'does not carry the attestation');
+  await refused('pq: a version 2 file with no attestation is incomplete', (() => { const o = JP(); delete o.pqHead; return o; })(), 'incomplete (it has no "pqHead")');
+  await refused('pq: a version 2 file whose attestation is null is damaged', Object.assign(JP(), { pqHead: null }), 'attestation of its log is damaged');
+  await refused('pq: a version 2 file whose attestation is a list is damaged', Object.assign(JP(), { pqHead: [] }), 'attestation of its log is damaged');
+  await refused('pq: a version 1 file that carries an attestation is refused as holding something this version does not know', (() => { const o = JSON.parse(bk.toText(objCl)); o.pqHead = clone(PQ.pqHead); return o; })(), 'does not know (pqHead)');
+  await refused('pq: a version 2 file with another extra member is refused', Object.assign(JP(), { deviceKey: { d: 'x' } }), 'does not know');
+  const stale = await recOf(PQ);                                                                     // the log grew by one device after the attestation was made
+  await PQ.addDevice();
+  const grownRec = await recOf(PQ, { pqHead: stale.pqHead });
+  await refused('pq: an attestation that covers an EARLIER end of the log (a log extended after it was made) is refused', bk.fromRecord(grownRec, MADE), 'another point');
+  await PQ.attest();
+  const cutRec = await recOf(PQ); cutRec.events = cutRec.events.slice(0, -1);
+  await refused('pq: a log cut short under an attestation of its later end is refused', bk.fromRecord(cutRec, MADE), 'another point');
+  const badSig = JP(); const sg = kd.unb64u(badSig.pqHead.sig); sg[10] ^= 1; badSig.pqHead.sig = kd.b64u(sg);
+  await refused('pq: an attestation whose signature was changed by one bit is refused', badSig, 'does not verify');
+  const OT = await F.makePerson({ pq: true }); await OT.attest();
+  const otherHead = JP(); otherHead.pqHead = clone(OT.pqHead);
+  await refused('pq: an attestation by another identity\'s post-quantum key is refused', otherHead, 'attestation');
+  const forged = await recOf(PQ); delete forged.pqHead;
+  await refused('pq: a record that has post-quantum keys but lost its attestation is written as an incomplete version 2 file and refused (never as a version 1 file that would pass for a classical identity)', bk.fromRecord(forged, MADE), 'incomplete');
+  const stray = await recOf(CL, { pqHead: clone(PQ.pqHead) });
+  await refused('pq: a stray attestation on a record whose log shows no post-quantum keys is refused (fail closed: nothing is handed out as a classical file)', bk.fromRecord(stray, MADE), 'shows none');
+  await refused('pq: a version 2 file for an identity with no post-quantum keys is refused', (() => { const o = JSON.parse(bk.toText(objCl)); o.v = 2; o.pqHead = clone(PQ.pqHead); return JSON.parse(JSON.stringify(Object.assign({}, bk.MEMBERS_PQ.reduce((a, m) => (a[m] = o[m], a), {})))); })(), 'shows none');
+  ok('pq: the log of a file the reader accepted verifies as the identity\'s present state by keo-did.js verifyCurrent', (await kd.verifyCurrent({ inception: goodPq.r.backup.inception, sigs: goodPq.r.backup.sigs, events: goodPq.r.backup.events, pqHead: goodPq.r.backup.pqHead }, PQ.did)).ok);
+
+  // ---- an OLDER build (the commit before this change) against the new files ----
+  {
+    let old = null, note = '';
+    try {
+      const text = cp.execFileSync('git', ['show', 'fdf65ea:shell/keo-backup.js'], { cwd: path.join(__dirname, '..'), encoding: 'utf8', maxBuffer: 1 << 24, stdio: ['ignore', 'pipe', 'pipe'] });
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keo-old-backup-'));
+      fs.writeFileSync(path.join(dir, 'keo-did.js'), fs.readFileSync(path.join(__dirname, '..', 'shell', 'keo-did.js')));
+      fs.writeFileSync(path.join(dir, 'keo-backup.js'), text);
+      old = require(path.join(dir, 'keo-backup.js'));
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (e) { note = String(e.message).split('\n')[0]; }
+    if (!old) console.log('SKIPPED the older-build checks: could not read keo-backup.js of commit fdf65ea (' + note + ')');
+    else {
+      ok('older build: this is the older reader (version 1 only, no attestation member)', old.VERSION === 1 && old.MEMBERS.length === 13 && old.VERSION_PQ === undefined);
+      const oldRead = async (t) => { try { return { ok: true, r: await old.parse(t) }; } catch (e) { return { ok: false, msg: e && e.message, own: !!(e && e.backup) }; } };
+      const clText = bk.toText(objCl);
+      const o1 = await oldRead(clText);
+      ok('older build: reads the version 1 file the new code writes for a classical identity, and it has the same text as the older code writes', o1.ok && old.toText(old.fromRecord(recCl, MADE)) === clText);
+      const o2 = await oldRead(textPq);
+      ok('older build: REFUSES the version 2 file of an identity with post-quantum keys, in words that name the version, and changes nothing (its own marked refusal)', !o2.ok && o2.own && /version 2/.test(o2.msg) && /Nothing was changed/.test(o2.msg), o2.msg);
+      const o3 = old.toText(old.fromRecord(recPq, MADE));
+      const o3r = await oldRead(o3);
+      ok('older build: what it WRITES for an identity with post-quantum keys has no attestation, and the NEW reader refuses it (the file cannot pass for a restorable one)', !JSON.parse(o3).pqHead && !(await read(o3)).ok);
+    }
+  }
 
   // ================================================================ the reader's own state
   const before = JSON.stringify(good.r.backup);
