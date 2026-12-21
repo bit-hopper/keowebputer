@@ -123,21 +123,25 @@ const bytesOf = (b64) => Buffer.from(kdN.unb64u(b64));
 function byhandChecks(log, did, rawSecret, label) {
   const out = {};
   const st = log.inception.state, secret = Buffer.from(rawSecret);
-  const apk = H2.keypair(H2.authoritySeed(secret, 1)).pk;
+  const setEvs0 = (log.events || []).filter((e) => e.event.type === 'set-pq');
+  const ver = setEvs0.length ? setEvs0[setEvs0.length - 1].event.set.version : (st.pq && st.pq.version) || 1;
+  out.version = ver;
+  const apk = H2.keypair(H2.authoritySeed(secret, ver)).pk;
   const hasPq = !!(st.pq || (log.events || []).some((e) => e.event.type === 'set-pq'));
-  const setEv = (log.events || []).filter((e) => e.event.type === 'set-pq')[0];
+  const setEv = setEvs0[setEvs0.length - 1];
   const pq = setEv ? { key: setEv.event.set.key, version: setEv.event.set.version } : st.pq;
   out.hasPq = hasPq;
   out.keyEqualsDerived = hasPq && H2.b64(apk) === pq.key;
   // the commitments for every device the log lists, equal to SHA-256 of the key the secret makes for that id
   const cm = setEv ? Object.fromEntries(setEv.event.set.devices.map((d) => [d.id, d.pq])) : Object.fromEntries(st.devices.map((d) => [d.id, d.pq]));
-  out.commitmentsEqualDerived = hasPq && Object.keys(cm).length > 0 && Object.keys(cm).every((id) => cm[id] === H2.commitment(H2.keypair(H2.deviceSeed(secret, 1, id)).pk));
+  out.commitmentsEqualDerived = hasPq && Object.keys(cm).length > 0 && Object.keys(cm).every((id) => cm[id] === H2.commitment(H2.keypair(H2.deviceSeed(secret, ver, id)).pk));
   const last = log.events && log.events.length ? log.events[log.events.length - 1].event : log.inception;
   if (log.pqHead) {
     const h = log.pqHead, hb = H2.headBody(did, log.events.length ? last.seq : 0, H2.eventHash(last));
     out.headVerifies = h.seq === (log.events.length ? last.seq : 0) && h.head === H2.b64(H2.eventHash(last)) && H2.verify('log-head', hb, bytesOf(h.sig), apk);
   } else out.headVerifies = false;
   if (setEv) out.setProof = H2.verify('set-pq', H2.eventHash(setEv.event), bytesOf(setEv.sigs.pq.sig), bytesOf(setEv.event.set.key));
+  if (setEv && ver > 1) out.prevProof = H2.verify('set-pq', H2.eventHash(setEv.event), bytesOf(setEv.sigs.prevPq.sig), H2.keypair(H2.authoritySeed(secret, ver - 1)).pk);
   else if (log.sigs.pq) out.inceptionProof = H2.verify('inception', H2.eventHash(log.inception), bytesOf(log.sigs.pq.sig), bytesOf(st.pq.key));
   return out;
 }
@@ -149,6 +153,8 @@ function byhandChecks(log, did, rawSecret, label) {
   const ON = path.join(WORK, 'pkg-hook'), ON2 = path.join(WORK, 'pkg-on-nomail');
   fs.cpSync(EXT, ON, { recursive: true }); flip(ON, ['pqHook']);
   fs.cpSync(EXT, ON2, { recursive: true }); flip(ON2, ['pq', 'mailPublish', 'mailInception']);
+  const ON3 = path.join(WORK, 'pkg-both');
+  fs.cpSync(EXT, ON3, { recursive: true }); flip(ON3, ['pqHook', 'mailPublish', 'mailInception']);
   note('copies: ' + ON + ' (switch off at load, turned on by the test through a setter it adds), ' + ON2 + ' (switch on, mail key out of the inception and publishing on)');
   const host = await start({ dataDir: path.join(WORK, 'pqp-host'), dev: true, port: 0 });
   let createPromptsA = null;
@@ -378,9 +384,11 @@ function byhandChecks(log, did, rawSecret, label) {
         check('a clock far behind the log is refused before the passkey is asked', !early.ok && (await Cc.signCount()) === s0, early);
         await Cc.page.evaluate(() => { window.__skew = 0; });
         await Cc.page.evaluate(() => { window.__grew = []; window.keoIdentity.onLogGrew((d, k) => { window.__grew.push([d, k]); }); });
+        const sessBefore = await call(Cc.page, () => window.keoIdentity.current());
         const pub = await call(Cc.page, (d) => window.keoIdentity.publishPq({ did: d }), CID);
         const prompts = (await Cc.signCount()) - s0;
-        check('publishing succeeds with TWO passkey prompts (the mail key needs two for the same reason)', pub.ok && pub.r.published === true && pub.r.version === 1 && pub.r.devices === 1 && prompts === 2, [pub, prompts]);
+        check('publishing succeeds with THREE passkey prompts (unlock the secret, sign the event, sign the session\'s new certificate), renews the certificate and says the person need not sign in again', pub.ok && pub.r.published === true && pub.r.version === 1 && pub.r.devices === 1 && pub.r.rotated === false && prompts === 3 && pub.r.certRenewed === true && pub.r.signInAgain === false && pub.r.certWhy === null, [pub, prompts]);
+        note('MEASURED (virtual authenticator, one run): publishing keys for an identity made without them moved the sign counter by ' + prompts);
         const grew = await Cc.page.evaluate(() => window.__grew);
         check('the shell is told the log grew (the listener that owes a backup copy hears it once, with the kind pq)', JSON.stringify(grew) === JSON.stringify([[CID, 'pq']]), grew);
         const rec = (await call(Cc.page, (d) => window.__t.idbGet(d), CID)).r, log = logOfRec(rec);
@@ -396,11 +404,22 @@ function byhandChecks(log, did, rawSecret, label) {
         check('a second publication is refused in words', !again.ok && /already has post-quantum keys/.test(again.err), again);
         const ps2 = await call(Cc.page, () => window.keoIdentity.pqState());
         check('afterwards pqState says keys present and this device can sign', ps2.ok && ps2.r.hasKeys && ps2.r.version === 1 && ps2.r.thisDeviceCanSign && !ps2.r.canPublish, ps2);
-        // the session's own certificate is the classical one: a verifier refuses it until the person signs in again (publishing cannot sign it: a third prompt)
+        // publishing renewed the session's certificate with the third prompt, so a verifier accepts a card made at once
         const card = await call(Cc.page, async () => window.keoCards.exportText());
         const opts = { audience: 'chrome-extension://' + ID, pin: async () => ({ status: 'new' }) };
         const cv = card.ok ? await helloN.verifyCard(helloN.cardFromText(card.r), opts) : null;
-        check('the card made right after publishing is refused by a verifier for its classical certificate, in words about post-quantum signatures (the person signs in again)', card.ok && !cv.ok && /post-quantum/i.test(cv.error), [card, cv]);
+        check('the card made right after publishing is accepted by a verifier (the session\'s certificate carries the post-quantum half)', card.ok && cv.ok === true, [card, cv]);
+        const sessNow = await call(Cc.page, () => window.keoIdentity.current());
+        check('the renewed certificate is a new one (new issue time) that ends exactly when the session did (the session was not lengthened)', sessNow.ok && sessNow.r && sessNow.r.cert && sessNow.r.cert.exp === sessNow.r.exp && sessNow.r.exp === sessBefore.r.exp && sessNow.r.issuedAt !== sessBefore.r.issuedAt, [sessBefore.r && sessBefore.r.exp, sessNow.r && sessNow.r.exp]);
+        // a reload right after the renewal: the session that comes back must hold the RENEWED certificate (saveSession after renewSessionCert), with no prompt
+        const sRl = await Cc.signCount();
+        await Cc.page.goto(`chrome-extension://${ID}/start.html`); await sleep(3500);
+        await Cc.page.evaluate(installHelpers);
+        await Cc.page.evaluate(() => { window.__pqSwitch(true); window.__grew = []; window.keoIdentity.onLogGrew((d, k) => { window.__grew.push([d, k]); }); });
+        const sessRl = await call(Cc.page, () => window.keoIdentity.current());
+        const cardRl = await call(Cc.page, async () => window.keoCards.exportText());
+        const cvRl = cardRl.ok ? await helloN.verifyCard(helloN.cardFromText(cardRl.r), opts) : null;
+        check('after a reload the session is back with the renewed certificate (a card made then is accepted) and no passkey was asked', sessRl.ok && sessRl.r && sessRl.r.did === CID && sessRl.r.issuedAt === sessNow.r.issuedAt && cardRl.ok && cvRl.ok === true && (await Cc.signCount()) === sRl, [sessRl, cvRl, (await Cc.signCount()) - sRl]);
         await call(Cc.page, () => window.keoIdentity.signOut());
         const s2 = await Cc.signCount();
         const si2 = await call(Cc.page, (d) => window.keoIdentity.signIn({ did: d }), CID);
@@ -409,6 +428,112 @@ function byhandChecks(log, did, rawSecret, label) {
         const cv2 = card2.ok ? await helloN.verifyCard(helloN.cardFromText(card2.r), opts) : null;
         check('...and the card made then is accepted', card2.ok && cv2.ok === true, [card2, cv2]);
         check('the page raised no error in part C', errors.filter((e) => /\[C\]/.test(e)).length === 0, errors.filter((e) => /\[C\]/.test(e)));
+
+        // ---------------------------------------------------------------- R: the next key version
+        phase = 'R';
+        {
+          const stR = await call(Cc.page, () => window.keoIdentity.pqState());
+          check('(setup) pqState offers a rotation: keys present, a version left', stR.ok && stR.r.hasKeys && stR.r.canRotate === true, stR);
+          const sR0 = await Cc.signCount();
+          const oth = await call(Cc.page, () => window.keoIdentity.rotatePq({ did: 'did:keo:not-me' }));
+          check('a rotation for an identity that is not the signed-in one is refused with no passkey asked', !oth.ok && /Sign in as this identity/.test(oth.err) && (await Cc.signCount()) === sR0, oth);
+          await Cc.page.evaluate(() => { window.__skew = -3 * 86400e3; });
+          const earlyR = await call(Cc.page, (d) => window.keoIdentity.rotatePq({ did: d }), CID);
+          check('a clock far behind the log is refused before the passkey is asked', !earlyR.ok && (await Cc.signCount()) === sR0, earlyR);
+          await Cc.page.evaluate(() => { window.__skew = 0; window.__grew = []; });
+          const prevKey = log.events[log.events.length - 1].event.set.key;
+          const rot = await call(Cc.page, (d) => window.keoIdentity.rotatePq({ did: d }), CID);
+          const rotPrompts = (await Cc.signCount()) - sR0;
+          check('a rotation succeeds with THREE passkey prompts, says it is a rotation to version 2 and renews the certificate', rot.ok && rot.r.published === true && rot.r.rotated === true && rot.r.version === 2 && rot.r.devices === 1 && rot.r.certRenewed === true && rot.r.signInAgain === false && rotPrompts === 3, [rot, rotPrompts]);
+          const grewR = await Cc.page.evaluate(() => window.__grew);
+          check('the shell is told the log grew once, with the kind pq', JSON.stringify(grewR) === JSON.stringify([[CID, 'pq']]), grewR);
+          const recR = (await call(Cc.page, (d) => window.__t.idbGet(d), CID)).r, logR = logOfRec(recR);
+          const lastR = logR.events[logR.events.length - 1];
+          check('the log is one event longer, the last is a version 2 `set-pq` carrying both proofs, and the attestation is the new key\'s and covers that end', logR.events.length === log.events.length + 1 && lastR.event.type === 'set-pq' && lastR.event.set.version === 2 && !!lastR.sigs.pq && !!lastR.sigs.prevPq && logR.pqHead.version === 2 && logR.pqHead.seq === lastR.event.seq, [logR.events.length, lastR.event.set && lastR.event.set.version, Object.keys(lastR.sigs), logR.pqHead]);
+          check('the new key is not the old one', lastR.event.set.key !== prevKey, lastR.event.set.key);
+          const nvR = await kdN.verifyLog(logR, CID), ncR = await kdN.verifyCurrent(logR), nhR = await pqN.verifyHead(logR, CID, nvR.state && nvR.state.pq);
+          check('Node\'s readers accept the log at version 2', nvR.ok && ncR.ok && nhR === null && nvR.state.pq.version === 2, [nvR.error, ncR.error, nhR]);
+          const inPageR = await call(Cc.page, async (d) => { const kd = window.keoDid, r = await window.__t.idbGet(d), l = { inception: r.inception, sigs: r.sigs, events: r.events || [], pqHead: r.pqHead }; const v = await kd.verifyLog(l, d); return { ok: v.ok, v: v.state.pq.version, head: await window.keoPq.verifyHead(l, d, v.state.pq), cur: (await kd.verifyCurrent(l)).ok }; }, CID);
+          check('...and so do the page\'s own', inPageR.ok && inPageR.r.ok && inPageR.r.v === 2 && inPageR.r.head === null && inPageR.r.cur, inPageR);
+          const bhR = byhandChecks(logR, CID, C1.raw);
+          check('the hand-written second implementation: version 2, the key and every device commitment equal what the SAME secret makes at version 2, the attestation and BOTH proofs verify (the second by the version 1 key)', bhR.version === 2 && bhR.hasPq && bhR.keyEqualsDerived && bhR.commitmentsEqualDerived && bhR.headVerifies && bhR.setProof === true && bhR.prevProof === true, bhR);
+          const cardR = await call(Cc.page, async () => window.keoCards.exportText());
+          const cvR = cardR.ok ? await helloN.verifyCard(helloN.cardFromText(cardR.r), opts) : null;
+          check('the card made right after the rotation is accepted at once (the certificate was renewed with the version 2 half)', cardR.ok && cvR.ok === true, [cardR, cvR]);
+          const psR = await call(Cc.page, () => window.keoIdentity.pqState());
+          check('pqState says version 2, can still rotate, this device can sign', psR.ok && psR.r.version === 2 && psR.r.canRotate === true && psR.r.thisDeviceCanSign, psR);
+          await call(Cc.page, () => window.keoIdentity.signOut());
+          const sR2 = await Cc.signCount();
+          const siR = await call(Cc.page, (d) => window.keoIdentity.signIn({ did: d }), CID);
+          check('signing in after the rotation asks two prompts and reports the keys', siR.ok && (await Cc.signCount()) - sR2 === 2 && siR.r.pq && siR.r.pq.ok, siR);
+          const cardR2 = await call(Cc.page, async () => window.keoCards.exportText());
+          const cvR2 = cardR2.ok ? await helloN.verifyCard(helloN.cardFromText(cardR2.r), opts) : null;
+          check('...and the card made then is accepted', cardR2.ok && cvR2.ok === true, [cardR2, cvR2]);
+          // to the last version the format allows
+          let lastOk = true, vWhy = null;
+          for (const want of [3, 4]) {
+            const r = await call(Cc.page, (d) => window.keoIdentity.rotatePq({ did: d }), CID);
+            const lg = logOfRec((await call(Cc.page, (d) => window.__t.idbGet(d), CID)).r), v = await kdN.verifyLog(lg, CID), hh = await pqN.verifyHead(lg, CID, v.state && v.state.pq);
+            const b = byhandChecks(lg, CID, C1.raw);
+            if (!(r.ok && r.r.version === want && v.ok && v.state.pq.version === want && hh === null && b.version === want && b.keyEqualsDerived && b.commitmentsEqualDerived && b.headVerifies && b.setProof === true && b.prevProof === true)) { lastOk = false; vWhy = [want, r, v.error, hh, b]; break; }
+          }
+          check('rotating on to version 3 and to version 4 works, each verified by Node and by the hand-written implementation', lastOk, vWhy);
+          const psM = await call(Cc.page, () => window.keoIdentity.pqState());
+          check('at the last version pqState says it cannot rotate', psM.ok && psM.r.version === 4 && psM.r.canRotate === false, psM);
+          const sM = await Cc.signCount();
+          const over = await call(Cc.page, (d) => window.keoIdentity.rotatePq({ did: d }), CID);
+          check('a rotation past the last version is refused in words with no passkey asked', !over.ok && /every post-quantum key version/.test(over.err) && (await Cc.signCount()) === sM, over);
+          check('the page raised no error in part R', errors.filter((e) => /\[R\]/.test(e)).length === 0, errors.filter((e) => /\[R\]/.test(e)));
+        }
+
+        // ---------------------------------------------------------------- F: the third prompt fails; a session about to end; a rotation with no keys
+        phase = 'F';
+        {
+          await call(Cc.page, () => window.keoIdentity.signOut());
+          await Cc.page.evaluate(() => window.__pqSwitch(false));
+          const mk2 = await call(Cc.page, () => window.keoIdentity.create({ label: 'Pq F' }));
+          check('a second identity is made with the switch off', mk2.ok && /^did:keo:/.test(mk2.r.did), mk2);
+          const FID = mk2.r.did;
+          const F1 = { raw: (await call(Cc.page, (d) => window.__t.secretRaw(d), FID)).r };
+          await call(Cc.page, () => window.keoIdentity.signOut());
+          await Cc.page.evaluate(() => window.__pqSwitch(true));
+          const siF = await call(Cc.page, (d) => window.keoIdentity.signIn({ did: d }), FID);
+          check('(setup) it signs in with one prompt', siF.ok, siF);
+          const sF0 = await Cc.signCount();
+          const noKeys = await call(Cc.page, (d) => window.keoIdentity.rotatePq({ did: d }), FID);
+          check('a rotation for an identity with no keys is refused in words with no passkey asked', !noKeys.ok && /no post-quantum keys to replace/.test(noKeys.err) && (await Cc.signCount()) === sF0, noKeys);
+          // the third prompt (the certificate) is turned down by the test: a wrapper that rejects the third credential request after it is armed
+          await Cc.page.evaluate(() => {
+            if (!window.__realGet) { window.__realGet = navigator.credentials.get.bind(navigator.credentials); navigator.credentials.get = function (o) { window.__gets = (window.__gets || 0) + 1; if (window.__failAt && window.__gets === window.__failAt) return Promise.reject(new DOMException('turned down by the test', 'NotAllowedError')); return window.__realGet(o); }; }
+            window.__gets = 0; window.__failAt = 3;
+          });
+          const sF1 = await Cc.signCount();
+          const pubF = await call(Cc.page, (d) => window.keoIdentity.publishPq({ did: d }), FID);
+          await Cc.page.evaluate(() => { window.__failAt = 0; });
+          check('when the third prompt is turned down the keys ARE published and the answer says the certificate was not renewed and the person must sign in again, with the reason', pubF.ok && pubF.r.published === true && pubF.r.certRenewed === false && pubF.r.signInAgain === true && typeof pubF.r.certWhy === 'string' && pubF.r.certWhy.length > 0, pubF);
+          check('only two prompts were answered (the third was turned down)', (await Cc.signCount()) - sF1 === 2, (await Cc.signCount()) - sF1);
+          const logF = logOfRec((await call(Cc.page, (d) => window.__t.idbGet(d), FID)).r), nvF = await kdN.verifyLog(logF, FID), nhF = await pqN.verifyHead(logF, FID, nvF.state && nvF.state.pq);
+          check('the kept log has the keys and verifies', nvF.ok && nhF === null && nvF.state.pq && nvF.state.pq.version === 1, [nvF.error, nhF]);
+          const cardF = await call(Cc.page, async () => window.keoCards.exportText());
+          const cvF = cardF.ok ? await helloN.verifyCard(helloN.cardFromText(cardF.r), opts) : null;
+          check('the session kept its old certificate, so a verifier still refuses its card in words about post-quantum signatures', cardF.ok && !cvF.ok && /post-quantum/i.test(cvF.error), [cardF, cvF]);
+          await call(Cc.page, () => window.keoIdentity.signOut());
+          const siF2 = await call(Cc.page, (d) => window.keoIdentity.signIn({ did: d }), FID);
+          const cardF2 = await call(Cc.page, async () => window.keoCards.exportText());
+          const cvF2 = cardF2.ok ? await helloN.verifyCard(helloN.cardFromText(cardF2.r), opts) : null;
+          check('signing in again then gives a card that is accepted', siF2.ok && siF2.r.pq && siF2.r.pq.ok && cardF2.ok && cvF2.ok === true, [siF2, cvF2]);
+          // a session with less than a minute left: the rotation is made, the certificate is not renewed, no third prompt is asked
+          const ses = await call(Cc.page, () => window.keoIdentity.current());
+          const left = Date.parse(ses.r.exp) - Date.now();
+          await Cc.page.evaluate((ms) => { window.__skew = ms; }, left - 30e3);
+          const sF3 = await Cc.signCount();
+          const shortR = await call(Cc.page, (d) => window.keoIdentity.rotatePq({ did: d }), FID);
+          await Cc.page.evaluate(() => { window.__skew = 0; });
+          check('with under a minute of session left the rotation is made, the certificate is NOT renewed (no third prompt), and the answer says to sign in again', shortR.ok && shortR.r.version === 2 && shortR.r.certRenewed === false && shortR.r.signInAgain === true && /about to end/.test(shortR.r.certWhy || '') && (await Cc.signCount()) - sF3 === 2, [shortR, (await Cc.signCount()) - sF3]);
+          const logF2 = logOfRec((await call(Cc.page, (d) => window.__t.idbGet(d), FID)).r), bhF = byhandChecks(logF2, FID, F1.raw);
+          check('...and that rotation is right by the hand-written implementation', bhF.version === 2 && bhF.keyEqualsDerived && bhF.commitmentsEqualDerived && bhF.headVerifies && bhF.prevProof === true, bhF);
+          check('the page raised no error in part F', errors.filter((e) => /\[F\]/.test(e)).length === 0, errors.filter((e) => /\[F\]/.test(e)));
+        }
       } finally { await Cc.ctx.close(); }
     }
 
@@ -436,6 +561,103 @@ function byhandChecks(log, did, rawSecret, label) {
         check('the hand-written second implementation verifies the moved attestation', bh.hasPq && bh.keyEqualsDerived && bh.headVerifies, bh);
         check('the page raised no error in part E', errors.filter((e) => /\[E\]/.test(e)).length === 0, errors.filter((e) => /\[E\]/.test(e)));
       } finally { await E.ctx.close(); }
+    }
+
+    // ================================================================== K: both keys in one act
+    phase = 'K';
+    {
+      const K = await launch(ON3, 'profile-k');
+      try {
+        await K.page.goto(`chrome-extension://${ID}/start.html#guest`);
+        await sleep(3000);
+        await K.page.evaluate(installHelpers);
+        const made = await call(K.page, () => window.keoIdentity.create({ label: 'Pq K' }));
+        check('an identity with neither a mail key nor post-quantum keys is made', made.ok, made);
+        const D = made.r.did;
+        const raw = (await call(K.page, (d) => window.__t.secretRaw(d), D)).r;
+        const ms0 = await call(K.page, () => window.keoIdentity.mailKeyState());
+        check('(setup) it has no mail key', ms0.ok && ms0.r.versions === 0, ms0);
+        const s0 = await K.signCount();
+        const off = await call(K.page, (d) => window.keoIdentity.publishKeys({ did: d }), D);
+        check('with the post-quantum switch off, publishing both is refused in words with no passkey asked', !off.ok && /both switches/.test(off.err) && (await K.signCount()) === s0, off);
+        await K.page.evaluate(() => window.__pqSwitch(true));
+        const other = await call(K.page, () => window.keoIdentity.publishKeys({ did: 'did:keo:not-me' }));
+        check('for an identity that is not the signed-in one it is refused with no passkey asked', !other.ok && /Sign in as this identity/.test(other.err) && (await K.signCount()) === s0, other);
+        await K.page.evaluate(() => { window.__skew = -3 * 86400e3; });
+        const early = await call(K.page, (d) => window.keoIdentity.publishKeys({ did: d }), D);
+        await K.page.evaluate(() => { window.__skew = 0; });
+        check('a clock far behind the log is refused before the passkey is asked', !early.ok && (await K.signCount()) === s0, early);
+        // a failure at the post-quantum step, after the mail key: the third passkey request (1 unlock, 2 the mail key, 3 the keys) is turned down
+        await K.page.evaluate(() => {
+          window.__realGet = navigator.credentials.get.bind(navigator.credentials);
+          navigator.credentials.get = function (o) { window.__gets = (window.__gets || 0) + 1; if (window.__failAt && window.__gets === window.__failAt) return Promise.reject(new DOMException('turned down by the test', 'NotAllowedError')); return window.__realGet(o); };
+          window.__gets = 0; window.__failAt = 3;
+        });
+        const sp = await K.signCount();
+        const part = await call(K.page, (d) => window.keoIdentity.publishKeys({ did: d }), D);
+        await K.page.evaluate(() => { window.__failAt = 0; });
+        check('when the post-quantum step fails after the mail key, the error SAYS the mail key was published and the keys were not', !part.ok && /The mail key was published, but the post-quantum keys were not/.test(part.err), part);
+        check('two prompts were answered (unlock and the mail key); the third was turned down', (await K.signCount()) - sp === 2, (await K.signCount()) - sp);
+        const logP = logOfRec((await call(K.page, (d) => window.__t.idbGet(d), D)).r), nvP = await kdN.verifyLog(logP, D);
+        check('the kept log has the mail key and no post-quantum keys, and verifies', nvP.ok && logP.events.length === 1 && logP.events[0].event.type === 'set-encryption-key' && !nvP.state.pq, [nvP.error, logP.events.map((e) => e.event.type)]);
+        const again0 = await K.signCount();
+        const refusedMail = await call(K.page, (d) => window.keoIdentity.publishKeys({ did: d }), D);
+        check('publishing both for an identity that already has a mail key is refused in words with no passkey asked', !refusedMail.ok && /already publishes a mail key/.test(refusedMail.err) && (await K.signCount()) === again0, refusedMail);
+        // finishing on its own: the post-quantum keys alone, 3 prompts, the attestation covering the end
+        const fin = await call(K.page, (d) => window.keoIdentity.publishPq({ did: d }), D);
+        const logP2 = logOfRec((await call(K.page, (d) => window.__t.idbGet(d), D)).r), nvP2 = await kdN.verifyLog(logP2, D), nhP2 = await pqN.verifyHead(logP2, D, nvP2.state && nvP2.state.pq);
+        check('the post-quantum keys can then be published on their own and the log reads at both', fin.ok && fin.r.published && fin.r.certRenewed === true && nvP2.ok && nhP2 === null && logP2.events.length === 2 && logP2.events[1].event.type === 'set-pq', [fin, nvP2.error, nhP2]);
+      } finally { await K.ctx.close(); }
+      // the whole act, in a browser of its own (a virtual authenticator forgets its passkeys when the browser closes)
+      const K2 = await launch(ON3, 'profile-k2');
+      try {
+        await K2.page.goto(`chrome-extension://${ID}/start.html#guest`);
+        await sleep(3000);
+        await K2.page.evaluate(installHelpers);
+        const made = await call(K2.page, () => window.keoIdentity.create({ label: 'Pq K2' }));
+        const D = made.r.did;
+        const raw = (await call(K2.page, (d) => window.__t.secretRaw(d), D)).r;
+        await K2.page.evaluate(() => { window.__pqSwitch(true); window.__grew = []; window.keoIdentity.onLogGrew((d, k) => { window.__grew.push([d, k]); }); });
+        const ms = await call(K2.page, () => window.keoIdentity.mailKeyState());
+        check('(setup) no mail key yet, the switches are on', ms.ok && ms.r.versions === 0 && ms.r.canPublish === true, ms);
+        const s0 = await K2.signCount();
+        const pub = await call(K2.page, (d) => window.keoIdentity.publishKeys({ did: d }), D);
+        const prompts = (await K2.signCount()) - s0;
+        check('publishing both asks FOUR prompts (one unlock, the mail key\'s event, the keys\' event, the certificate) and reports both', pub.ok && pub.r.published === true && pub.r.mailKey && pub.r.mailKey.seq === 1 && pub.r.pq && pub.r.pq.version === 1 && pub.r.pq.seq === 2 && pub.r.certRenewed === true && pub.r.signInAgain === false && prompts === 4, [pub, prompts]);
+        note('MEASURED (virtual authenticator, one run): publishing both keys for an identity that had neither moved the sign counter by ' + prompts + ' (the two acts apart would be 5)');
+        const grew = await K2.page.evaluate(() => window.__grew);
+        check('the shell is told the log grew for each event (mail key, then pq)', grew.length === 2 && grew[0][0] === D && grew[1][0] === D && grew[1][1] === 'pq', grew);
+        const lg = logOfRec((await call(K2.page, (d) => window.__t.idbGet(d), D)).r), nv = await kdN.verifyLog(lg, D), nc = await kdN.verifyCurrent(lg), nh = await pqN.verifyHead(lg, D, nv.state && nv.state.pq);
+        check('the log has two events in that order, one head covering the second, and Node\'s readers accept it', nv.ok && nc.ok && nh === null && lg.events.length === 2 && lg.events[0].event.type === 'set-encryption-key' && lg.events[1].event.type === 'set-pq' && lg.pqHead.seq === 2 && nv.state.encryption && nv.state.pq.version === 1, [nv.error, nc.error, nh, lg.events.map((e) => e.event.type), lg.pqHead]);
+        const bh = byhandChecks(lg, D, raw);
+        check('the hand-written second implementation: the keys, every device commitment, the proof and the attestation equal what the SAME secret makes', bh.hasPq && bh.keyEqualsDerived && bh.commitmentsEqualDerived && bh.headVerifies && bh.setProof === true, bh);
+        const ms2 = await call(K2.page, () => window.keoIdentity.mailKeyState());
+        check('the mail key is the one the secret makes (state reports a key, one version)', ms2.ok && ms2.r.versions === 1, ms2);
+        const card = await call(K2.page, async () => window.keoCards.exportText());
+        const cv = card.ok ? await helloN.verifyCard(helloN.cardFromText(card.r), { audience: 'chrome-extension://' + ID, pin: async () => ({ status: 'new' }) }) : null;
+        check('a card made at once is accepted by a verifier', card.ok && cv.ok === true, [card, cv]);
+        const s1 = await K2.signCount();
+        const twice = await call(K2.page, (d) => window.keoIdentity.publishKeys({ did: d }), D);
+        check('doing it again is refused in words with no passkey asked', !twice.ok && /already has post-quantum keys/.test(twice.err) && (await K2.signCount()) === s1, twice);
+        // the LAST prompt (the certificate) turned down: both keys stay published, and the answer says the person must sign in again, with the reason
+        await K2.page.evaluate(() => window.__pqSwitch(false));
+        await call(K2.page, () => window.keoIdentity.signOut());
+        const made3 = await call(K2.page, () => window.keoIdentity.create({ label: 'Pq K3' }));
+        check('(setup) a third identity with neither a mail key nor keys is made', made3.ok && /^did:keo:/.test(made3.r.did), made3);
+        const D3 = made3.ok && made3.r.did;
+        await K2.page.evaluate(() => {
+          window.__realGet = navigator.credentials.get.bind(navigator.credentials);
+          navigator.credentials.get = function (o) { window.__gets = (window.__gets || 0) + 1; if (window.__failAt && window.__gets === window.__failAt) return Promise.reject(new DOMException('turned down by the test', 'NotAllowedError')); return window.__realGet(o); };
+          window.__gets = 0; window.__failAt = 4; window.__pqSwitch(true);
+        });
+        const s3 = await K2.signCount();
+        const pub3 = await call(K2.page, (d) => window.keoIdentity.publishKeys({ did: d }), D3);
+        await K2.page.evaluate(() => { window.__failAt = 0; });
+        check('when the fourth prompt (the certificate) is turned down both keys ARE published, the certificate is not renewed, the person is told to sign in again, with the reason', !!D3 && pub3.ok && pub3.r.published === true && pub3.r.certRenewed === false && pub3.r.signInAgain === true && typeof pub3.r.certWhy === 'string' && pub3.r.certWhy.length > 0 && pub3.r.mailKey && pub3.r.pq && (await K2.signCount()) - s3 === 3, [pub3, (await K2.signCount()) - s3]);
+        const lg3 = logOfRec((await call(K2.page, (d) => window.__t.idbGet(d), D3)).r), nv3 = await kdN.verifyLog(lg3, D3);
+        check('...and the kept log has both events and verifies', nv3.ok && lg3.events.length === 2 && lg3.events[0].event.type === 'set-encryption-key' && lg3.events[1].event.type === 'set-pq', [nv3.error, lg3.events.map((e) => e.event.type)]);
+        check('the page raised no error in part K', errors.filter((e) => /\[K\]/.test(e)).length === 0, errors.filter((e) => /\[K\]/.test(e)));
+      } finally { await K2.ctx.close(); }
     }
   } finally {
     try { await host.close(); } catch (e) { /* closed */ }

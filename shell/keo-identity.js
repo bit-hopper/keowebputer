@@ -1276,7 +1276,9 @@
   // has the secret derives every version), but it IS the repair when a log publishes a key this device did not make, because a sender uses
   // the latest version (mailKeyCheck says when that has happened). It is not built; it would use up one of the few versions a log may hold
   // (keo-did.js ENCRYPTION_VERSIONS_MAX).
-  async function publishMailKey(args) {
+  async function publishMailKey(args) { return mailKeyOf(args, null); }
+  // `shared` is { secret } when publishKeys has unlocked the secret already: the first prompt is not asked.
+  async function mailKeyOf(args, shared) {
     if (!MAIL_KEY_PUBLISH_ENABLED) throw new Error('Publishing a mail key is not switched on in this build.');
     var did = String(args && args.did);
     if (!session || session.info.did !== did) throw new Error('Sign in as this identity first.');
@@ -1295,6 +1297,8 @@
     if (early) throw new Error(early.error);
 
     // 1. unlock the secret (the PRF output), check it, make the public key
+    var secret;
+    if (shared) secret = shared.secret; else {
     var a1 = await ceremony(diag, 'unlocking the account secret', function () { return navigator.credentials.get({ publicKey: {
       challenge: rnd(32), allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required',
       extensions: { prf: { eval: { first: SALT } } } } }); });
@@ -1304,6 +1308,7 @@
       { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     prf.fill(0);
     if (kd.b64u(await crypto.subtle.sign('HMAC', secret, enc.encode('keo/check'))) !== rec.check) throw new Error('The account secret did not unlock.');
+    }
     var entry = await window.keoMailKey.entryFor(secret, 1);
     // an identity with post-quantum keys: the event moves the log's end, so the attestation of the end is made again (the secret is in hand here)
     var pqPair = null;
@@ -1341,6 +1346,41 @@
     } finally { if (pqPair) window.keoPq.wipe(pqPair.secretKey, pqPair.seed); }
   }
 
+  // For an identity that has NEITHER a mail key NOR post-quantum keys (made before both went into the inception): both published in ONE act that unlocks the
+  // account secret once. Prompts: 1 unlock, 2 the mail key's event, 3 the `set-pq` event, 4 the new certificate (renewSessionCert); published one after the
+  // other it would be 2 + 2 + 1 = 5. Not an atomic act: the mail key is written first and stays if the keys then fail (the answer says which half happened),
+  // and `set-pq` goes LAST so that its attestation covers the end of the log with both events. Refused before any prompt unless both switches are on and the
+  // identity has neither; an identity that has one of them uses publishMailKey or publishPq alone.
+  async function publishKeys(args) {
+    if (!PQ_PRODUCE_ENABLED || !MAIL_KEY_PUBLISH_ENABLED) throw new Error('Publishing both keys at once needs both switches on in this build.');
+    var did = String(args && args.did);
+    if (!session || session.info.did !== did) throw new Error('Sign in as this identity first.');
+    needPqCode();
+    if (!window.keoMailKey || !window.keoMlkem) throw new Error('The mail key code is not loaded in this page.');
+    var rec = await dbGet(did);
+    if (!rec) throw new Error('No such identity on this device.');
+    var folded = await kd.verifyLog(logOf(rec));
+    if (!folded.ok) throw new Error('This identity\'s log does not verify: ' + folded.error);
+    if (folded.state.authority.threshold !== 1) throw new Error('Publishing keys for an identity that needs several passkeys is not supported yet.');
+    var key = folded.state.authority.keys.filter(function (k) { return k.id === rec.credentialId; })[0];
+    if (!key) throw new Error('This device\'s passkey is not in the identity\'s log.');
+    if (folded.state.pq) throw new Error('This identity already has post-quantum keys: publish the mail key on its own.');
+    if ((folded.state.encryptionHistory || []).length) throw new Error('This identity already publishes a mail key: publish the post-quantum keys on their own.');
+    var early = kd.newEventTimeError(logOf(rec), Date.now());
+    if (early) throw new Error(early.error);
+    var diag = [];
+    var secret = await unlockSecret(rec, diag, 'unlocking the account secret');
+    var shared = { secret: secret };
+    var mk = await mailKeyOf(args, shared);
+    var pk;
+    try { pk = await changePq(args, false, shared); }
+    catch (e) { throw new Error('The mail key was published, but the post-quantum keys were not: ' + ((e && e.message) || 'it failed') + ' Run the post-quantum step again on its own.'); }
+    var rec2 = await dbGet(did), f2 = rec2 ? await kd.verifyLog(logOf(rec2)) : null;
+    var cr = rec2 && f2 && f2.ok && f2.state.pq ? await renewSessionCert(rec2, secret, f2.state.pq, key, diag) : { renewed: false, why: 'The identity could not be read again.' };
+    return { v: 1, published: true, mailKey: { version: mk.version, seq: mk.seq }, pq: { version: pk.version, seq: pk.seq, devices: pk.devices },
+      certRenewed: cr.renewed, certWhy: cr.why || null, signInAgain: cr.renewed !== true, diag: diag.concat(mk.diag || [], pk.diag || []) };
+  }
+
   // ---- post-quantum keys for an identity that was made without them ---------------------------------------------------------------
   // What the signed-in identity's kept log says about post-quantum keys, and whether this build would publish them. No passkey: it reads the log only.
   async function pqState() {
@@ -1352,7 +1392,36 @@
     var has = !!folded.state.pq;
     return { did: rec.did, hasKeys: has, version: has ? folded.state.pq.version : null, switchedOn: PQ_PRODUCE_ENABLED,
       canPublish: PQ_PRODUCE_ENABLED && !has && folded.state.authority.threshold === 1,
+      canRotate: PQ_PRODUCE_ENABLED && has && folded.state.pq.version < (window.keoPq ? window.keoPq.VERSIONS_MAX : 0) && folded.state.authority.threshold === 1,
       thisDeviceCanSign: !!(session.pq && session.pq.pair) };
+  }
+
+  // After post-quantum keys are published (publishPq) or replaced (rotatePq) the session's own certificate is still the one it had, which carries no post-quantum
+  // half (or one of the old key version), and a verifier refuses it for this identity. The secret is already in hand there, so ONE more passkey prompt signs a
+  // new certificate with the post-quantum half in it and the session carries on with it: nothing to sign in again. It is made AFTER the log is written and never
+  // throws: a prompt that is turned down, a session that changed meanwhile or a session about to end leaves the keys published and the old certificate in place,
+  // and the answer says so, so the person is told to sign in again. The new certificate ends when the session does (it never lengthens the session).
+  async function renewSessionCert(rec, secret, pqState, key, diag) {
+    try {
+      if (!session || session.info.did !== rec.did) return { renewed: false, why: 'The signed-in identity changed, so the session was left as it was.' };
+      var now = Date.now(), end = Date.parse(session.info.exp);
+      if (!(end - now >= HOST_CERT_MIN_MS)) return { renewed: false, why: 'This session is about to end.' };
+      var cert = await certWithPq(secret, pqState, { v: 1, did: rec.did, devicePubKeyJwk: rec.deviceKey.publicJwk, issuedAt: new Date(now).toISOString(),
+        exp: new Date(end).toISOString(), aud: location.origin, scope: SESSION_SCOPE.slice(), authorityKeyId: rec.credentialId });
+      var challenge = await kd.eventHash(cert);
+      var a = await ceremony(diag, 'signing in with the new keys', function () { return navigator.credentials.get({ publicKey: {
+        challenge: challenge, allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required' } }); });
+      var sig = assertionSig(rec.credentialId, a);
+      if (!(await kd.verifyAssertion(sig, key.jwk, challenge))) return { renewed: false, why: 'The passkey assertion did not verify.' };
+      // the person may have signed out, or in as somebody else, while the prompt was open
+      if (!session || session.info.did !== rec.did) return { renewed: false, why: 'The signed-in identity changed, so the session was left as it was.' };
+      var full = Object.assign({}, cert, { assertion: { authenticatorData: sig.authenticatorData, clientDataJSON: sig.clientDataJSON, signature: sig.signature } });
+      var old = session;
+      clearTimeout(old.timer); clearInterval(old.beat);
+      armSession(old.id, Object.assign({}, old.info, { issuedAt: full.issuedAt, exp: full.exp, cert: full }), old.worldKey, old.place, old.pq);
+      await saveSession();
+      return { renewed: true };
+    } catch (e) { return { renewed: false, why: (e && e.message) || 'The new certificate could not be made.' }; }
   }
 
   // Publishes the first post-quantum keys of the signed-in identity `args.did`: ONE `set-pq` event, signed by this device's passkey, carrying the new
@@ -1361,10 +1430,19 @@
   // TWO passkey prompts, for the reason publishMailKey gives (the event holds a public key that only the first prompt's PRF output can make, so its hash
   // is unknown until then). The mail key's own publication is not folded into these two (it stays its own act). Nothing is written until the finished
   // log, with the attestation of its new end, verifies; a refusal before the first prompt (the switch, the clock, keys already there) asks for no passkey.
-  // Only the FIRST version is published here: a new version (a rotation) is not built. The session's own certificate is still a classical one afterwards
-  // (nothing here can sign it: that would be a third prompt), so a verifier refuses it until the person signs in again; the device's key for signing
-  // messages is in the session at once.
-  async function publishPq(args) {
+  // Only the FIRST version is published here: a new version is rotatePq. A THIRD prompt then gives the session a certificate with the post-quantum half
+  // (renewSessionCert); if that one fails the keys stay published, the session keeps its old certificate (a verifier refuses it) and the answer says to sign in
+  // again. The device's key for signing messages is in the session at once.
+  async function publishPq(args) { return changePq(args, false, null); }
+  // The next key version of an identity that has keys: ONE `set-pq` event that names the next version (the format allows PQ_VERSIONS_MAX), signed by the
+  // passkey and by BOTH post-quantum keys (the possession proof of the new one and a signature by the one it replaces), listing a commitment for every device
+  // the log has under the NEW version, and a new attestation of the log's end made with the new key. Same prompts as publishing (two, then the third that gives
+  // the session its certificate). Every OTHER device of the identity signs with the old version until the person signs in there again, and a verifier
+  // refuses those signatures until then (the same cost as `set-pq` itself). Nothing takes a rotation back.
+  async function rotatePq(args) { return changePq(args, true, null); }
+  // `shared` is { secret } when publishKeys has unlocked the secret already: the first prompt is not asked and the certificate is not renewed here (the caller
+  // does that once, at the end).
+  async function changePq(args, rotating, shared) {
     if (!PQ_PRODUCE_ENABLED) throw new Error('Post-quantum keys are not switched on in this build.');
     var did = String(args && args.did);
     if (!session || session.info.did !== did) throw new Error('Sign in as this identity first.');
@@ -1376,18 +1454,23 @@
     if (folded.state.authority.threshold !== 1) throw new Error('Publishing post-quantum keys for an identity that needs several passkeys is not supported yet.');
     var key = folded.state.authority.keys.filter(function (k) { return k.id === rec.credentialId; })[0];
     if (!key) throw new Error('This device\'s passkey is not in the identity\'s log.');
-    if (folded.state.pq) throw new Error('This identity already has post-quantum keys.');
+    var cur = folded.state.pq || null;
+    if (rotating && !cur) throw new Error('This identity has no post-quantum keys to replace: publish them first.');
+    if (!rotating && cur) throw new Error('This identity already has post-quantum keys.');
+    var version = rotating ? cur.version + 1 : 1;
+    if (version > P.VERSIONS_MAX) throw new Error('This identity has used every post-quantum key version a log may hold, so there is no newer one to publish.');
     var events = rec.events || [], diag = [];
     var early = kd.newEventTimeError(logOf(rec), Date.now());
     if (early) throw new Error(early.error);
 
-    // 1. unlock the secret, make the keys
-    var secret = await unlockSecret(rec, diag, 'unlocking the account secret');
-    var pair = await P.authorityKeyPair(secret, 1), listed = [], mine = null;
+    // 1. unlock the secret, make the keys (a rotation also makes the key it replaces, to sign with it, and checks it is the one the log names)
+    var secret = shared ? shared.secret : await unlockSecret(rec, diag, 'unlocking the account secret');
+    var oldPair = rotating ? await pqAuthorityFor(secret, cur, 'The post-quantum key in this identity\'s record is not the one its account secret makes, so nothing was published.') : null;
+    var pair = await P.authorityKeyPair(secret, version), listed = [], mine = null;
     try {
       var myId = await deviceIdOf(rec.deviceKey.publicJwk);
       for (var i = 0; i < folded.state.devices.length; i++) {
-        var d = folded.state.devices[i], dp = await P.deviceKeyPair(secret, 1, d.id);
+        var d = folded.state.devices[i], dp = await P.deviceKeyPair(secret, version, d.id);
         listed.push({ id: d.id, publicKey: dp.publicKey });
         if (d.id === myId) mine = dp; else P.wipe(dp.secretKey, dp.seed);
       }
@@ -1395,38 +1478,41 @@
       // 2. the event, dated by the clock as it is NOW, and signed by the passkey
       var nowMs = Date.now(), clock = kd.newEventTimeError(logOf(rec), nowMs);
       if (clock) throw new Error(clock.error);
-      var ev = await P.setPqEvent(events.length ? events[events.length - 1].event : rec.inception, await P.setPqEntry(pair.publicKey, 1, listed), new Date(nowMs).toISOString());
+      var ev = await P.setPqEvent(events.length ? events[events.length - 1].event : rec.inception, await P.setPqEntry(pair.publicKey, version, listed), new Date(nowMs).toISOString());
       var H = await kd.eventHash(ev);
-      var a2 = await ceremony(diag, 'publishing the post-quantum keys', function () { return navigator.credentials.get({ publicKey: {
+      var a2 = await ceremony(diag, rotating ? 'replacing the post-quantum keys' : 'publishing the post-quantum keys', function () { return navigator.credentials.get({ publicKey: {
         challenge: H, allowCredentials: [{ type: 'public-key', id: kd.unb64u(rec.credentialId) }], userVerification: 'required' } }); });
       var sig = assertionSig(rec.credentialId, a2);
       if (!(await kd.verifyAssertion(sig, key.jwk, H))) throw new Error('The passkey assertion did not verify.');
 
       // 3. the proofs, the attestation of the new end, and the check: never keep a log the verifier would refuse
       if (!session || session.info.did !== did) throw new Error('The signed-in identity changed.');
-      var sigs = Object.assign({ authority: [sig] }, P.setPqSigs(H, pair, 1, null, 0));
+      var sigs = Object.assign({ authority: [sig] }, P.setPqSigs(H, pair, version, oldPair, rotating ? cur.version : 0));
       var item = { event: ev, sigs: sigs };
-      var head = P.makeHead(did, ev.seq, H, pair, 1);
+      var head = P.makeHead(did, ev.seq, H, pair, version);
       var log = { inception: rec.inception, sigs: rec.sigs, events: events.concat([item]), pqHead: head };
       var v = await kd.verifyLog(log, did);
       if (!v.ok) throw new Error('The log with the post-quantum keys does not verify: ' + v.error);
+      if (!v.state.pq || v.state.pq.version !== version) throw new Error('The log did not take the post-quantum key version that was made.');
       if (!v.state.pq || v.state.pq.key !== kd.b64u(pair.publicKey)) throw new Error('The log did not take the post-quantum key that was made.');
       var headWhy = await P.verifyHead(log, did, v.state.pq);
       if (headWhy) throw new Error('The log with the post-quantum keys does not verify: ' + headWhy);
-      var mat = mine ? { version: 1, deviceId: myId, pair: mine, problem: null } : null;
+      var mat = mine ? { version: version, deviceId: myId, pair: mine, problem: null } : null;
       if (!mat || (await P.commitment(mine.publicKey)) !== (v.state.devices.filter(function (x) { return x.id === myId; })[0] || {}).pq) { mat = null; }
       await dbAppendEvent(did, events.length, item, head);
       // the session signs with the new key from now on (a session that was classical gets a post-quantum half; its own certificate does not: see above)
       if (session && session.info.did === did) {
         pqWipeSession(session.pq);
-        session.pq = mat ? await pqForSession(session.worldKey, did, mat) : { version: 1, deviceId: myId, pair: null, sealed: null, problem: 'This device is not listed with its post-quantum key, so it cannot sign as this identity.' };
+        session.pq = mat ? await pqForSession(session.worldKey, did, mat) : { version: version, deviceId: myId, pair: null, sealed: null, problem: 'This device is not listed with its post-quantum key, so it cannot sign as this identity.' };
         if (mat) mine = null;
         await saveSession();
       }
       logGrew(did, 'pq');
-      return { v: 1, published: true, version: 1, seq: ev.seq, time: ev.time, event: ev, devices: listed.length, signInAgain: true, diag: diag };
+      var cr = shared ? { renewed: null, why: null } : await renewSessionCert(rec, secret, v.state.pq, key, diag);
+      return { v: 1, published: true, rotated: !!rotating, version: version, seq: ev.seq, time: ev.time, event: ev, devices: listed.length, certRenewed: cr.renewed, certWhy: cr.why || null, signInAgain: cr.renewed !== true, diag: diag };
     } finally {
       P.wipe(pair.secretKey, pair.seed);
+      if (oldPair) P.wipe(oldPair.secretKey, oldPair.seed);
       if (mine) P.wipe(mine.secretKey, mine.seed);
     }
   }
@@ -1575,5 +1661,5 @@
     exportBackup: exportBackup, backupPreview: backupPreview, importBackup: importBackup,
     signOut: signOut, onEnd: onEnd, onLogGrew: onLogGrew, eventCount: eventCount, resume: resume, sessionWorldKey: sessionWorldKey, place: place, setPlace: setPlace, deviceProof: deviceProof, signWithDevice: signWithDevice, hostCertificate: hostCertificate,
     enrollRequest: enrollRequest, enrollWordsMatch: enrollWordsMatch, enrollCancel: enrollCancel, enrollGrant: enrollGrant, enrollPreview: enrollPreview, enrollComplete: enrollComplete, enrollAccept: enrollAccept,
-    mailKeyState: mailKeyState, publishMailKey: publishMailKey, pqState: pqState, publishPq: publishPq, devicePq: devicePq, groupKeys: groupKeys, whenGroupKeys: whenGroupKeys, approveGroupKeys: approveGroupKeys };
+    mailKeyState: mailKeyState, publishMailKey: publishMailKey, pqState: pqState, publishPq: publishPq, rotatePq: rotatePq, publishKeys: publishKeys, devicePq: devicePq, groupKeys: groupKeys, whenGroupKeys: whenGroupKeys, approveGroupKeys: approveGroupKeys };
 })();

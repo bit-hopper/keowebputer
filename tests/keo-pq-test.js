@@ -330,7 +330,7 @@ const argv = process.argv.slice(2), acvpDir = argv.indexOf('--acvp') >= 0 ? argv
     ok('PRODUCING: exactly one file of the shell calls a producing function of the layer, keo-identity.js (' + (callers.join(', ') || 'none found') + ')', callers.length === 1 && callers[0] === 'keo-identity.js');
     const idjs = read('shell/keo-identity.js');
     ok('PRODUCING SHIPS OFF: the switch is false in the shipped file, once, and no other line assigns it', (idjs.match(/var PQ_PRODUCE_ENABLED = false;/g) || []).length === 1 && (idjs.match(/PQ_PRODUCE_ENABLED = /g) || []).length === 1);
-    ok('PRODUCING SHIPS OFF: a new identity gets keys only under the switch, and publishing `set-pq` is refused first thing without it', /if \(PQ_PRODUCE_ENABLED\) \{ pqAuth = await window\.keoPq\.authorityKeyPair/.test(idjs) && /async function publishPq\(args\) \{\s*if \(!PQ_PRODUCE_ENABLED\) throw/.test(idjs));
+    ok('PRODUCING SHIPS OFF: a new identity gets keys only under the switch, and publishing and rotating `set-pq` are refused first thing without it (both go through changePq)', /if \(PQ_PRODUCE_ENABLED\) \{ pqAuth = await window\.keoPq\.authorityKeyPair/.test(idjs) && /async function changePq\(args, rotating, shared\) \{\s*if \(!PQ_PRODUCE_ENABLED\) throw/.test(idjs) && /async function publishPq\(args\) \{ return changePq\(args, false, null\); \}/.test(idjs) && /async function rotatePq\(args\) \{ return changePq\(args, true, null\); \}/.test(idjs));
   }
 
   pq.wipe(a1.seed, a1.secretKey, a2.seed, a2.secretKey, dA.seed, dA.secretKey, dB.seed, dB.secretKey);
