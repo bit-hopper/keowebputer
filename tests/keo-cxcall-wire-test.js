@@ -538,7 +538,7 @@ const COUNTERS = `(() => {
     p1 = keoCall(frame, 'cx.approve', {}); const qa = await ask(true); r = await p1;
     check('(setup) the page opens its key by Approve: ONE passkey, and the key is the one Node made', r.ok && (await signCount()) === signsQ0 + 1 &&
       (await inPage(page, async (cx) => Array.from(await window.keoEpochKeys.get(cx, 1), (x) => x.toString(16).padStart(2, '0')).join(''), cxOf[R])).r === KQ1, [r, signsQ0, await signCount()]);
-    check('  (the approval\'s question from the world is worded as the world\'s: "The world you are in asked for this")', /The world you are in asked for this/.test(qa.text), qa);
+    check('  (the approval\'s question from the world is worded as the world\'s: "Your webputer asked for this")', /Your webputer asked for this/.test(qa.text), qa);
     r = await keoCall(frame, 'cx.call', { address: H.host + '/c/' + R });
     check('(setup) the page asks to join the call in the constellation Node made', r.ok && r.r.state === 'asking', r);
     await page.click('#keo-cxcall button.join');
@@ -581,7 +581,7 @@ const COUNTERS = `(() => {
     await page.click('#keo-cxcall button.renew');
     const qr = await ask(true);
     check('the question names the constellation, says it makes a new key so the person who left cannot read what is posted next, and says the person pressed Renew key in the call panel',
-      /Give out the key of /.test(qr.title) && qr.title.indexOf(H.host + '/c/' + R) >= 0 && /new key for the \d+ people? still in/.test(qr.text) && /You pressed Renew key in the call panel/.test(qr.text) && !/The world you are in asked/.test(qr.text), qr);
+      /Give out the key of /.test(qr.title) && qr.title.indexOf(H.host + '/c/' + R) >= 0 && /new key for the \d+ people? still in/.test(qr.text) && /You pressed Renew key in the call panel/.test(qr.text) && !/Your webputer asked/.test(qr.text), qr);
     const gone = await until(async () => { const q = await panel(); return q && !q.buttons.includes('Renew key'); }, 40000);
     const noteAfter = await page.evaluate(() => document.querySelector('#keo-cxcall .note').textContent);
     check('the new key arrives: Renew key goes from the panel, the call is the same call (the page asked the host for one ticket in this constellation, and is still in it)',
@@ -618,7 +618,7 @@ const COUNTERS = `(() => {
       !!pn && pn.buttons[0] === 'Approve new key' && !pn.buttons.includes('Renew key') && /newer key has been made/.test(noteQ3) && !(await questionUp()) && (await signCount()) === signsQ2, [pn, noteQ3]);
     await page.click('#keo-cxcall button.approve');
     const qap = await ask(true);
-    check('the question is the shell\'s own, worded as the panel\'s own button', /Open the keys waiting for you/.test(qap.title) && /You pressed Approve new key in the call panel/.test(qap.text) && !/The world you are in asked/.test(qap.text), qap);
+    check('the question is the shell\'s own, worded as the panel\'s own button', /Open the keys waiting for you/.test(qap.title) && /You pressed Approve new key in the call panel/.test(qap.text) && !/Your webputer asked/.test(qap.text), qap);
     check('after the click the offer goes from the panel and the same call goes on', await until(async () => { const q = await panel(); return q && !q.buttons.includes('Approve new key'); }, 40000) && (await keoCall(frame, 'cx.call.state')).r.state === 'active');
     check('it cost ONE passkey (measured by the authenticator)', (await signCount()) === signsQ2 + 1, [signsQ2, await signCount()]);
     const pageK3q = await inPage(page, async (cx) => Array.from(await window.keoEpochKeys.get(cx, 3), (x) => x.toString(16).padStart(2, '0')).join(''), cxOf[R]);

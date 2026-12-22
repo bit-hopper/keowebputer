@@ -39,7 +39,9 @@ const FPS = ['fp-one', 'fp-two'], ORIGIN = 'https://host.example', enc = new Tex
   check('start.html loads keo-pqsig.js and keo-pq.js after keo-did.js and before the files that check a log', at('keo-did.js') > 0 && at('keo-pqsig.js') > at('keo-did.js') && at('keo-pq.js') > at('keo-pqsig.js') && at('keo-hello.js') > at('keo-pq.js') && at('keo-cxlog.js') > at('keo-pq.js') && at('keo-wikilog.js') > at('keo-pq.js'));
   const shellJs = fs.readFileSync(path.join(EXT, 'shell.js'), 'utf8');
   const ops = (shellJs.match(/'([a-z]+\.[A-Za-z.]+)'\s*:/g) || []).map((s) => s.replace(/['\s:]/g, ''));
-  check('no bridge op of the shell names the post-quantum layer (' + ops.length + ' op names read from shell.js)', ops.length > 50 && !ops.some((o) => /pq|quantum/i.test(o)), ops.filter((o) => /pq|quantum/i.test(o)));
+  // Before 2026-12-21 no op named the layer. Now exactly three do, for the Quantum-safe keys section of the Settings window (pq.state reads, pq.publish and pq.rotate ask a
+  // question first and then the passkey); nothing else may, and none takes a key, an event or a DID as an argument (see tests/keo-pqsection-ui-test.js).
+  check('exactly three bridge ops of the shell name the post-quantum layer: pq.state, pq.publish and pq.rotate (' + ops.length + ' op names read from shell.js)', ops.length > 50 && ops.filter((o) => /pq|quantum/i.test(o)).sort().join() === 'pq.publish,pq.rotate,pq.state', ops.filter((o) => /pq|quantum/i.test(o)));
 
   // ---- what Node makes (the SAME objects go to the page)
   const now = Date.now();

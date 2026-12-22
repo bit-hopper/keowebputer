@@ -1393,7 +1393,10 @@
     return { did: rec.did, hasKeys: has, version: has ? folded.state.pq.version : null, switchedOn: PQ_PRODUCE_ENABLED,
       canPublish: PQ_PRODUCE_ENABLED && !has && folded.state.authority.threshold === 1,
       canRotate: PQ_PRODUCE_ENABLED && has && folded.state.pq.version < (window.keoPq ? window.keoPq.VERSIONS_MAX : 0) && folded.state.authority.threshold === 1,
-      thisDeviceCanSign: !!(session.pq && session.pq.pair) };
+      thisDeviceCanSign: !!(session.pq && session.pq.pair),
+      // why there may be nothing to press: the identity needs several passkeys (nothing here can publish for one), or has used every key version a log may hold
+      severalPasskeys: folded.state.authority.threshold !== 1,
+      allUsed: has && folded.state.pq.version >= (window.keoPq ? window.keoPq.VERSIONS_MAX : 0) };
   }
 
   // After post-quantum keys are published (publishPq) or replaced (rotatePq) the session's own certificate is still the one it had, which carries no post-quantum

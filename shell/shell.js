@@ -88,7 +88,7 @@
   var READ_WORDS = { me: 'whether you run it', requests: 'who is asking for a name', names: 'which names it has given out', admins: 'who runs it',
     constellations: 'which constellations it holds', copies: 'which copies of constellations from other hosts it keeps', status: 'how many names, constellations and copies it holds' };
   function adminQuestion(op, host, f, holds) {
-    var tail = ' Your passkey is asked once to vouch for this device to that host.', sure = 'The world you are in asked for this. If you did not just ask for it yourself, choose Cancel. ';
+    var tail = ' Your passkey is asked once to vouch for this device to that host.', sure = 'Your webputer asked for this. If you did not just ask for it yourself, choose Cancel. ';
     if (READ_WORDS[op]) {
       if (holds) return null;
       return { title: 'Look at how ' + host + ' is run?', yes: 'Look', no: 'Cancel', safe: true,
@@ -144,7 +144,7 @@
         if (!s) throw new Error('Sign in first.');
         return window.keoConfirm.ask({
           title: 'Open the keys waiting for you?', did: s.did, label: s.label, yes: 'Open keys', no: 'Cancel', safe: true,
-          text: (own ? 'You pressed Approve new key in the call panel. If you did not, press Cancel. ' : 'The world you are in asked for this. If you did not just press Approve, press Cancel. ') + 'keo asks for your passkey once, then opens the keys that were made for you in the constellations on your list. ' +
+          text: (own ? 'You pressed Approve new key in the call panel. If you did not, press Cancel. ' : 'Your webputer asked for this. If you did not just press Approve, press Cancel. ') + 'keo asks for your passkey once, then opens the keys that were made for you in the constellations on your list. ' +
             'Each host is asked for the copy made for you, so it sees which identity asks.'
         });
       }).then(function (yes) {
@@ -168,7 +168,7 @@
             : 'gives the key to ' + people + ' who came in since the last one, so they can read';
           return window.keoConfirm.ask({
             title: 'Give out the key of ' + p.address + '?', did: s.did, label: s.label, yes: 'Give the key', no: 'Cancel', safe: true,
-            text: (own ? 'You pressed Renew key in the call panel. If you did not, press Cancel. keo ' : 'The world you are in asked for this. If you did not just press Give the key, press Cancel. keo ') + what + '. The key is sealed to each person\'s own mail key before it is sent, so the host never holds it. ' +
+            text: (own ? 'You pressed Renew key in the call panel. If you did not, press Cancel. keo ' : 'Your webputer asked for this. If you did not just press Give the key, press Cancel. keo ') + what + '. The key is sealed to each person\'s own mail key before it is sent, so the host never holds it. ' +
               'Your passkey is asked at most once, to vouch for this device to the host ' + p.host + '.'
           });
         });
@@ -177,6 +177,19 @@
         return window.keoCxWrite.keychange({ address: p.address });
       });
     }
+
+  function pqTimes(n) { return ({ 3: 'three times', 4: 'four times' })[n] || n + ' times'; }
+  // What the Quantum-safe keys section needs, worked out from the signed-in identity's kept log alone (no passkey). `did` stays in this page: only `view` goes to the world.
+  function pqRead() {
+    return window.keoIdentity.current().then(function (s) {
+      if (!s) throw new Error('Sign in first.');
+      return Promise.all([window.keoIdentity.pqState(), window.keoIdentity.mailKeyState()]).then(function (r) {
+        var ps = r[0], ms = r[1], act = ps.canRotate ? 'rotate' : ps.canPublish ? (ms.canPublish ? 'publishBoth' : 'publish') : null;
+        return { did: s.did, view: { show: ps.switchedOn === true, hasKeys: ps.hasKeys, version: ps.version, mailVersion: ms.version, act: act, prompts: act === 'publishBoth' ? 4 : act ? 3 : 0,
+          severalPasskeys: ps.severalPasskeys === true, allUsed: ps.allUsed === true, thisDeviceCanSign: ps.thisDeviceCanSign === true } };
+      });
+    });
+  }
 
   window.keoCxCallOps = { renew: function (a) { return cxKeychange(a, true); }, approve: function () { return cxApprove(true); } };
 
@@ -215,7 +228,7 @@
     'backup.pick': function () {
       return window.keoConfirm.ask({
         title: 'Choose a folder for your backup?', yes: 'Choose folder …', no: 'Cancel', safe: true,
-        text: 'The world you are in asked for this. keo will ask the browser to show its folder chooser, and will keep a copy of your identity\'s backup file in the folder you choose. If you did not just press Choose folder, press Cancel.'
+        text: 'Your webputer asked for this. keo will ask the browser to show its folder chooser, and will keep a copy of your identity\'s backup file in the folder you choose. If you did not just press Choose folder, press Cancel.'
       }).then(function (yes) {
         if (!yes) throw new Error('No folder was chosen: it was not confirmed.');
         return window.keoBackupDest.pick();
@@ -242,7 +255,7 @@
           if (!name) throw new Error('No backup folder is chosen.');
           return window.keoConfirm.ask({
             title: 'Save a backup copy now?', yes: 'Save a copy', no: 'Cancel', safe: true,
-            text: 'The world you are in asked for this. keo will save one more backup file of your identity in the folder ' + name + (st.lost ? ', and the browser will first ask for your OK to write there again' : '') + '. Old copies are never deleted. If you did not just press Back up now, press Cancel.'
+            text: 'Your webputer asked for this. keo will save one more backup file of your identity in the folder ' + name + (st.lost ? ', and the browser will first ask for your OK to write there again' : '') + '. Old copies are never deleted. If you did not just press Back up now, press Cancel.'
           }).then(function (yes) {
             if (!yes) throw new Error('No copy was made: it was not confirmed.');
             return window.keoBackupDest.copyNow(s.did, exportCopy, true);
@@ -268,7 +281,7 @@
         if (!name) throw new Error('No backup folder is chosen.');
         return window.keoConfirm.ask({
           title: 'Let keo use ' + name + ' again?', yes: 'Allow', no: 'Cancel', safe: true,
-          text: 'The world you are in asked for this. The browser lets a page use a folder only for a while, and keo needs its OK again to save and list backup copies in ' + name + '. keo will ask the browser now. If you did not just press Allow, press Cancel.'
+          text: 'Your webputer asked for this. The browser lets a page use a folder only for a while, and keo needs its OK again to save and list backup copies in ' + name + '. keo will ask the browser now. If you did not just press Allow, press Cancel.'
         }).then(function (yes) {
           if (!yes) throw new Error('Not allowed: it was not confirmed.');
           return window.keoBackupDest.allow();
@@ -286,7 +299,7 @@
           if (!folder) throw new Error('No backup folder is chosen.');
           return window.keoConfirm.ask({
             title: 'Download this backup copy?', yes: 'Download', no: 'Cancel', safe: true,
-            text: 'The world you are in asked for this. keo will hand your browser the file ' + name + ' from the folder ' + folder + ', which goes to your browser\'s downloads. The file is no use without your passkey, but it names your identity and its devices, so keep it somewhere private. If you did not just press Download, press Cancel.'
+            text: 'Your webputer asked for this. keo will hand your browser the file ' + name + ' from the folder ' + folder + ', which goes to your browser\'s downloads. The file is no use without your passkey, but it names your identity and its devices, so keep it somewhere private. If you did not just press Download, press Cancel.'
           }).then(function (yes) {
             if (!yes) throw new Error('Not downloaded: it was not confirmed.');
             return window.keoBackupDest.downloadCopy(s.did, name);
@@ -299,7 +312,7 @@
         if (!s) throw new Error('Sign in first.');
         return window.keoConfirm.ask({
           title: 'Download a backup file?', yes: 'Download', no: 'Cancel', safe: true,
-          text: 'The world you are in asked for this. keo will make a backup file of your identity now and hand it to your browser\'s downloads. keo cannot see afterwards where it went. The file is no use without your passkey, but it names your identity and its devices, so keep it somewhere private. If you did not just press Download, press Cancel.'
+          text: 'Your webputer asked for this. keo will make a backup file of your identity now and hand it to your browser\'s downloads. keo cannot see afterwards where it went. The file is no use without your passkey, but it names your identity and its devices, so keep it somewhere private. If you did not just press Download, press Cancel.'
         }).then(function (yes) {
           if (!yes) throw new Error('Not downloaded: it was not confirmed.');
           return window.keoBackupDest.saveFile(s.did, exportCopy);
@@ -318,7 +331,7 @@
       if (source !== 'folder' && source !== 'file') return Promise.reject(new Error('Choose a folder or a file.'));
       return window.keoConfirm.ask({
         title: source === 'folder' ? 'Look in a folder for a backup?' : 'Open a backup file?', yes: source === 'folder' ? 'Choose folder …' : 'Choose file …', no: 'Cancel', safe: true,
-        text: 'The world you are in asked for this. keo will ask the browser to show its ' + source + ' chooser, then read ' + (source === 'folder' ? 'the keo backup files in the folder you choose' : 'the file you choose') + ' to see what it holds. Nothing is changed and no passkey is asked yet.' +
+        text: 'Your webputer asked for this. keo will ask the browser to show its ' + source + ' chooser, then read ' + (source === 'folder' ? 'the keo backup files in the folder you choose' : 'the file you choose') + ' to see what it holds. Nothing is changed and no passkey is asked yet.' +
           (source === 'folder' ? ' keo will also ask the browser to let it write there, so that the folder can be kept for your new backup copies.' : '') + ' If you did not just press the button, press Cancel.'
       }).then(function (yes) {
         if (!yes) throw new Error('Nothing was chosen: it was not confirmed.');
@@ -330,13 +343,59 @@
       var d = window.keoRestore.describe(String(a && a.id));
       return window.keoConfirm.ask({
         title: 'Restore ' + d.label + ' on this webputer?', yes: 'Restore', no: 'Cancel', safe: true,
-        text: 'The world you are in asked for this. keo will bring the identity ' + d.label + ' back from the backup made ' + new Date(d.madeAt).toLocaleString() + '. Your passkey is asked once. keo makes a new key for this webputer and records it in the identity\'s history; the old keys stay listed there. If you did not just press Restore, press Cancel.'
+        text: 'Your webputer asked for this. keo will bring the identity ' + d.label + ' back from the backup made ' + new Date(d.madeAt).toLocaleString() + '. Your passkey is asked once. keo makes a new key for this webputer and records it in the identity\'s history; the old keys stay listed there. If you did not just press Restore, press Cancel.'
       }).then(function (yes) {
         if (!yes) throw new Error('Not restored: it was not confirmed.');
         return window.keoRestore.run(String(a && a.id));
       });
     },
     'restore.forget': function () { return window.keoRestore.forget(); },
+    // The Quantum-safe keys section of the Settings window's Security tab (kernel PqKeysSection, over LocalIdentity). All of them are about the identity that is signed in. The world
+    // gets words, key VERSIONS and yes or no, never a DID, a key, an event or a certificate.
+    //   pq.state   -> { show, hasKeys, version, mailVersion, act, prompts, severalPasskeys, allUsed, thisDeviceCanSign }   Reads the kept log only: no question, no passkey. `show` is
+    //                 false while this build has the switch off, and the section is then not drawn. `act` is what a press would do: 'publishBoth' (neither key yet: signing keys and
+    //                 mail key in one act), 'publish' (the signing keys only), 'rotate' (the next version of the signing keys) or null; `prompts` is how many passkey prompts that costs.
+    //   pq.publish -> { version, mailVersion, certRenewed, signInAgain, certWhy }   ONE question, then the passkey 3 or 4 times (the first keys cannot be taken back)
+    //   pq.rotate  -> { version, certRenewed, signInAgain, certWhy }                ONE question, then the passkey 3 times (nothing takes a rotation back)
+    'pq.state': function () { return pqRead().then(function (r) { return r.view; }); },
+    'pq.publish': function () {
+      return pqRead().then(function (r) {
+        var v = r.view;
+        if (!v.show) throw new Error('Quantum-safe keys are not switched on in this build.');
+        if (v.hasKeys) throw new Error('Your identity already has quantum-safe keys.');
+        if (v.severalPasskeys) throw new Error('This identity needs more than one passkey to approve a change, and keo cannot add quantum-safe keys to one yet.');
+        if (v.act !== 'publish' && v.act !== 'publishBoth') throw new Error('Quantum-safe keys cannot be added to this identity now.');
+        var both = v.act === 'publishBoth';
+        return window.keoConfirm.ask({
+          title: 'Add quantum-safe keys to your identity?', yes: 'Add the keys', no: 'Cancel',
+          text: 'Your webputer asked for this. keo will publish ' + (both ? 'a signing key and a mail key' : 'a signing key') + ' for your identity, which cannot be undone. Versions of keo that do not know these keys will refuse your identity from then on. Your passkey is asked for ' + pqTimes(v.prompts) + '. If you did not just press Add quantum-safe keys, press Cancel.'
+        }).then(function (yes) {
+          if (!yes) throw new Error('Nothing was added: it was not confirmed.');
+          return (both ? window.keoIdentity.publishKeys({ did: r.did }) : window.keoIdentity.publishPq({ did: r.did })).then(function (p) {
+            var pq = both ? p.pq : p;
+            return { version: pq.version, mailVersion: both && p.mailKey ? p.mailKey.version : v.mailVersion, certRenewed: p.certRenewed === true, signInAgain: p.signInAgain === true, certWhy: p.certWhy || null };
+          });
+        });
+      });
+    },
+    'pq.rotate': function () {
+      return pqRead().then(function (r) {
+        var v = r.view;
+        if (!v.show) throw new Error('Quantum-safe keys are not switched on in this build.');
+        if (!v.hasKeys) throw new Error('Your identity has no quantum-safe keys to replace.');
+        if (v.allUsed) throw new Error('There is no newer version of the keys to replace them with.');
+        if (v.act !== 'rotate') throw new Error('The quantum-safe keys cannot be replaced now.');
+        return window.keoConfirm.ask({
+          title: 'Replace your quantum-safe keys?', yes: 'Replace the keys', no: 'Cancel',
+          text: 'Your webputer asked for this. keo will make version ' + (v.version + 1) + ' of your signing keys, which retires version ' + v.version + ' and cannot be undone. Your other devices keep signing with version ' + v.version + ' until you sign in on each of them, and others will refuse what they sign until then. Your passkey is asked for ' + pqTimes(v.prompts) + '. If you did not just press Replace the keys, press Cancel.'
+        }).then(function (yes) {
+          if (!yes) throw new Error('Nothing was replaced: it was not confirmed.');
+          return window.keoIdentity.rotatePq({ did: r.did }).then(function (p) {
+            return { version: p.version, certRenewed: p.certRenewed === true, signInAgain: p.signInAgain === true, certWhy: p.certWhy || null };
+          });
+        });
+      });
+    },
     'identity.list': function () { return window.keoIdentity.list(); },
     'identity.rename': function (a) { return window.keoIdentity.rename({ did: a.did, label: a.label }); },
     // Removing an identity destroys its key for good, so the world can only ASK: this page puts the question to the person (worded
@@ -349,7 +408,7 @@
         if (!rec) throw new Error('No such identity on this device.');
         return window.keoConfirm.ask({
           title: 'Remove this identity from this device?', did: rec.did, label: rec.label, yes: 'Remove', no: 'Keep',
-          text: 'The world you are in asked for this. Its keys, saved worlds, library items and messages are deleted from this device and cannot be brought back. The passkey stays in your authenticator: a web page cannot delete it.'
+          text: 'Your webputer asked for this. Its keys, saved worlds, library items and messages are deleted from this device and cannot be brought back. The passkey stays in your authenticator: a web page cannot delete it.'
         });
       }).then(function (yes) {
         if (!yes) throw new Error('Not removed: it was not confirmed.');
@@ -488,7 +547,7 @@
           return window.keoConfirm.ask({
             title: 'Claim the webID ' + name + '@' + host + '?', did: s.did, label: s.label, yes: 'Claim', no: 'Cancel', safe: true,
             // The shell cannot tell a person's press from a world acting alone, so it says who asked and what to do when that was not the person.
-            text: 'The world you are in asked for this. If you did not just press Claim, press Cancel. The host ' + host + ' is sent the public record of your identity and a signed request for the webID ' + name + '@' + host + ', and your passkey is asked once to vouch for this device to that host. The host may refuse it. Nothing else is sent.' + (policy === 'approval' ? APPROVAL_NOTE : '')
+            text: 'Your webputer asked for this. If you did not just press Claim, press Cancel. The host ' + host + ' is sent the public record of your identity and a signed request for the webID ' + name + '@' + host + ', and your passkey is asked once to vouch for this device to that host. The host may refuse it. Nothing else is sent.' + (policy === 'approval' ? APPROVAL_NOTE : '')
           });
         });
       }).then(function (yes) {
@@ -514,7 +573,7 @@
         if (both[1] && !both[1].some(function (x) { return x.address === address; })) throw new Error('This device holds no record of ' + address + '.');
         return window.keoConfirm.ask({
           title: 'Leave the webID ' + address + '?', did: s.did, label: s.label, yes: 'Leave', no: 'Cancel',
-          text: 'The world you are in asked for this. If you did not just press Leave, press Cancel. The host ' + address.slice(at + 1) + ' is told, with a signed request, that you leave the webID ' + address + ', and your passkey is asked once to vouch for this device to that host. The name is then gone for good: it stops working, nobody else is ever given it, and only you may take it again.'
+          text: 'Your webputer asked for this. If you did not just press Leave, press Cancel. The host ' + address.slice(at + 1) + ' is told, with a signed request, that you leave the webID ' + address + ', and your passkey is asked once to vouch for this device to that host. The name is then gone for good: it stops working, nobody else is ever given it, and only you may take it again.'
         });
       }).then(function (yes) {
         if (!yes) throw new Error('Not left: it was not confirmed.');
@@ -540,7 +599,7 @@
         if (policy === 'closed') throw new Error(hc.closedText(newHost));
         return window.keoConfirm.ask({
           title: 'Move the webID ' + address + ' to ' + to + '?', did: s.did, label: s.label, yes: 'Move', no: 'Cancel',
-          text: 'The world you are in asked for this. If you did not just press Move, press Cancel. The host ' + newHost + ' is sent the public record of your identity and a signed request for the webID ' + to + ', and then the host ' + oldHost + ' is told, with a signed request, that ' + address + ' moved to ' + to + '. Your passkey is asked up to twice, once for each host. After the move ' + address + ' stops working and points to ' + to + '; nobody else is ever given it, and only you may take it again. Either host may refuse. If the second one does, you hold both webIDs until you try again.' +
+          text: 'Your webputer asked for this. If you did not just press Move, press Cancel. The host ' + newHost + ' is sent the public record of your identity and a signed request for the webID ' + to + ', and then the host ' + oldHost + ' is told, with a signed request, that ' + address + ' moved to ' + to + '. Your passkey is asked up to twice, once for each host. After the move ' + address + ' stops working and points to ' + to + '; nobody else is ever given it, and only you may take it again. Either host may refuse. If the second one does, you hold both webIDs until you try again.' +
             (policy === 'approval' ? ' The host ' + newHost + ' asks the hosts who run it before it gives out a name: if they have not said yes yet, your request waits and nothing changes for ' + address + '.' : '')
         });
       }).then(function (yes) {
@@ -579,7 +638,7 @@
         if (!s) throw new Error('Sign in first.');
         return window.keoConfirm.ask({
           title: 'Add the constellation ' + p.address + '?', did: s.did, label: s.label, yes: 'Add', no: 'Cancel', safe: true,
-          text: 'The world you are in asked for this. If you did not just press Add, press Cancel. When you sign in, and when you open the Constellations window, keo reads the public log of the constellation ' + p.name +
+          text: 'Your webputer asked for this. If you did not just press Add, press Cancel. When you sign in, and when you open the Constellations window, keo reads the public log of the constellation ' + p.name +
             ' from the host ' + p.host + ', and asks it for the copy of the group\'s key made for you if there is one. That host sees this device\'s network address, and which identity asks for a copy. keo remembers the host\'s key the first time it sees it. Adding a constellation does not make you a member of it.'
         });
       }).then(function (yes) {
@@ -617,7 +676,7 @@
           if (!s) throw new Error('Sign in first.');
           return window.keoConfirm.ask({
             title: (on ? 'List ' : 'Take ') + p.address + (on ? ' on its host?' : ' off the list of its host?'), did: s.did, label: s.label, yes: on ? 'List it' : 'Take it off', no: 'Cancel', safe: true,
-            text: 'The world you are in asked for this. If you did not just press the button, press Cancel. keo sends the host ' + p.host + ' a signed request that ' +
+            text: 'Your webputer asked for this. If you did not just press the button, press Cancel. keo sends the host ' + p.host + ' a signed request that ' +
               (on ? 'puts the constellation ' + p.name + ' in the list of the host. Anyone who searches the list of that host can then see its name, how many people are in it, who may join and whether it is private, and can find its address. You can take it off the list again. '
                 : 'takes the constellation ' + p.name + ' off the list of the host. People who already know its address can still reach it. ') +
               'Your passkey is asked at most once, to vouch for this device to that host.'
@@ -652,7 +711,7 @@
           if (problem) throw new Error(problem);
           return window.keoConfirm.ask({
             title: 'Make the constellation ' + host + '/c/' + name + '?', did: s.did, label: s.label, yes: 'Make', no: 'Cancel', safe: true,
-            text: 'The world you are in asked for this. If you did not just press Make, press Cancel. keo sends the host ' + host + ' a signed request that starts the constellation ' + name + ', with you as its owner. ' +
+            text: 'Your webputer asked for this. If you did not just press Make, press Cancel. keo sends the host ' + host + ' a signed request that starts the constellation ' + name + ', with you as its owner. ' +
               (a.join === 'open' ? 'Anyone who has its address may join. ' : 'Only the people you add may join. ') +
               (sealed ? 'It is private: what is posted is sealed with a key that only its members hold, and keo makes the first key for you now; people who join later ' + (history ? 'can' : 'cannot') + ' read what was posted before they came. '
                 : 'It is not private: nothing in it is sealed. ') +
@@ -675,7 +734,7 @@
       }).then(function (s) {
         return window.keoConfirm.ask({
           title: 'Join the constellation ' + p.address + '?', did: s.did, label: s.label, yes: 'Join', no: 'Cancel', safe: true,
-          text: 'The world you are in asked for this. If you did not just press Join, press Cancel. keo sends the host ' + p.host + ' a signed request that makes you a member of the constellation ' + p.name + ', as yourself. ' +
+          text: 'Your webputer asked for this. If you did not just press Join, press Cancel. keo sends the host ' + p.host + ' a signed request that makes you a member of the constellation ' + p.name + ', as yourself. ' +
             'Everyone in it can see that you are a member. If it is private, you can read what is posted only after an owner or an admin gives you its key. ' +
             'The host is sent your public identity record and sees this device\'s network address. Your passkey is asked at most once, to vouch for this device to that host.'
         });
@@ -696,7 +755,7 @@
           var who = f.name || 'this friend';
           return window.keoConfirm.ask({
             title: 'Add ' + who + ' to ' + p.address + '?', did: s.did, label: s.label, yes: 'Add', no: 'Cancel', safe: true,
-            text: 'The world you are in asked for this. If you did not just press Add, press Cancel. keo sends the host ' + p.host + ' a signed request that adds ' + who + ' to the constellation ' + p.name + ' as a member. ' +
+            text: 'Your webputer asked for this. If you did not just press Add, press Cancel. keo sends the host ' + p.host + ' a signed request that adds ' + who + ' to the constellation ' + p.name + ' as a member. ' +
               'They are in at once. If it is private, they can read only after you (or another owner or admin) give out the key, which is one more step here. ' +
               'Your passkey is asked at most once, to vouch for this device to that host.'
           });
@@ -729,7 +788,7 @@
             if (unnamed) people.push((unnamed === 1 ? (who.length ? 'one other person' : 'one person') : unnamed + (who.length ? ' other people' : ' people')) + ' with no name on ' + p.host);
             return window.keoConfirm.ask({
               title: 'Take ' + (n === 1 ? '1 person' : n + ' people') + ' off ' + p.address + ' and make its key again?', did: s.did, label: s.label, yes: 'Renew key', no: 'Cancel', safe: true,
-              text: 'The world you are in asked for this. If you did not just press Renew key, press Cancel. ' + (n === 1 ? 'This person has' : 'These people have') + ' left ' + w.parent + ', which ' + p.name + ' belongs to: ' + people.join(' and ') + '. ' +
+              text: 'Your webputer asked for this. If you did not just press Renew key, press Cancel. ' + (n === 1 ? 'This person has' : 'These people have') + ' left ' + w.parent + ', which ' + p.name + ' belongs to: ' + people.join(' and ') + '. ' +
                 (w.owners ? (w.owners === 1 ? 'One of them is an owner of ' : w.owners + ' of them are owners of ') + p.name + '; you are an owner too, so you may take ' + (w.owners === 1 ? 'that one' : 'them') + ' off. ' : '') +
                 'They are still on the list of ' + p.name + ' and still hold its key, so they could read what is posted there from now on. keo sends the host ' + p.host + ' a signed request for each of them that takes them off the list, then makes a new key for ' +
                 (w.stays === 1 ? '1 person who stays' : w.stays + ' people who stay') + ', sealed to each one\'s own mail key so the host never holds it. Nobody can post in ' + p.name + ' until that is done. ' +
@@ -759,7 +818,7 @@
             var who = w.name || 'this person';
             return window.keoConfirm.ask({
               title: 'Make ' + who + ' an owner of ' + p.address + '?', did: s.did, label: s.label, yes: 'Make owner', no: 'Cancel', safe: true,
-              text: 'The world you are in asked for this. If you did not just press Make owner, press Cancel. keo sends the host ' + p.host + ' a signed request that makes ' + who + ' an owner of ' + p.name +
+              text: 'Your webputer asked for this. If you did not just press Make owner, press Cancel. keo sends the host ' + p.host + ' a signed request that makes ' + who + ' an owner of ' + p.name +
                 ' as well as you (it has ' + (w.owners === 1 ? '1 owner' : w.owners + ' owners') + ' now). An owner can add and take off members and admins, change the settings, ' + (w.parent ? 'and give out the key of a private cluster, and can take another owner off once that owner has left ' + w.parent + '. ' : 'and give out the key of a private constellation. ') +
                 'An owner cannot be made an ordinary member again from here. Nothing about the key changes: ' + who + ' holds what they hold already. Your passkey is asked at most once, to vouch for this device to that host.'
             });
@@ -778,7 +837,7 @@
           confirm: function (w) {
             return window.keoConfirm.ask({
               title: 'Make yourself an owner of ' + p.address + '?', did: s.did, label: s.label, yes: 'Take over', no: 'Cancel', safe: true,
-              text: 'The world you are in asked for this. If you did not just press Take over, press Cancel. ' + (w.owners === 1 ? 'The owner of ' : 'Every owner of ') + p.name + ' has left ' + w.parent + ', so nobody who owns it can act in it. ' +
+              text: 'Your webputer asked for this. If you did not just press Take over, press Cancel. ' + (w.owners === 1 ? 'The owner of ' : 'Every owner of ') + p.name + ' has left ' + w.parent + ', so nobody who owns it can act in it. ' +
                 'keo sends the host ' + p.host + ' a signed request that makes you, an admin of ' + p.name + ', an owner of it. You can then take the ' + (w.owners === 1 ? 'owner who left' : 'owners who left') + ' off its list' +
                 (w.sealed ? ' and make its key again, so what they hold opens nothing new' : '') + '. Your passkey is asked at most once, to vouch for this device to that host.'
             });
@@ -811,7 +870,7 @@
           confirm: function (w) {
             return window.keoConfirm.ask({
               title: 'Post to ' + p.address + '?', did: s.did, label: s.label, yes: 'Post', no: 'Cancel', safe: true,
-              text: 'The world you are in asked for this. If you did not just press Post, press Cancel. ' + (w.public
+              text: 'Your webputer asked for this. If you did not just press Post, press Cancel. ' + (w.public
                 ? p.name + ' is a public constellation, so this card is NOT sealed: it goes to the host ' + p.host + ' as it is, anybody who can reach that host can read it, and it cannot be taken back. '
                 : 'keo seals this card with the key only the members of ' + p.name + ' hold and sends it to the host ' + p.host + '. ') +
                 (w.title ? 'Its title is "' + w.title + '". ' : '') + 'It begins: "' + w.excerpt + '". ' + (w.reply ? 'It answers an earlier post. ' : '') +
@@ -840,7 +899,7 @@
             if (reactGranted[gk] === true) return Promise.resolve(true);
             return window.keoConfirm.ask({
               title: 'Let this world react in ' + p.address + '?', did: s.did, label: s.label, yes: 'Allow reactions', no: 'Cancel', safe: true,
-              text: 'The world you are in asked for this. If you did not just press a star or a goose, press Cancel. If you allow it, each time you press one of them on a post in ' + p.name +
+              text: 'Your webputer asked for this. If you did not just press a star or a goose, press Cancel. If you allow it, each time you press one of them on a post in ' + p.name +
                 ', keo seals a small note with the key only the members of ' + p.name + ' hold and sends it to the host ' + p.host + ', and pressing it again takes the reaction back. ' +
                 'The other members will see that you reacted and to which post; the host sees only that you posted, when, and how long it is. You will not be asked again for ' + p.name + ' until you sign out. ' +
                 'Your passkey is asked at most once, to vouch for this device to that host.'
@@ -869,7 +928,7 @@
               var media = w.voice ? (w.video ? 'voice and video' : 'voice') : null;
               return window.keoConfirm.ask({
                 title: 'Make the room ' + w.address + ' in ' + w.parent + '?', did: s.did, label: s.label, yes: 'Make', no: 'Cancel', safe: true,
-                text: 'The world you are in asked for this. If you did not just press Make, press Cancel. keo sends the host ' + pp.host + ' a signed request that starts the room ' +
+                text: 'Your webputer asked for this. If you did not just press Make, press Cancel. keo sends the host ' + pp.host + ' a signed request that starts the room ' +
                   w.address.split('/c/')[1] + ' inside the constellation ' + pp.name + ', with you as its owner. Only people who are in ' + pp.name + ' can be added to it or join it. ' +
                   (w.join === 'open' ? 'Anyone in ' + pp.name + ' who has its address may join. ' : 'Only the people you add may join. ') +
                   (media ? 'It is marked as a room with ' + media + '. ' : 'It is marked as a room with no voice or video. ') +
@@ -902,7 +961,7 @@
         if (!mine || hc.holdsCertificate(p.host)) return true;
         return window.keoConfirm.ask({
           title: 'Look at the rooms of ' + p.address + '?', did: s.did, label: s.label, yes: 'Look', no: 'Cancel', safe: true,
-          text: 'The world you are in asked for this. If you did not just ask for it yourself, choose Cancel. keo sends the host ' + p.host + ' a signed request that asks, in your name, which rooms of the constellation ' + p.name +
+          text: 'Your webputer asked for this. If you did not just ask for it yourself, choose Cancel. keo sends the host ' + p.host + ' a signed request that asks, in your name, which rooms of the constellation ' + p.name +
             ' you may see. The host learns which identity is asking, and answers with the rooms anybody may see, the private rooms you are in and the private ones of ' + p.name + ' that you could join. Nothing is changed. ' +
             'Your passkey is asked once to vouch for this device to that host.'
         });
@@ -926,7 +985,7 @@
             if (look.pinned) bits.push('it will be pinned');
             return window.keoConfirm.ask({
               title: 'Change the room ' + p.address + '?', did: s.did, label: s.label, yes: 'Change it', no: 'Cancel', safe: true,
-              text: 'The world you are in asked for this. If you did not just press Change it, press Cancel. keo sends the host ' + p.host + ' a signed request that sets the room ' + p.name + ' to: ' +
+              text: 'Your webputer asked for this. If you did not just press Change it, press Cancel. keo sends the host ' + p.host + ' a signed request that sets the room ' + p.name + ' to: ' +
                 (w.voice ? (w.video ? 'voice and video on' : 'voice on, video off') : 'voice and video off') + ', ' + (w.ephemeral ? 'its chat not kept' : 'its chat kept') + ', ' +
                 (w.join === 'open' ? 'anyone in ' + w.parent + ' may join' : 'only people you add may join') + '. ' +
                 (bits.length ? 'As for how it looks: ' + bits.join(', ') + '. ' : 'It will have no title, no line about what is going on and it will not be pinned. ') +
@@ -1064,7 +1123,7 @@
   // The file can only be made for the signed-in identity: when it is not that one (the session ended while a device was being linked) the copy stays owed, with no error kept,
   // because the next sign-in makes that error untrue.
   window.keoIdentity.onLogGrew(function (did, kind) {
-    var why = kind === 'mailkey' ? 'Your identity published a mail key after your last backup copy.' : 'A device was linked after your last backup copy.';
+    var why = kind === 'mailkey' ? 'Your identity published a mail key after your last backup copy.' : kind === 'pq' ? 'Your quantum-safe keys changed after your last backup copy.' : 'A device was linked after your last backup copy.';
     return window.keoIdentity.current().then(function (s) {
       var exporter = s && s.did === did ? exportCopy : function () { var e = new Error('Sign in as this identity first.'); e.silent = true; throw e; };
       return window.keoBackupDest.afterChange(did, why, exporter);

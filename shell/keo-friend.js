@@ -180,7 +180,7 @@
       if (!rec) throw new Error('That device is not in your friends.');
       return window.keoConfirm.ask({
         title: 'Remove this friend?', did: did, label: rec.name, yes: 'Remove', no: 'Keep',
-        text: 'The world you are in asked for this. You will not be able to message, call or share files with them until you check their words and add them again. They are told, and any connection to them ends.'
+        text: 'Your webputer asked for this. You will not be able to message, call or share files with them until you check their words and add them again. They are told, and any connection to them ends.'
       });
     }).then(function (yes) {
       if (!yes) throw new Error('Not removed: it was not confirmed.');
