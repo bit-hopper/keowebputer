@@ -205,6 +205,21 @@ const delta = (a, b) => JSON.stringify({ create: b.create - a.create, get: b.get
     // make the passkey, sign the inception, and with quantum-safe keys a third prompt that signs the session certificate (keo-identity.js create)
     const keysOla = !!(await page.evaluate(() => window.keoIdentity.pqState())).hasKeys;
     check('new identity: ' + (keysOla ? 'three passkey prompts (create, sign the inception, sign the session)' : 'two passkey prompts (create, sign the inception)') + ' and a session on the home page', delta(c2, await creds(page)) === '{"create":1,"get":' + (keysOla ? 2 : 1) + '}' && (await keoCall(frame, 'session.current')).r.label === 'Ola', { c2, c3: await creds(page) });
+    // What the prompts bought, read from the session itself (counting prompts cannot tell a signed certificate from an unsigned one): with keys the
+    // certificate carries no `via`, has cert.pq and the passkey's assertion, and a card made at once, with the device's post-quantum signature, verifies;
+    // without keys it is the inception's own certificate.
+    const olaCert = await page.evaluate(async () => {
+      const proof = await window.keoIdentity.deviceProof(), c = proof.cert;
+      const h = window.keoHello.cardBuild(proof, { helpers: [{ kind: 'ws', host: '203.0.113.9', port: 47431 }], seq: 1 });
+      const bytes = window.keoHello.signedBytes(h);
+      const sig = await window.keoIdentity.signWithDevice(bytes, proof.did);
+      const pq = await window.keoIdentity.devicePq(bytes, proof.did, 'statement');
+      const card = pq ? { hello: h, sig, pq } : { hello: h, sig };
+      const v = await window.keoHello.verifyCard(card, { did: proof.did, audience: location.origin });
+      return { via: c.via === undefined ? null : c.via, hasPq: !!c.pq, hasAssertion: !!c.assertion, cardPq: !!pq, cardOk: v && v.ok === true, cardWhy: v && v.error };
+    });
+    check('new identity: ' + (keysOla ? 'the session certificate was signed by the passkey with cert.pq in it' : 'the session is on the inception\'s certificate') + ', and a card made at once verifies',
+      (keysOla ? (olaCert.via === null && olaCert.hasPq && olaCert.hasAssertion && olaCert.cardPq) : olaCert.via === 'inception') && olaCert.cardOk === true, olaCert);
     await page.screenshot({ path: path.join(WORK, 'gate-new-identity.png') });
 
     // ---- 7. the same from the page the shell starts when nobody is signed in (the landing page, or the blank world with the dialog open)

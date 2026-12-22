@@ -56,6 +56,18 @@ async function waitForWorld(page) {
     // (a third prompt); one without them is signed in on the inception's own certificate with no third prompt.
     const hasKeysA = !!(await page.evaluate(() => window.keoIdentity.pqState())).hasKeys;
     check('create: signs the new identity in (' + (hasKeysA ? 'on a certificate the passkey signed, with cert.pq' : 'on the inception\'s certificate, no third prompt') + ')', !!(A.session && A.session.did === A.did && A.session.cert && (hasKeysA ? (A.session.cert.via === undefined && !!A.session.cert.pq && !!A.session.cert.assertion) : A.session.cert.via === 'inception')), A.session);
+    // A card made at once with this session verifies (a peer or a host would refuse the session of an identity with keys unless its certificate was
+    // signed by the passkey with cert.pq, and the card unless it carries the device's post-quantum signature).
+    const cardNow = await page.evaluate(async () => {
+      const proof = await window.keoIdentity.deviceProof();
+      const h = window.keoHello.cardBuild(proof, { helpers: [{ kind: 'ws', host: '203.0.113.9', port: 47431 }], seq: 1 });
+      const bytes = window.keoHello.signedBytes(h);
+      const sig = await window.keoIdentity.signWithDevice(bytes, proof.did);
+      const pq = await window.keoIdentity.devicePq(bytes, proof.did, 'statement');
+      const v = await window.keoHello.verifyCard(pq ? { hello: h, sig, pq } : { hello: h, sig }, { did: proof.did, audience: location.origin });
+      return { cardPq: !!pq, ok: v && v.ok === true, why: v && v.error };
+    });
+    check('create: a card made at once verifies' + (hasKeysA ? ', with the device\'s post-quantum signature' : ''), cardNow.ok === true && cardNow.cardPq === hasKeysA, cardNow);
     await page.evaluate(() => window.keoIdentity.signOut());
     check('create: the DID is did:keo:<52 z32>:<43 b64url>', /^did:keo:[ybndrfg8ejkmcpqxot1uwisza345h769]{52}:[A-Za-z0-9_-]{43}$/.test(A.did), A.did);
     check('create: label, rpId and the not-recoverable flag', A.label === 'Alice laptop' && A.rpId === 'chrome-extension://' + ID && A.notRecoverable === true && A.authorityKeys === 1, A);

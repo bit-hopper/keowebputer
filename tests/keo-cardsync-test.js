@@ -57,14 +57,26 @@ async function device(label, name) {
   await frame.evaluate(() => window.keo.call('world.go', { kind: 'enter' }, 60000)).catch(() => {});
   frame = await waitForWorld(page, 'homestar');
   await frame.evaluate(() => { window.__p2p = []; window.keo.on('p2p', (e) => window.__p2p.push(e)); });
+  // The first thing a peer needs is a session whose certificate the passkey signed: an identity with quantum-safe keys is refused on the
+  // inception's own certificate. Named here so a create that stops short fails this check and not only the connection that follows.
+  const cert = await page.evaluate(async () => ({ keys: !!(await window.keoIdentity.pqState()).hasKeys, c: (await window.keoIdentity.deviceProof()).cert }));
+  check('setup: ' + label + '\'s session certificate ' + (cert.keys ? 'was signed by the passkey, with cert.pq' : 'is the inception\'s'),
+    cert.keys ? (cert.c.via === undefined && !!cert.c.pq && !!cert.c.assertion) : cert.c.via === 'inception', { keys: cert.keys, via: cert.c.via, pq: !!cert.c.pq, assertion: !!cert.c.assertion });
   return { label, name, ctx, page, frame, did: created.did };
 }
+// Thrown after a failed named check, so the run goes on to its summary and exit code 1 instead of ending as an unnamed FATAL.
+class Stop extends Error { constructor(m) { super(m); this.stop = true; } }
 async function connect(A, B) {
   const inv = await call(A.frame, 'p2p.offer', { name: A.label });
   const ans = await call(B.frame, 'p2p.answer', { code: inv.r.code, name: B.label });
   await call(A.frame, 'p2p.finish', { id: inv.r.id, code: ans.r.code });
   const ra = await findP2p(A, 'state', (e) => e.id === inv.r.id && e.state === 'ready'), rb = await findP2p(B, 'state', (e) => e.id === ans.r.id && e.state === 'ready');
-  if (!ra || !rb) throw new Error('the devices did not connect');
+  if (!ra || !rb) {
+    // what each side saw last, so the check says WHY (a refused proof arrives as a state event with its words)
+    const tail = async (P) => (await p2pEvents(P).catch(() => [])).slice(-6).map((e) => JSON.stringify(e).slice(0, 220));
+    check('the two devices connect and each proves who it is', false, { A: await tail(A), B: await tail(B) });
+    throw new Stop('the devices did not connect');
+  }
   return { a: inv.r.id, b: ans.r.id };
 }
 // A card signed by P's own device key with the version and helpers chosen here (what the shell would sign, but with a version we pick).
@@ -192,7 +204,8 @@ const mkCard = (P, helpers, seq, edit) => P.page.evaluate(async ([helpers, seq, 
     check('an introduction from someone not in the friend book is read, says they are not added, and keeps nothing', introStranger.added === false && introStranger.did === A.did && (await cardsOf(B, A.did)).length === 0 && !(await B.page.evaluate((d) => !!window.keoContacts.get(d), A.did)), introStranger);
 
     check('no page errors were logged', errors.length === 0, errors.slice(0, 5));
-  } finally { clearTimeout(hard); for (const c of ctxs) await c.close().catch(() => {}); }
+  } catch (e) { if (!e || !e.stop) throw e; }
+  finally { clearTimeout(hard); for (const c of ctxs) await c.close().catch(() => {}); }
   console.log(passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 })().catch(async (e) => { console.error('FATAL', e); for (const c of ctxs) await c.close().catch(() => {}); process.exit(2); });
