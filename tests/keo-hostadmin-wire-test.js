@@ -230,14 +230,14 @@ async function fakeHost() {
     {
       let p0 = pagePosts.length; const s0 = await signCount();
       let r = await asked('host.admin.me', { host: H.host }, false);
-      check('the first admin read for a host puts the shell\'s question: it names the host and what is asked, and says the passkey is asked once and that nothing is changed', r.q.title === 'Look at how ' + H.host + ' is run?' && r.q.yes === 'Look' && r.q.safe && /signed request that asks, in your name, whether you run it/.test(r.q.text) && /passkey is asked once/.test(r.q.text) && /Nothing is changed/.test(r.q.text), r.q);
+      check('the first admin read for a host puts the shell\'s question: it names the host and what is asked, and says the passkey is asked once and that nothing is changed', r.q.title === 'Look at how ' + H.host + ' is run?' && r.q.yes === 'Look' && r.q.safe && /signed request that asks, in your name, whether you run it/.test(r.q.text) && /passkey is asked once \(twice if your identity has quantum-safe keys\) to vouch for this device to that host/.test(r.q.text) && /Nothing is changed/.test(r.q.text), r.q);
       check('a "no" refuses the call in words, sends nothing and asks the authenticator for nothing', !r.ok && /not confirmed/.test(r.e) && pagePosts.length === p0 && (await signCount()) === s0, [r, pagePosts.slice(p0)]);
       await sleep(noWait);
       r = await asked('host.admin.me', { host: H.host }, true);
       const prompts = (await signCount()) - s0;
       note('passkey assertions asked for the first admin read on a host (the certificate for it): ' + prompts);
       check('a "yes": the host says this identity runs nothing and the host can still be claimed (exactly { host, role: null, claimable: true })', r.ok && eq(r.r, { host: H.host, role: null, claimable: true }), r);
-      check('...the authenticator was asked exactly once', prompts === 1, prompts);
+      check('...the authenticator was asked exactly once (twice for an identity with post-quantum keys)', prompts === (((await keoCall(frame, 'pq.state')).r || {}).hasKeys ? 2 : 1), prompts);
       const mine = pagePosts.slice(p0);
       let sent = null; try { sent = JSON.parse(mine[0].body); } catch (e) { /* checked below */ }
       check('...ONE POST by the page, to /admin; the statement says purpose keo-host-admin, the host\'s origin, the op, and no identity but its own signer; the certificate names THIS host', mine.length === 1 && mine[0].url === origin + '/admin' && sent && sent.msg.hello.purpose === 'keo-host-admin' && sent.msg.hello.aud === origin && sent.msg.hello.op === 'me' && sent.msg.hello.did === DID1 && sent.bundle.cert.aud === origin && !sent.bundle.cert.via, mine.map((x) => x.url));
@@ -467,7 +467,7 @@ async function fakeHost() {
     {
       const s0 = await signCount();
       let r = await asked('host.admin.me', { host: H2.host }, true);
-      check('on a host the person does not run: the first read asks (a new certificate), and the answer is role null, not claimable (it has an owner), no registration shown', r.ok && eq(r.r, { host: H2.host, role: null, claimable: false }) && (await signCount()) === s0 + 1, [r, await signCount() - s0]);
+      check('on a host the person does not run: the first read asks (a new certificate), and the answer is role null, not claimable (it has an owner), no registration shown', r.ok && eq(r.r, { host: H2.host, role: null, claimable: false }) && (await signCount()) === s0 + (((await keoCall(frame, 'pq.state')).r || {}).hasKeys ? 2 : 1), [r, await signCount() - s0]);
       await sleep(5);
       r = await asked('host.admin.policy', { host: H2.host, policy: 'closed' }, true);
       check('a write there is asked about, then refused by the host in its words; the host\'s policy is unchanged', !r.ok && /Only the people who run this host may do that/.test(r.e) && (await hostGet(H2, '/registration')).registration === 'open', r);

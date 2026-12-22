@@ -43,7 +43,7 @@
       var byDid = {}, order = [];
       entries.forEach(function (en) {
         var id = 'c' + (++serial);
-        held.items[id] = { text: en.text, did: en.did, name: en.name, label: en.label, madeAt: en.madeAt, events: en.events, bytes: en.bytes };
+        held.items[id] = { text: en.text, did: en.did, name: en.name, label: en.label, madeAt: en.madeAt, events: en.events, bytes: en.bytes, pq: en.pq === true };
         if (!byDid[en.did]) { byDid[en.did] = { label: en.label, copies: [] }; order.push(en.did); }
         byDid[en.did].copies.push({ id: id, madeAt: en.madeAt, events: en.events, bytes: en.bytes, name: en.name });
       });
@@ -67,7 +67,7 @@
       try { text = await file.text(); } catch (e) { refused.push({ name: name, error: 'keo could not read that file: ' + sentence(e) }); return; }
       try {
         var p = await o.parse(text), b = p.backup;
-        entries.push({ text: text, did: p.did, name: name, label: b.label, madeAt: b.madeAt, events: b.events.length, bytes: text.length });
+        entries.push({ text: text, did: p.did, name: name, label: b.label, madeAt: b.madeAt, events: b.events.length, bytes: text.length, pq: b.v === 2 });
       } catch (e) { refused.push({ name: name, error: sentence(e) }); }
     }
 
@@ -120,7 +120,8 @@
         words: Array.isArray(p.words) && p.words.length === 8 && p.words.every(function (x) { return typeof x === 'string' && x.length <= 20; }) ? p.words.slice() : null, folder: held.folder || null };
     }
     // What the shell's question names (from this page's own reading of the file, never from the world).
-    function describe(id) { var it = item(id); return { label: it.label, madeAt: it.madeAt, events: it.events, folder: held.folder || null }; }
+    // `pq`: the file is that of an identity with post-quantum keys (a restore then asks the passkey twice); the shell's question says so, the world is never told
+    function describe(id) { var it = item(id); return { label: it.label, madeAt: it.madeAt, events: it.events, pq: it.pq === true, folder: held.folder || null }; }
 
     async function run(id) {
       var it = item(id), from = held, r = await o.importer(it.text), adopted = null;

@@ -81,6 +81,10 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
     await call('session.signOut'); frame = await open();
     r = await call('identity.create', { label: 'Ada', backup: 'folder' });
     const ADA = r.r && r.r.did;
+    // an identity with post-quantum keys is restored with two passkey prompts and the shell's question says so; a classical one with one
+    const adaState = await call('pq.state');
+    const PROMPTS = adaState.ok && adaState.r.hasKeys === true ? 2 : 1;
+    console.log('NOTE Ada has post-quantum keys: ' + (PROMPTS === 2));
     check('(setup) Ada is made with its first copy', r.ok && r.r.backup && r.r.backup.saved === true, r);
     await sleep(1100);
     a = await ask('backup.now', {}, true);
@@ -167,7 +171,7 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
     s = await until((x) => x.which === 'IdentityRestoreDialog' && !!x.pieces.rsFolder, 'the restore window');
     check('the restore button replaces the sign-in window with the restore window, titled "Restore from a backup"', s.title === 'Restore from a backup' && !(await worldFrame().evaluate(() => !!window.mf('IdentityLoginDialog'))), s.title);
     check('the first step: "Where is your backup?", the green folder button and the plain file button', s.pieces.rsLead.text === 'Where is your backup?' && s.pieces.rsFolder.text === 'Choose the backup folder …' && s.pieces.rsFolder.bg === GREEN && s.pieces.rsFolder.ink === WHITE && s.pieces.rsFile.text === 'Choose a single file …' && s.pieces.rsFile.bg !== GREEN, [s.pieces.rsFolder, s.pieces.rsFile]);
-    check('the first step says keo must ask again for the folder, that the passkey is asked once, and that a lost passkey cannot be helped by a file', /keo has to ask again where the folder is/.test(s.pieces.rsSmall1.text) && /A restore asks for your passkey once\./.test(s.pieces.rsSmall2.text) && /If you have lost the passkey, a backup cannot help: the file can only be opened with the passkey that made it\./.test(s.pieces.rsLost.text), [s.pieces.rsSmall1.text, s.pieces.rsSmall2.text, s.pieces.rsLost.text]);
+    check('the first step says keo must ask again for the folder, that the passkey is asked once, and that a lost passkey cannot be helped by a file', /keo has to ask again where the folder is/.test(s.pieces.rsSmall1.text) && /A restore asks for your passkey once \(twice for an identity with quantum-safe keys\)\./.test(s.pieces.rsSmall2.text) && /If you have lost the passkey, a backup cannot help: the file can only be opened with the passkey that made it\./.test(s.pieces.rsLost.text), [s.pieces.rsSmall1.text, s.pieces.rsSmall2.text, s.pieces.rsLost.text]);
     check('the first step: nothing overlaps, it is on the screen, texts not clipped, no chooser has run', nonOverlap(s, ['rsLead', 'rsFolder', 'rsFile', 'rsSmall1', 'rsSmall2', 'rsLost', 'rsBack']) && insideScreen(s) && noneClipped(s) && (await chosen()).dir === 0 && (await chosen()).file === 0, s.win);
     await shot('02-where');
     await click('rsBack');
@@ -210,7 +214,7 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
     s = await until((x) => x.title === 'Restore Ada?' && !!x.pieces.rsRestore, 'the preview');
     check('the preview is titled "Restore Ada?" and shows name, when it was made, the copy and the changes', s.pieces.rsName.text === 'Ada' && /^\d+ [A-Z][a-z]{2} \d{4}$/.test(s.pieces.rsMade.text) && /^\d+ [A-Z][a-z]{2} \d{4}, \d\d:\d\d$/.test(s.pieces.rsCopyFrom.text) && /^[01] recorded$/.test(s.pieces.rsChanges.text), [s.pieces.rsName.text, s.pieces.rsMade.text, s.pieces.rsCopyFrom.text, s.pieces.rsChanges.text]);
     check('the eight check words are shown, eight words apart', s.pieces.rsWords && s.pieces.rsWords.text.split('  ·  ').length === 8 && s.pieces.rsWords.text.split('  ·  ').every((w) => /^[a-z]+$/.test(w)), s.pieces.rsWords && s.pieces.rsWords.text);
-    check('the passkey sentence says once, a new key for this webputer, the old keys stay listed', /Your passkey will be asked once\..*new key for this webputer.*Your old keys stay listed there\./.test(s.pieces.rsPasskey.text), s.pieces.rsPasskey.text);
+    check('the passkey sentence says once, a new key for this webputer, the old keys stay listed', /Your passkey will be asked once \(twice for an identity with quantum-safe keys\)\..*new key for this webputer.*Your old keys stay listed there\./.test(s.pieces.rsPasskey.text), s.pieces.rsPasskey.text);
     check('Restore is green with white words; no problem box', s.pieces.rsRestore.text === 'Restore' && s.pieces.rsRestore.bg === GREEN && s.pieces.rsRestore.ink === WHITE && !s.pieces.rsProblem, s.pieces.rsRestore);
     check('the preview: nothing overlaps, it is on the screen, texts not clipped, no DID in any word', nonOverlap(s, Object.keys(s.pieces)) && insideScreen(s) && noneClipped(s) && noDid(s), s.win);
     await shot('04-preview');
@@ -223,7 +227,7 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
     // ================================================================ 5. the restore
     await click('rsRestore');
     q = await answerQuestion(false);
-    check('the shell asks its question naming the identity and the passkey; a No restores nothing and says so in amber', q && q.title === 'Restore Ada on this webputer?' && /Your passkey is asked once/.test(q.text), q);
+    check('the shell asks its question naming the identity and the passkey; a No restores nothing and says so in amber', q && q.title === 'Restore Ada on this webputer?' && (PROMPTS === 2 ? /Your passkey is asked twice: once to unlock the identity and once to approve the new key for this webputer\./ : /Your passkey is asked once\./).test(q.text), q);
     s = await until((x) => !!x.pieces.rsNote && x.pieces.rsRestore && x.pieces.rsRestore.active !== false, 'the note after a No to the restore');
     check('after that No the note is the shell\'s sentence, the button still reads "Restore" (not a failure) and nothing was restored', s.pieces.rsNoteText.text === 'Not restored: it was not confirmed.' && s.pieces.rsRestore.text === 'Restore' && !(await call('identity.list')).r.length, s.pieces.rsNoteText);
     await sleep(10500);
@@ -232,7 +236,7 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
     q = await answerQuestion(true);
     s = await until((x) => x.title === 'Restored', 'the done window', 40000);
     const prompts = (await signCount()) - before;
-    check('a Yes restores and the passkey was used exactly ONCE (the sign counter went up by ' + prompts + ')', prompts === 1, prompts);
+    check('a Yes restores and the passkey was used exactly ONCE, TWICE for an identity with post-quantum keys (the sign counter went up by ' + prompts + ')', prompts === PROMPTS, [prompts, PROMPTS]);
     check('"Restored": the identity is back on this webputer and the person is told to sign in with the passkey', s.pieces.rsDoneLead.text === 'Ada is back on this webputer. Sign in with your passkey to use it.', s.pieces.rsDoneLead.text);
     check('it does not claim a new copy was written, and says how to keep backups in a folder', !s.words.some((w) => /has also written|wrote a new copy|saved a new copy/i.test(w)) && (!!s.pieces.rsDoneNoFolder || !!s.pieces.rsDoneFolder), s.words);
     check('Sign in is green with white words; the window is on the screen, nothing overlaps or is clipped, no DID', s.pieces.rsSignIn.bg === GREEN && s.pieces.rsSignIn.ink === WHITE && nonOverlap(s, Object.keys(s.pieces)) && insideScreen(s) && noneClipped(s) && noDid(s), s.win);

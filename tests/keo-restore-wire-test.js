@@ -129,7 +129,7 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
 
     // ---- restore Ada ----
     a = await ask('restore.run', { id: ada.copies[0].id }, 'no');
-    check('restore.run: the question names the identity, the time of the backup and says the passkey is asked once; a No restores nothing and asks no passkey', a.q && /^Restore Ada on this webputer\?$/.test(a.q.title) && a.q.yes === 'Restore' && /Your passkey is asked once/.test(a.q.text) && !a.a.ok && a.a.e === 'Not restored: it was not confirmed.' && (await signCount()) === s0 && !(await call('identity.list')).r.some((x) => x.did === ADA), { q: a.q, a: a.a });
+    check('restore.run: the question names the identity, the time of the backup and says how often the passkey is asked (twice with post-quantum keys); a No restores nothing and asks no passkey', a.q && /^Restore Ada on this webputer\?$/.test(a.q.title) && a.q.yes === 'Restore' && (PROMPTS === 2 ? /Your passkey is asked twice: once to unlock the identity and once to approve the new key for this webputer\./ : /Your passkey is asked once\./).test(a.q.text) && !a.a.ok && a.a.e === 'Not restored: it was not confirmed.' && (await signCount()) === s0 && !(await call('identity.list')).r.some((x) => x.did === ADA), { q: a.q, a: a.a });
     await sleep(10500);
     s0 = await signCount();
     a = await ask('restore.run', { id: ada.copies[0].id }, 'yes');

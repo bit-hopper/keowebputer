@@ -88,7 +88,7 @@
   var READ_WORDS = { me: 'whether you run it', requests: 'who is asking for a name', names: 'which names it has given out', admins: 'who runs it',
     constellations: 'which constellations it holds', copies: 'which copies of constellations from other hosts it keeps', status: 'how many names, constellations and copies it holds' };
   function adminQuestion(op, host, f, holds) {
-    var tail = ' Your passkey is asked once to vouch for this device to that host.', sure = 'Your webputer asked for this. If you did not just ask for it yourself, choose Cancel. ';
+    var tail = ' Your passkey is asked once (twice if your identity has quantum-safe keys) to vouch for this device to that host.', sure = 'Your webputer asked for this. If you did not just ask for it yourself, choose Cancel. ';
     if (READ_WORDS[op]) {
       if (holds) return null;
       return { title: 'Look at how ' + host + ' is run?', yes: 'Look', no: 'Cancel', safe: true,
@@ -169,7 +169,7 @@
           return window.keoConfirm.ask({
             title: 'Give out the key of ' + p.address + '?', did: s.did, label: s.label, yes: 'Give the key', no: 'Cancel', safe: true,
             text: (own ? 'You pressed Renew key in the call panel. If you did not, press Cancel. keo ' : 'Your webputer asked for this. If you did not just press Give the key, press Cancel. keo ') + what + '. The key is sealed to each person\'s own mail key before it is sent, so the host never holds it. ' +
-              'Your passkey is asked at most once, to vouch for this device to the host ' + p.host + '.'
+              'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to the host ' + p.host + '.'
           });
         });
       }).then(function (yes) {
@@ -343,7 +343,7 @@
       var d = window.keoRestore.describe(String(a && a.id));
       return window.keoConfirm.ask({
         title: 'Restore ' + d.label + ' on this webputer?', yes: 'Restore', no: 'Cancel', safe: true,
-        text: 'Your webputer asked for this. keo will bring the identity ' + d.label + ' back from the backup made ' + new Date(d.madeAt).toLocaleString() + '. Your passkey is asked once. keo makes a new key for this webputer and records it in the identity\'s history; the old keys stay listed there. If you did not just press Restore, press Cancel.'
+        text: 'Your webputer asked for this. keo will bring the identity ' + d.label + ' back from the backup made ' + new Date(d.madeAt).toLocaleString() + '. ' + (d.pq ? 'Your passkey is asked twice: once to unlock the identity and once to approve the new key for this webputer.' : 'Your passkey is asked once.') + ' keo makes a new key for this webputer and records it in the identity\'s history; the old keys stay listed there. If you did not just press Restore, press Cancel.'
       }).then(function (yes) {
         if (!yes) throw new Error('Not restored: it was not confirmed.');
         return window.keoRestore.run(String(a && a.id));
@@ -547,7 +547,7 @@
           return window.keoConfirm.ask({
             title: 'Claim the webID ' + name + '@' + host + '?', did: s.did, label: s.label, yes: 'Claim', no: 'Cancel', safe: true,
             // The shell cannot tell a person's press from a world acting alone, so it says who asked and what to do when that was not the person.
-            text: 'Your webputer asked for this. If you did not just press Claim, press Cancel. The host ' + host + ' is sent the public record of your identity and a signed request for the webID ' + name + '@' + host + ', and your passkey is asked once to vouch for this device to that host. The host may refuse it. Nothing else is sent.' + (policy === 'approval' ? APPROVAL_NOTE : '')
+            text: 'Your webputer asked for this. If you did not just press Claim, press Cancel. The host ' + host + ' is sent the public record of your identity and a signed request for the webID ' + name + '@' + host + ', and your passkey is asked once (twice if your identity has quantum-safe keys) to vouch for this device to that host. The host may refuse it. Nothing else is sent.' + (policy === 'approval' ? APPROVAL_NOTE : '')
           });
         });
       }).then(function (yes) {
@@ -573,7 +573,7 @@
         if (both[1] && !both[1].some(function (x) { return x.address === address; })) throw new Error('This device holds no record of ' + address + '.');
         return window.keoConfirm.ask({
           title: 'Leave the webID ' + address + '?', did: s.did, label: s.label, yes: 'Leave', no: 'Cancel',
-          text: 'Your webputer asked for this. If you did not just press Leave, press Cancel. The host ' + address.slice(at + 1) + ' is told, with a signed request, that you leave the webID ' + address + ', and your passkey is asked once to vouch for this device to that host. The name is then gone for good: it stops working, nobody else is ever given it, and only you may take it again.'
+          text: 'Your webputer asked for this. If you did not just press Leave, press Cancel. The host ' + address.slice(at + 1) + ' is told, with a signed request, that you leave the webID ' + address + ', and your passkey is asked once (twice if your identity has quantum-safe keys) to vouch for this device to that host. The name is then gone for good: it stops working, nobody else is ever given it, and only you may take it again.'
         });
       }).then(function (yes) {
         if (!yes) throw new Error('Not left: it was not confirmed.');
@@ -599,7 +599,7 @@
         if (policy === 'closed') throw new Error(hc.closedText(newHost));
         return window.keoConfirm.ask({
           title: 'Move the webID ' + address + ' to ' + to + '?', did: s.did, label: s.label, yes: 'Move', no: 'Cancel',
-          text: 'Your webputer asked for this. If you did not just press Move, press Cancel. The host ' + newHost + ' is sent the public record of your identity and a signed request for the webID ' + to + ', and then the host ' + oldHost + ' is told, with a signed request, that ' + address + ' moved to ' + to + '. Your passkey is asked up to twice, once for each host. After the move ' + address + ' stops working and points to ' + to + '; nobody else is ever given it, and only you may take it again. Either host may refuse. If the second one does, you hold both webIDs until you try again.' +
+          text: 'Your webputer asked for this. If you did not just press Move, press Cancel. The host ' + newHost + ' is sent the public record of your identity and a signed request for the webID ' + to + ', and then the host ' + oldHost + ' is told, with a signed request, that ' + address + ' moved to ' + to + '. Your passkey is asked up to twice, once for each host (up to four times if your identity has quantum-safe keys). After the move ' + address + ' stops working and points to ' + to + '; nobody else is ever given it, and only you may take it again. Either host may refuse. If the second one does, you hold both webIDs until you try again.' +
             (policy === 'approval' ? ' The host ' + newHost + ' asks the hosts who run it before it gives out a name: if they have not said yes yet, your request waits and nothing changes for ' + address + '.' : '')
         });
       }).then(function (yes) {
@@ -679,7 +679,7 @@
             text: 'Your webputer asked for this. If you did not just press the button, press Cancel. keo sends the host ' + p.host + ' a signed request that ' +
               (on ? 'puts the constellation ' + p.name + ' in the list of the host. Anyone who searches the list of that host can then see its name, how many people are in it, who may join and whether it is private, and can find its address. You can take it off the list again. '
                 : 'takes the constellation ' + p.name + ' off the list of the host. People who already know its address can still reach it. ') +
-              'Your passkey is asked at most once, to vouch for this device to that host.'
+              'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
           });
         });
       }).then(function (yes) {
@@ -715,7 +715,7 @@
               (a.join === 'open' ? 'Anyone who has its address may join. ' : 'Only the people you add may join. ') +
               (sealed ? 'It is private: what is posted is sealed with a key that only its members hold, and keo makes the first key for you now; people who join later ' + (history ? 'can' : 'cannot') + ' read what was posted before they came. '
                 : 'It is not private: nothing in it is sealed. ') +
-              'The host is sent your public identity record and sees this device\'s network address. Your passkey is asked at most once, to vouch for this device to that host.'
+              'The host is sent your public identity record and sees this device\'s network address. Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
           });
         });
       }).then(function (yes) {
@@ -736,7 +736,7 @@
           title: 'Join the constellation ' + p.address + '?', did: s.did, label: s.label, yes: 'Join', no: 'Cancel', safe: true,
           text: 'Your webputer asked for this. If you did not just press Join, press Cancel. keo sends the host ' + p.host + ' a signed request that makes you a member of the constellation ' + p.name + ', as yourself. ' +
             'Everyone in it can see that you are a member. If it is private, you can read what is posted only after an owner or an admin gives you its key. ' +
-            'The host is sent your public identity record and sees this device\'s network address. Your passkey is asked at most once, to vouch for this device to that host.'
+            'The host is sent your public identity record and sees this device\'s network address. Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
         });
       }).then(function (yes) {
         if (!yes) throw new Error('Not joined: it was not confirmed.');
@@ -757,7 +757,7 @@
             title: 'Add ' + who + ' to ' + p.address + '?', did: s.did, label: s.label, yes: 'Add', no: 'Cancel', safe: true,
             text: 'Your webputer asked for this. If you did not just press Add, press Cancel. keo sends the host ' + p.host + ' a signed request that adds ' + who + ' to the constellation ' + p.name + ' as a member. ' +
               'They are in at once. If it is private, they can read only after you (or another owner or admin) give out the key, which is one more step here. ' +
-              'Your passkey is asked at most once, to vouch for this device to that host.'
+              'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
           });
         }).then(function (yes) {
           if (!yes) throw new Error('Not added: it was not confirmed.');
@@ -794,7 +794,7 @@
                 (w.stays === 1 ? '1 person who stays' : w.stays + ' people who stay') + ', sealed to each one\'s own mail key so the host never holds it. Nobody can post in ' + p.name + ' until that is done. ' +
                 (w.more ? w.more + ' more left ' + w.parent + ' and are not taken off now: this does at most 50 at a time, and the next look finds the rest. ' : '') +
                 (w.blocked ? w.blocked + ' admin' + (w.blocked === 1 ? '' : 's') + ' who left can be taken off only by the owner. ' : '') +
-                'Your passkey is asked at most once, to vouch for this device to that host.'
+                'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
             });
           }
         // a No or a refusal before anything was sent changes nothing, so what the page has read stays (the box the world draws must not vanish and come back); an act that
@@ -820,7 +820,7 @@
               title: 'Make ' + who + ' an owner of ' + p.address + '?', did: s.did, label: s.label, yes: 'Make owner', no: 'Cancel', safe: true,
               text: 'Your webputer asked for this. If you did not just press Make owner, press Cancel. keo sends the host ' + p.host + ' a signed request that makes ' + who + ' an owner of ' + p.name +
                 ' as well as you (it has ' + (w.owners === 1 ? '1 owner' : w.owners + ' owners') + ' now). An owner can add and take off members and admins, change the settings, ' + (w.parent ? 'and give out the key of a private cluster, and can take another owner off once that owner has left ' + w.parent + '. ' : 'and give out the key of a private constellation. ') +
-                'An owner cannot be made an ordinary member again from here. Nothing about the key changes: ' + who + ' holds what they hold already. Your passkey is asked at most once, to vouch for this device to that host.'
+                'An owner cannot be made an ordinary member again from here. Nothing about the key changes: ' + who + ' holds what they hold already. Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
             });
           }
         }).then(function (r) { done(); return { address: r.address, name: r.name }; }, function (e) { throw e; });
@@ -839,7 +839,7 @@
               title: 'Make yourself an owner of ' + p.address + '?', did: s.did, label: s.label, yes: 'Take over', no: 'Cancel', safe: true,
               text: 'Your webputer asked for this. If you did not just press Take over, press Cancel. ' + (w.owners === 1 ? 'The owner of ' : 'Every owner of ') + p.name + ' has left ' + w.parent + ', so nobody who owns it can act in it. ' +
                 'keo sends the host ' + p.host + ' a signed request that makes you, an admin of ' + p.name + ', an owner of it. You can then take the ' + (w.owners === 1 ? 'owner who left' : 'owners who left') + ' off its list' +
-                (w.sealed ? ' and make its key again, so what they hold opens nothing new' : '') + '. Your passkey is asked at most once, to vouch for this device to that host.'
+                (w.sealed ? ' and make its key again, so what they hold opens nothing new' : '') + '. Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
             });
           }
         }).then(function (r) { done(); return { address: r.address }; });
@@ -875,7 +875,7 @@
                 : 'keo seals this card with the key only the members of ' + p.name + ' hold and sends it to the host ' + p.host + '. ') +
                 (w.title ? 'Its title is "' + w.title + '". ' : '') + 'It begins: "' + w.excerpt + '". ' + (w.reply ? 'It answers an earlier post. ' : '') +
                 (w.public ? 'The host and everyone else will see that you posted, when, and what it says. ' : 'The host sees that you posted, when, and how long it is, and not what it says. ') +
-                'Your passkey is asked at most once, to vouch for this device to that host.'
+                'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
             });
           }
         }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
@@ -902,7 +902,7 @@
               text: 'Your webputer asked for this. If you did not just press a star or a goose, press Cancel. If you allow it, each time you press one of them on a post in ' + p.name +
                 ', keo seals a small note with the key only the members of ' + p.name + ' hold and sends it to the host ' + p.host + ', and pressing it again takes the reaction back. ' +
                 'The other members will see that you reacted and to which post; the host sees only that you posted, when, and how long it is. You will not be asked again for ' + p.name + ' until you sign out. ' +
-                'Your passkey is asked at most once, to vouch for this device to that host.'
+                'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
             }).then(function (yes) { if (yes === true) reactGranted[gk] = true; return yes; });
           }
         }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
@@ -935,7 +935,7 @@
                   (w.ephemeral ? 'Its chat is not kept: nothing can be posted to it. ' : '') +
                   (w.sealed ? 'It is private: what is posted is sealed with a key that only its members hold, and keo makes the first key for you now; people who join later ' + (w.history ? 'can' : 'cannot') + ' read what was posted before they came. '
                     : 'It is not private: nothing in it is sealed. ') +
-                  'The host is sent your public identity record and sees this device\'s network address. Your passkey is asked at most once, to vouch for this device to that host.'
+                  'The host is sent your public identity record and sees this device\'s network address. Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
               });
             }
           }).then(function (r) { done(); return { address: r.address, parent: r.parent, sealed: r.sealed, keyed: r.keyed, problem: r.problem }; }, function (e) { done(); throw e; });
@@ -963,7 +963,7 @@
           title: 'Look at the rooms of ' + p.address + '?', did: s.did, label: s.label, yes: 'Look', no: 'Cancel', safe: true,
           text: 'Your webputer asked for this. If you did not just ask for it yourself, choose Cancel. keo sends the host ' + p.host + ' a signed request that asks, in your name, which rooms of the constellation ' + p.name +
             ' you may see. The host learns which identity is asking, and answers with the rooms anybody may see, the private rooms you are in and the private ones of ' + p.name + ' that you could join. Nothing is changed. ' +
-            'Your passkey is asked once to vouch for this device to that host.'
+            'Your passkey is asked once (twice if your identity has quantum-safe keys) to vouch for this device to that host.'
         });
       }).then(function (yes) {
         if (!yes) throw new Error('Not done: it was not confirmed.');
@@ -990,7 +990,7 @@
                 (w.join === 'open' ? 'anyone in ' + w.parent + ' may join' : 'only people you add may join') + '. ' +
                 (bits.length ? 'As for how it looks: ' + bits.join(', ') + '. ' : 'It will have no title, no line about what is going on and it will not be pinned. ') +
                 (w.sealed ? 'How it looks is sealed with the room\'s key, so the host does not see it. ' : 'How it looks is NOT sealed: this room is not private, so anybody who can read the host\'s log can read it, and it cannot be taken back. ') +
-                'Your passkey is asked at most once, to vouch for this device to that host.'
+                'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
             });
           }
         }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });

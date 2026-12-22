@@ -462,7 +462,7 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
       yesBg: getComputedStyle(document.querySelector('#keo-confirm button[data-ans=yes]')).backgroundColor }));
     check('the shell asks the person, in its own words, naming the name, the host and the identity (the name typed with a capital is shown as the host will read it)',
       dlg.title === 'Claim the webID carl@' + H3.host + '?' && dlg.who === 'Hostb' && dlg.yes === 'Claim' && dlg.no === 'Cancel' && /asked for this/.test(dlg.text) && dlg.text.indexOf(H3.host) >= 0, dlg);
-    check('...it says what to do when the person did not ask (press Cancel), calls it a webID, and the Claim button is green, not red', /If you did not just press Claim, press Cancel/.test(dlg.text) && dlg.text.indexOf('webID carl@' + H3.host) >= 0 && dlg.yesBg === 'rgb(47, 158, 91)', dlg);
+    check('...it says what to do when the person did not ask (press Cancel), calls it a webID, says the passkey is asked once or twice with quantum-safe keys, and the Claim button is green, not red', /If you did not just press Claim, press Cancel/.test(dlg.text) && /your passkey is asked once \(twice if your identity has quantum-safe keys\) to vouch for this device to that host/.test(dlg.text) && dlg.text.indexOf('webID carl@' + H3.host) >= 0 && dlg.yesBg === 'rgb(47, 158, 91)', dlg);
     check('...and nothing has been sent or signed while the question is up', postsH3.n === 0 && (await signCount()) === s0);
     await click(false);
     r = await pending;
@@ -492,7 +492,7 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
       yesBg: getComputedStyle(document.querySelector('#keo-confirm button[data-ans=yes]')).backgroundColor }));
     check('the question names the address as the host will read it, the identity, and what leaving a name means (gone for good, nobody else is ever given it, only the same identity may take it again)', dlgR.title === 'Leave the webID carl@' + H3.host + '?' && dlgR.who === 'Hostb' && dlgR.yes === 'Leave' && dlgR.no === 'Cancel'
       && /asked for this/.test(dlgR.text) && /gone for good/.test(dlgR.text) && /nobody else is ever given it/.test(dlgR.text) && /only you may take it again/.test(dlgR.text) && !/give.{0,6}back/i.test(dlgR.title + dlgR.text), dlgR);
-    check('...it says what to do when the person did not ask, and Leave stays red (the name is not given to anyone else)', /If you did not just press Leave, press Cancel/.test(dlgR.text) && dlgR.yesBg === 'rgb(192, 57, 43)', dlgR);
+    check('...it says what to do when the person did not ask, and the passkey count in words (once, twice with quantum-safe keys), and Leave stays red (the name is not given to anyone else)', /If you did not just press Leave, press Cancel/.test(dlgR.text) && /your passkey is asked once \(twice if your identity has quantum-safe keys\) to vouch for this device to that host/.test(dlgR.text) && dlgR.yesBg === 'rgb(192, 57, 43)', dlgR);
     await click(false);
     r = await pendingRel;
     check('Cancel: the op fails in words, nothing was sent, and the name is still held by the host and kept here', !r.ok && /not confirmed/.test(r.e) && relPosts.length === 0 && H3.store.handle('carl').status === 'active' && (await signCount()) === s0
@@ -601,7 +601,7 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
       yesBg: getComputedStyle(document.querySelector('#keo-confirm button[data-ans=yes]')).backgroundColor }));
     check('the question names both addresses as the hosts will read them and the identity', dlgM.title === 'Move the webID bobby@' + H.host + ' to bobby@' + H6.host + '?' && dlgM.who === 'Hostb' && dlgM.yes === 'Move' && dlgM.no === 'Cancel', dlgM);
     check('...it says up to two prompts, that the old address stops working and points to the new one, that only you may take it again, what to do when the person did not ask, and that you may hold both if the second host refuses',
-      /asked for this/.test(dlgM.text) && /If you did not just press Move, press Cancel/.test(dlgM.text) && /up to twice/.test(dlgM.text) && /stops working and points to bobby@/.test(dlgM.text) && /only you may take it again/.test(dlgM.text) && /you hold both webIDs/.test(dlgM.text)
+      /asked for this/.test(dlgM.text) && /If you did not just press Move, press Cancel/.test(dlgM.text) && /up to twice, once for each host \(up to four times if your identity has quantum-safe keys\)/.test(dlgM.text) && /stops working and points to bobby@/.test(dlgM.text) && /only you may take it again/.test(dlgM.text) && /you hold both webIDs/.test(dlgM.text)
       && dlgM.text.indexOf(H.host) >= 0 && dlgM.text.indexOf(H6.host) >= 0, dlgM);
     check('...the Move button is red (the old name goes), and nothing has been sent or signed while the question is up', dlgM.yesBg === 'rgb(192, 57, 43)' && allPosts() === p0 && (await signCount()) === s0, dlgM);
     await click(false);

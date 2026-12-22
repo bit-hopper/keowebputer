@@ -11,6 +11,7 @@
     "test:backupdest": "node tests/keo-backupdest-test.js",
     "test:backuptab": "node tests/keo-backuptab-test.js",
     "test:restore": "node tests/keo-restore-test.js",
+    "test:shellwords": "node tests/keo-shellwords-test.js",
     "test:release": "node tests/keo-release-test.js",
     "test:hello": "node tests/keo-hello-test.js",
     "test:callsdp": "node tests/keo-callsdp-test.js",
