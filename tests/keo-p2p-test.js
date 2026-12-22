@@ -12,6 +12,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { REPO, EXT, WORK } = require('./args.js')();
 const { befriend } = require('./friends-helper.js');
+const { checkSession } = require('./session-check.js');
 const { chromium } = require(path.join(REPO, 'node_modules', 'playwright-core'));
 const ID = 'keoapnoighmdpncpbfffhcdgdjgjmpdn';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -77,6 +78,7 @@ async function device(label, name) {
       const r = await d.page.evaluate((l) => window.keoIdentity.create({ label: l }), d.label);
       d.did = r.did;
     }
+    for (const d of [A, B]) await checkSession(check, d.label, d.page);
     check('both devices have an identity and a session', !!A.did && !!B.did && A.did !== B.did && (await call(A.frame, 'session.current')).r.did === A.did && (await call(B.frame, 'session.current')).r.did === B.did);
 
     // ---- 1. the handshake: invitation (A) -> answer (B) -> finish (A); who is there is proven over the channel, not by the codes
@@ -128,6 +130,7 @@ async function device(label, name) {
     // someone else's answer: the DID shown is theirs. (A third device answers the same kind of invitation; A is handed THAT answer.)
     const C = await device('Noor', 'c');
     C.did = (await C.page.evaluate((l) => window.keoIdentity.create({ label: l }), C.label)).did;
+    await checkSession(check, C.label, C.page);
     const inv3 = await call(A.frame, 'p2p.offer', { name: 'Maya' });
     const ansC = await call(C.frame, 'p2p.answer', { code: inv3.r.code, name: 'Noor' });
     await call(A.frame, 'p2p.finish', { id: inv3.r.id, code: ansC.r.code });

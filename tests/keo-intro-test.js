@@ -12,6 +12,7 @@ const { REPO, EXT, WORK } = require('./args.js')();
 const { chromium } = require(path.join(REPO, 'node_modules', 'playwright-core'));
 const jsQR = require(path.join(REPO, 'node_modules', 'jsqr'));
 const { befriend } = require('./friends-helper.js');
+const { checkSession } = require('./session-check.js');
 const ID = 'keoapnoighmdpncpbfffhcdgdjgjmpdn';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0, passed = 0;
@@ -50,6 +51,7 @@ async function device(label, name) {
   const created = await page.evaluate((l) => window.keoIdentity.create({ label: l }), label);
   await frame.evaluate(() => window.keo.call('world.go', { kind: 'enter' }, 60000)).catch(() => {});
   frame = await waitForWorld(page, 'homestar');
+  await checkSession(check, label, page);
   await frame.evaluate(() => { window.__fr = []; window.keo.on('friend', (e) => window.__fr.push(e)); window.__p2p = []; window.keo.on('p2p', (e) => window.__p2p.push(e)); });
   return { label, name, ctx, page, frame, did: created.did };
 }
@@ -75,12 +77,19 @@ async function scanCanvas(P) {
   return r ? r.data : null;
 }
 const findP2p = (P, pred, ms) => waitFor(async () => (await P.frame.evaluate(() => window.__p2p.slice())).find(pred), ms);
+// Thrown after a failed named check, so the run goes on to its summary and exit code 1 instead of ending as an unnamed FATAL or crash.
+class Stop extends Error { constructor(m) { super(m); this.stop = true; } }
 async function connect(A, B) {
   const inv = await call(A.frame, 'p2p.offer', { name: A.label });
   const ans = await call(B.frame, 'p2p.answer', { code: inv.r.code, name: B.label });
   await call(A.frame, 'p2p.finish', { id: inv.r.id, code: ans.r.code });
   const ra = await findP2p(A, (e) => e.type === 'state' && e.id === inv.r.id && e.state === 'ready'), rb = await findP2p(B, (e) => e.type === 'state' && e.id === ans.r.id && e.state === 'ready');
-  if (!ra || !rb) throw new Error('the devices did not connect');
+  if (!ra || !rb) {
+    // what each side saw last, so the check says WHY (a refused proof arrives as a state event with its words)
+    const tail = async (P) => (await P.frame.evaluate(() => (window.__p2p || []).slice(-6)).catch(() => [])).map((e) => JSON.stringify(e).slice(0, 220));
+    check('the two devices connect and each proves who it is', false, { A: await tail(A), B: await tail(B) });
+    throw new Stop('the devices did not connect');
+  }
   return { a: inv.r.id, b: ans.r.id };
 }
 const isAdded = (P, did) => P.page.evaluate((d) => window.keoContacts.ensure().then(() => window.keoContacts.isAdded(d)), did);
@@ -270,7 +279,8 @@ const isAdded = (P, did) => P.page.evaluate((d) => window.keoContacts.ensure().t
     check('and with nobody signed in it cannot be opened', /Sign in first/.test(again), again);
 
     check('no page errors were logged', errors.length === 0, errors.slice(0, 5));
-  } finally { clearTimeout(hard); for (const c of ctxs) await c.close().catch(() => {}); }
+  } catch (e) { if (!e || !e.stop) throw e; }
+  finally { clearTimeout(hard); for (const c of ctxs) await c.close().catch(() => {}); }
   console.log(passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 })().catch(async (e) => { console.error('FATAL', e); for (const c of ctxs) await c.close().catch(() => {}); process.exit(2); });

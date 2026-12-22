@@ -12,6 +12,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { REPO, EXT, WORK } = require('./args.js')();
 const { chromium } = require(path.join(REPO, 'node_modules', 'playwright-core'));
+const { checkSession } = require('./session-check.js');
 const ID = 'keoapnoighmdpncpbfffhcdgdjgjmpdn';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0, passed = 0;
@@ -74,6 +75,7 @@ async function device(label, name) {
   const created = await page.evaluate((l) => window.keoIdentity.create({ label: l }), label);
   await frame.evaluate(() => window.keo.call('world.go', { kind: 'enter' }, 60000)).catch(() => {});
   frame = await waitForWorld(page, 'homestar');
+  await checkSession(check, label, page);
   return { label, name, ctx, page, frame, did: created.did, dir: path.join(WORK, 'dl-' + name) };
 }
 // the menu bar's own entry, as a person would reach it

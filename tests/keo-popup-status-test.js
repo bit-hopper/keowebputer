@@ -21,6 +21,7 @@ const path = require('path');
 const { REPO, EXT, WORK } = require('./args.js')();
 const { chromium } = require(path.join(REPO, 'node_modules', 'playwright-core'));
 const { befriend } = require('./friends-helper.js');
+const { checkSession } = require('./session-check.js');
 const ID = 'keoapnoighmdpncpbfffhcdgdjgjmpdn';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0, passed = 0;
@@ -61,6 +62,7 @@ async function device(label, name) {
   const created = await page.evaluate((l) => window.keoIdentity.create({ label: l }), label);
   await frame.evaluate(() => window.keo.call('world.go', { kind: 'enter' }, 60000)).catch(() => {});
   frame = await waitForWorld(page, 'homestar');
+  await checkSession(check, label, page);
   await frame.evaluate(() => { window.__p2p = []; window.keo.on('p2p', (e) => window.__p2p.push(e)); window.__fr = []; window.keo.on('friend', (e) => window.__fr.push(e)); window.__rc = []; window.keo.on('reconnect', (e) => window.__rc.push(e)); });
   const P = { label, name, ctx, page, frame, pop: null, did: created.did };
   P.words = (await call(frame, 'friend.words')).r;
@@ -94,12 +96,19 @@ const dlgDo = (P, what, arg) => P.frame.evaluate(([w, a]) => {
   if (!b) return false;
   b.simulateButtonClick(); return true;
 }, [what, arg]);
+// Thrown after a failed named check, so the run goes on to its summary and exit code 1 instead of ending as an unnamed FATAL or crash.
+class Stop extends Error { constructor(m) { super(m); this.stop = true; } }
 async function connect(A, B) {
   const inv = await call(A.frame, 'p2p.offer', { name: A.label });
   const ans = await call(B.frame, 'p2p.answer', { code: inv.r.code, name: B.label });
   await call(A.frame, 'p2p.finish', { id: inv.r.id, code: ans.r.code });
   const ra = await findP2p(A, 'state', (e) => e.id === inv.r.id && e.state === 'ready'), rb = await findP2p(B, 'state', (e) => e.id === ans.r.id && e.state === 'ready');
-  if (!ra || !rb) throw new Error('the devices did not connect');
+  if (!ra || !rb) {
+    // what each side saw last, so the check says WHY (a refused proof arrives as a state event with its words)
+    const tail = async (P) => (await P.frame.evaluate(() => (window.__p2p || []).slice(-6)).catch(() => [])).map((e) => JSON.stringify(e).slice(0, 220));
+    check('the two devices connect and each proves who it is', false, { A: await tail(A), B: await tail(B) });
+    throw new Stop('the devices did not connect');
+  }
   return { a: inv.r.id, b: ans.r.id };
 }
 // The popup as a person sees it: the pill, the rows of friends, the count and the foot.
@@ -273,7 +282,7 @@ const until = (P, pred, ms) => waitFor(async () => { const s = await seen(P); re
 
     check('no page error or console error on either device', errors.length === 0, errors);
   } catch (e) {
-    check('test ran to the end', false, String(e && e.stack || e));
+    if (!e || !e.stop) check('test ran to the end', false, String(e && e.stack || e));
   } finally {
     clearTimeout(hard);
     for (const c of ctxs) await c.close().catch(() => {});

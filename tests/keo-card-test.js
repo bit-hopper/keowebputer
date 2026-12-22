@@ -7,6 +7,7 @@
 const path = require('path');
 const { REPO, EXT, WORK } = require('./args.js')();
 const { chromium } = require(path.join(REPO, 'node_modules', 'playwright-core'));
+const { checkSession } = require('./session-check.js');
 const ID = 'keoapnoighmdpncpbfffhcdgdjgjmpdn';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0, passed = 0;
@@ -36,6 +37,7 @@ async function waitForWorld(page, kind) {
     const frame = await waitForWorld(page, 'guest');
     const created = await page.evaluate(() => window.keoIdentity.create({ label: 'Maya' }));
     check('setup: an identity is made and signed in', !!created && !!created.did && !!(await page.evaluate(() => window.keoIdentity.sessionWorldKey())));
+    await checkSession(check, 'Maya', page);
     const did = created.did;
     await page.evaluate(() => window.keoContacts.ensure());
     await page.evaluate((d) => window.keoContacts.add(d, 'Stand-in friend'), did);
