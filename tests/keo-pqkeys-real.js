@@ -41,7 +41,7 @@ function check(name, ok, detail) { results[name] = { ok: !!ok, detail }; say((ok
 
 // the lines turned over in the COPY, each of which must be there exactly once
 const FLIPS = [
-  ['var PQ_PRODUCE_ENABLED = false;', 'var PQ_PRODUCE_ENABLED = false; window.__pqSwitch = function (on) { PQ_PRODUCE_ENABLED = !!on; };'],
+  ['var PQ_PRODUCE_ENABLED = true;', 'var PQ_PRODUCE_ENABLED = false; window.__pqSwitch = function (on) { PQ_PRODUCE_ENABLED = !!on; };'],
   ['var MAIL_KEY_PUBLISH_ENABLED = false;', 'var MAIL_KEY_PUBLISH_ENABLED = true;'],
   ['var MAIL_KEY_IN_INCEPTION = true;', 'var MAIL_KEY_IN_INCEPTION = false;']
 ];

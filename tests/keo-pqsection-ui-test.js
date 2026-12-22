@@ -1,6 +1,7 @@
 // The QUANTUM-SAFE KEYS section of the Settings window's Security tab (kernel PqKeysSection inside SettingsDialog, LocalIdentity pqState, pqPublish and pqRotate over the shell's
 // pq.state, pq.publish and pq.rotate ops), by REAL clicks against a real built package and a virtual authenticator.
-//   A  the package as built (the switch OFF): the Security tab draws nothing of it; the ops refuse in words with no question and no passkey asked.
+//   A0 the package AS BUILT (the switch is ON since 2026-12-22): a new identity already has both keys; the section is drawn with its Replace button and version 1 on both rows.
+//   A  a COPY with the switch OFF: the Security tab draws nothing of it; the ops refuse in words with no question and no passkey asked.
 //   B  a COPY with the switches on (and no mail key in a new identity's inception): the section for an identity with neither key: the amber sentence, two "None yet" rows, a
 //      green Add quantum-safe keys button, the note; the shell's question (its words, "four times"); a No (amber note, nothing written, no passkey); a Yes (FOUR prompts counted by
 //      the authenticator's sign counter, a green sentence, Version 1 on both rows, the button now Replace the keys); Replace (the question names versions 1 and 2, a No, a Yes: three
@@ -28,7 +29,8 @@ const note = (s) => console.log('NOTE ' + s);
 const errors = [], outside = [];
 
 const FLAGS = {
-  pqHook: ['var PQ_PRODUCE_ENABLED = false;', 'var PQ_PRODUCE_ENABLED = false; window.__pqSwitch = function (on) { PQ_PRODUCE_ENABLED = !!on; };'],
+  pqHook: ['var PQ_PRODUCE_ENABLED = true;', 'var PQ_PRODUCE_ENABLED = false; window.__pqSwitch = function (on) { PQ_PRODUCE_ENABLED = !!on; };'],
+  pqOff: ['var PQ_PRODUCE_ENABLED = true;', 'var PQ_PRODUCE_ENABLED = false;'],
   mailPublish: ['var MAIL_KEY_PUBLISH_ENABLED = false;', 'var MAIL_KEY_PUBLISH_ENABLED = true;'],
   mailInception: ['var MAIL_KEY_IN_INCEPTION = true;', 'var MAIL_KEY_IN_INCEPTION = false;']
 };
@@ -167,17 +169,36 @@ async function makeIdentity(S, label) {
   console.log('MODE ' + (headless ? 'HEADLESS (newer headless mode, channel chromium)' : 'headed'));
   const kf = (f) => path.join(EXT, 'core', 'lively', 'identity', f);
   check('the package holds PqKeysSection.js and the dialog, the window code and the shell\'s pq ops that use it', fs.existsSync(kf('PqKeysSection.js')) && /PqKeysSection/.test(fs.readFileSync(kf('SettingsDialog.js'), 'utf8')) && /pqPublish/.test(fs.readFileSync(kf('LocalIdentity.js'), 'utf8')) && /'pq\.publish'/.test(fs.readFileSync(path.join(EXT, 'shell.js'), 'utf8')));
+  const dirA = copyWith('pkgA', ['pqOff']);
   const dirB = copyWith('pkgB', ['pqHook', 'mailPublish', 'mailInception']);
   const dirC = copyWith('pkgC', ['pqHook', 'mailPublish']);
   const dirD = copyWith('pkgD', ['pqHook', 'mailPublish']);
 
-  // ================================================================== A: the switch off
+  // ================================================================== A0: the package as built (the switch on)
+  phase = 'A0';
+  {
+    const S = await launch(EXT, 'prof-A0');
+    try {
+      await makeIdentity(S, 'Ada');
+      const st = await S.call('pq.state');
+      note('A0: pq.state of a new identity in the package as built: ' + JSON.stringify(st).slice(0, 300));
+      check('pq.state of a new identity in the package as built: shown, has keys, this device can sign', st.ok && st.r.show === true && st.r.hasKeys === true && st.r.thisDeviceCanSign === true && st.r.version === 1, st);
+      await S.openSettings();
+      await S.toSecurity();
+      await sleep(2500);
+      const s = await S.shown();
+      check('the Security tab draws the Quantum-safe keys section for it', s.tab === 'security' && s.words.some((w) => /Quantum-safe|quantum-safe/.test(w)), s.words.slice(0, 20));
+      await S.shot('A0-security');
+    } finally { await S.ctx.close(); }
+  }
+
+  // ================================================================== A: the switch off (a copy)
   phase = 'A';
   {
-    const S = await launch(EXT, 'prof-A');
+    const S = await launch(dirA, 'prof-A');
     try {
       const did = await makeIdentity(S, 'Ada');
-      note('A: package as built, ' + EXT);
+      note('A: copy with the switch off, ' + dirA);
       const st = await S.call('pq.state');
       check('pq.state says the switch is off: nothing to show, nothing to press', st.ok && st.r.show === false && st.r.act === null && st.r.prompts === 0 && st.r.hasKeys === false, st);
       check('pq.state gives words, versions and yes or no only (no DID, key or event)', st.ok && Object.keys(st.r).sort().join() === 'act,allUsed,hasKeys,mailVersion,prompts,severalPasskeys,show,thisDeviceCanSign,version' && !/did:keo|keo:[A-Za-z0-9_-]{20,}/.test(JSON.stringify(st.r)), st);

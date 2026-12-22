@@ -35,7 +35,8 @@
   // of the commit before the mail key). It is a constant only so that a test can make an identity the way an older build did (a copy of
   // the package with it false), to test publishing the first key. Never a parameter: nothing a world sends may decide it.
   var MAIL_KEY_IN_INCEPTION = true;
-  // POST-QUANTUM SIGNATURES, THE PRODUCING HALF (pq-format.md; keo-pq.js is the format, keo-did.js and the other readers already CHECK it). OFF in every build.
+  // POST-QUANTUM SIGNATURES, THE PRODUCING HALF (pq-format.md; keo-pq.js is the format, keo-did.js and the other readers already CHECK it). ON since the owner's
+  // say of 2026-12-22 (it shipped off until then); the conditions below were met first.
   // On, this page (a) gives every NEW identity post-quantum keys in its inception, (b) can publish `set-pq` for an existing one (publishPq, a hard break for
   // any build that does not know the event), (c) signs sessions, statements, proofs, dials, cards and wiki edits of an identity that has keys with them.
   // (c) works whatever the switch says: it only uses keys an identity already has, and an identity made by this page with the switch off has none.
@@ -43,7 +44,7 @@
   // that VERIFIES (slice 2), a host that can recover its owner exists (prod-ready.md item 4), and the link, restore and backup flows work for such an
   // identity (they do, since the slice after this one: they use only keys the identity already has, so they work whatever this switch says). Never a
   // parameter: nothing a world sends may decide it. A test turns it on in a scratch copy.
-  var PQ_PRODUCE_ENABLED = false;
+  var PQ_PRODUCE_ENABLED = true;
 
   // ---- storage: one record per identity, keyed by DID --------------------------------------------------------------
   function openDb() {

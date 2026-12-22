@@ -47,7 +47,7 @@ function check(name, ok, detail) { results[name] = { ok: !!ok, detail }; say((ok
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const bytesOf = (b64) => Buffer.from(kdN.unb64u(b64));
 
-const FLIP = ['var PQ_PRODUCE_ENABLED = false;', 'var PQ_PRODUCE_ENABLED = false; window.__pqSwitch = function (on) { PQ_PRODUCE_ENABLED = !!on; };'];
+const FLIP = ['var PQ_PRODUCE_ENABLED = true;', 'var PQ_PRODUCE_ENABLED = false; window.__pqSwitch = function (on) { PQ_PRODUCE_ENABLED = !!on; };'];
 function makeCopy(src, dst) {
   fs.rmSync(dst, { recursive: true, force: true });
   fs.cpSync(src, dst, { recursive: true });

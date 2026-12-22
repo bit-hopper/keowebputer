@@ -45,7 +45,7 @@ const results = {};
 function check(name, ok, detail) { results[name] = { ok: !!ok, detail }; say((ok ? 'PASS ' : 'FAIL ') + name + (detail !== undefined && !ok ? '  -> ' + JSON.stringify(detail).slice(0, 700) : '')); }
 const bytesOf = (b64) => Buffer.from(kdN.unb64u(b64));
 
-const FLIP = ['var PQ_PRODUCE_ENABLED = false;', 'var PQ_PRODUCE_ENABLED = false; window.__pqSwitch = function (on) { PQ_PRODUCE_ENABLED = !!on; };'];
+const FLIP = ['var PQ_PRODUCE_ENABLED = true;', 'var PQ_PRODUCE_ENABLED = false; window.__pqSwitch = function (on) { PQ_PRODUCE_ENABLED = !!on; };'];
 function makeCopy(src, dst) {
   fs.rmSync(dst, { recursive: true, force: true });
   fs.cpSync(src, dst, { recursive: true });
@@ -132,7 +132,7 @@ async function cardCheck(side, label, origin) {
   const same = (dir, f) => fs.readFileSync(path.join(dir, f)).equals(fs.readFileSync(path.join(REPO, 'shell', f)));
   check('(setup) both packages hold keo-identity.js, keo-backup.js and keo-enroll.js as the repository\'s (so the working tree is what runs); A\'s copy differs in the switch line only', ['keo-backup.js', 'keo-enroll.js'].every((f) => same(EXT, f) && same(EXT_B, f)) && same(EXT, 'keo-identity.js') && same(EXT_B, 'keo-identity.js'));
   check('(setup) the two sides are two different origins', ORIGIN_A !== ORIGIN_B, { ORIGIN_A, ORIGIN_B });
-  check('(setup) side B is the package as it ships: the post-quantum switch is OFF and no setter exists', /var PQ_PRODUCE_ENABLED = false;/.test(fs.readFileSync(path.join(EXT_B, 'keo-identity.js'), 'utf8')) && !/__pqSwitch/.test(fs.readFileSync(path.join(EXT_B, 'keo-identity.js'), 'utf8')));
+  check('(setup) side B is the package as it ships: the post-quantum switch is ON and no setter exists', /var PQ_PRODUCE_ENABLED = true;/.test(fs.readFileSync(path.join(EXT_B, 'keo-identity.js'), 'utf8')) && !/__pqSwitch/.test(fs.readFileSync(path.join(EXT_B, 'keo-identity.js'), 'utf8')));
   say('side A: ' + ORIGIN_A + ' (copy with the setter)   side B: ' + ORIGIN_B + ' (as shipped)' + (virtual ? '   [KEO_VIRTUAL=1: a DRY RUN with virtual authenticators, NOT the real run]' : ''));
   if (!virtual) say('Have the OS passkey prompt ready. About ten approvals are coming; each is announced first. Do not touch the browser windows.');
   if (Object.values(results).some((r) => !r.ok)) { say('Stopping: the setup is wrong.'); process.exit(1); }

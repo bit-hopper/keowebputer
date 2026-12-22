@@ -2,10 +2,11 @@
 // publishPq, publishMailKey, devicePq, the session's sealed key; the five places that send a signed message; shell/keo-wiki.js and keo-cxwrite.js copying the
 // own log with its attestation). The format and the verifiers are tested elsewhere (test:pq, test:pqverify, keo-pqverify-wire-test.js); this is what only a
 // real extension page, a passkey ceremony and a real host can show.
-// Usage: [KEO_HEADLESS=1] node tests/keo-pqproduce-wire-test.js <repo root> <package folder, built as it is: the switch OFF> <work dir> <keo-server folder>
+// Usage: [KEO_HEADLESS=1] node tests/keo-pqproduce-wire-test.js <repo root> <package folder, built as it is: the switch ON since 2026-12-22> <work dir> <keo-server folder>
 //        (headed unless KEO_HEADLESS=1; use a FRESH work dir each run)
 // Parts, each a browser with the package loaded and a virtual authenticator with PRF (a virtual one proves nothing about prompts or focus):
-//   A  the package as built (switch OFF): nothing is produced. An identity has no post-quantum member of any kind, publishing is refused with no passkey asked,
+//   A0 the package AS BUILT (the switch is ON since the owner's say of 2026-12-22): a new identity carries its keys, `pqState` says so, signing in asks two prompts.
+//   A  a COPY with the switch OFF (how the build shipped until then; the test edits one line): nothing is produced. An identity has no post-quantum member of any kind, publishing is refused with no passkey asked,
 //      a card has no `pq`, sign-in asks ONE prompt. The identity is kept for part C.
 //   B  a copy with the switch ON (the test edits one line and checks the edit was made): a NEW identity carries its keys in its inception and its attestation,
 //      checked by the shell's own readers, by Node's run of the same code AND by tests/pq-byhand.js (a second hand-written implementation of the written
@@ -44,8 +45,9 @@ const call = (page, fn, arg) => page.evaluate(async ([src, a]) => {
 const FLAGS = {
   // `pq`: on from the start. `pqHook`: off, with a setter the test calls (window.__pqSwitch) so that one browser, one virtual authenticator and one
   // profile can make an identity WITHOUT keys and then turn the switch on (a virtual authenticator forgets its passkeys when the browser closes).
-  pq: ['var PQ_PRODUCE_ENABLED = false;', 'var PQ_PRODUCE_ENABLED = true;'],
-  pqHook: ['var PQ_PRODUCE_ENABLED = false;', 'var PQ_PRODUCE_ENABLED = false; window.__pqSwitch = function (on) { PQ_PRODUCE_ENABLED = !!on; };'],
+  // The package as built has the switch ON (2026-12-22); every copy starts from that line. `pqOff` is the old shipped state.
+  pqOff: ['var PQ_PRODUCE_ENABLED = true;', 'var PQ_PRODUCE_ENABLED = false;'],
+  pqHook: ['var PQ_PRODUCE_ENABLED = true;', 'var PQ_PRODUCE_ENABLED = false; window.__pqSwitch = function (on) { PQ_PRODUCE_ENABLED = !!on; };'],
   mailPublish: ['var MAIL_KEY_PUBLISH_ENABLED = false;', 'var MAIL_KEY_PUBLISH_ENABLED = true;'],
   mailInception: ['var MAIL_KEY_IN_INCEPTION = true;', 'var MAIL_KEY_IN_INCEPTION = false;']
 };
@@ -152,7 +154,9 @@ function byhandChecks(log, did, rawSecret, label) {
   const ID = idOfPackage(EXT);
   const ON = path.join(WORK, 'pkg-hook'), ON2 = path.join(WORK, 'pkg-on-nomail');
   fs.cpSync(EXT, ON, { recursive: true }); flip(ON, ['pqHook']);
-  fs.cpSync(EXT, ON2, { recursive: true }); flip(ON2, ['pq', 'mailPublish', 'mailInception']);
+  fs.cpSync(EXT, ON2, { recursive: true }); flip(ON2, ['mailPublish', 'mailInception']);
+  const OFF = path.join(WORK, 'pkg-off');
+  fs.cpSync(EXT, OFF, { recursive: true }); flip(OFF, ['pqOff']);
   const ON3 = path.join(WORK, 'pkg-both');
   fs.cpSync(EXT, ON3, { recursive: true }); flip(ON3, ['pqHook', 'mailPublish', 'mailInception']);
   note('copies: ' + ON + ' (switch off at load, turned on by the test through a setter it adds), ' + ON2 + ' (switch on, mail key out of the inception and publishing on)');
@@ -160,10 +164,36 @@ function byhandChecks(log, did, rawSecret, label) {
   let createPromptsA = null;
 
   try {
-    // ================================================================== A: the package as built
+    // ================================================================== A0: the package as built (the switch is ON)
+    phase = 'A0';
+    {
+      const A0 = await launch(EXT, 'profile-a0');
+      try {
+        await A0.page.goto(`chrome-extension://${ID}/start.html#guest`);
+        await sleep(3000);
+        await A0.page.evaluate(installHelpers);
+        check('the shipped file has the switch ON and no setter', /var PQ_PRODUCE_ENABLED = true;/.test(fs.readFileSync(path.join(EXT, 'keo-identity.js'), 'utf8')) && !(await A0.page.evaluate(() => typeof window.__pqSwitch === 'function')));
+        const made = await call(A0.page, () => window.keoIdentity.create({ label: 'Pq A0' }));
+        check('an identity made by the package as built is made and signed in', made.ok && /^did:keo:/.test(made.r.did) && made.r.session, made);
+        const rec = made.ok ? (await call(A0.page, (d) => window.__t.idbGet(d), made.r.did)).r : null, log = rec ? logOfRec(rec) : null;
+        check('it carries post-quantum keys in its inception, a possession proof and an attestation of seq 0', !!log && !!log.inception.state.pq && log.inception.state.devices.every((d) => typeof d.pq === 'string') && !!log.sigs.pq && !!log.pqHead && log.pqHead.seq === 0, log && Object.keys(log));
+        const ps = await call(A0.page, () => window.keoIdentity.pqState());
+        check('pqState says: switched on, has keys, this device can sign, nothing left to publish', ps.ok && ps.r.switchedOn === true && ps.r.hasKeys === true && ps.r.thisDeviceCanSign === true && ps.r.canPublish === false, ps);
+        await call(A0.page, () => window.keoIdentity.signOut());
+        const sA = await A0.signCount();
+        const si = await call(A0.page, (d) => window.keoIdentity.signIn({ did: d }), made.r && made.r.did);
+        check('signing in asks TWO passkey prompts and the post-quantum key is usable', si.ok && (await A0.signCount()) - sA === 2 && si.r.pq && si.r.pq.ok === true, si.ok ? [(await A0.signCount()) - sA, si.r.pq] : si);
+        const card = await call(A0.page, async () => window.keoCards.exportText());
+        const cm = card.ok ? helloN.cardFromText(card.r) : null;
+        const cv = card.ok ? await helloN.verifyCard(cm, { audience: 'chrome-extension://' + ID, pin: async () => ({ status: 'new' }) }) : null;
+        check('a card from it carries `pq` and is accepted by Node\'s reader', card.ok && !!cm.pq && cv.ok === true, [card.e, cv && cv.error]);
+      } finally { await A0.ctx.close(); }
+    }
+
+    // ================================================================== A: a copy with the switch OFF (how the build shipped until 2026-12-22)
     phase = 'A';
     {
-      const A = await launch(EXT, 'profile-a');
+      const A = await launch(OFF, 'profile-a');
       try {
         await A.page.goto(`chrome-extension://${ID}/start.html#guest`);
         await sleep(3000);

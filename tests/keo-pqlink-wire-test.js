@@ -2,18 +2,18 @@
 // exportBackup, backupPreview, importBackup; shell/keo-backup.js version 2; shell/keo-enroll.js), through the real functions, in real built packages with virtual
 // authenticators that have PRF. Before this work all three REFUSED such an identity (`refusePq`); the format and the verifiers are tested elsewhere (test:pq,
 // test:pqverify, test:backup, keo-pqverify-wire-test.js, keo-pqproduce-wire-test.js). This is what only a real page and a passkey ceremony can show.
-// Usage: [KEO_HEADLESS=1] node tests/keo-pqlink-wire-test.js <repo root> <package folder, built as it is: the switch OFF> <work dir>
+// Usage: [KEO_HEADLESS=1] node tests/keo-pqlink-wire-test.js <repo root> <package folder, built as it is: the switch ON since 2026-12-22> <work dir>
 //        (headed unless KEO_HEADLESS=1; use a FRESH work dir each run; keep the path short)
 // Two origins: A is a COPY of the package with the producing switch turned on by a setter the test calls (an identity can only be MADE with keys that way) and two
 // fault hooks (`window.__fault`, off unless the test sets them: a device that lists the wrong commitment, an identity whose log names a key its secret does not make);
-// B is a second package built here under a throwaway key (another origin, another passkey address) with the switch OFF, as shipped: link, backup and restore do not
+// B is a second package built here under a throwaway key (another origin, another passkey address) with the switch ON, as shipped: link, backup and restore do not
 // need the switch, because they use only keys an identity already has, and B shows that.
 //   1. link A -> B: before the real grant, the old side refuses in words (a request that asked for no protection against a future computer, a record that lost its
 //      attestation, a secret that is not the one the identity's key was made from); the grant costs TWO prompts, lists the new device with its commitment and carries the
 //      attestation of the log's new end; the new side refuses a damaged grant before its passkey is asked (no attestation, one of an earlier point, a bad signature, no
 //      commitment); the real completion keeps a record that three readers accept (the page's, Node's and a hand-written one), derives the same keys from the same secret,
 //      signs with the new device's key; the old side refuses a finished-code with no or a wrong attestation and keeps its log, then takes the right one.
-//   2. backup and restore on B (switch off): the file is version 2 with the attestation; the reader refuses the file without it, with an old one or with a damaged
+//   2. backup and restore on B (switch on, as shipped): the file is version 2 with the attestation; the reader refuses the file without it, with an old one or with a damaged
 //      one, before a prompt; a restore costs two prompts, lists the new device with its commitment and attests the new end; the restored identity signs in and signs;
 //      with the passkey gone it is refused in words naming the step.
 //   3. backup and restore on A of an identity made with keys, and of one that published them later (`set-pq`).
@@ -46,7 +46,7 @@ const bytesOf = (b64) => Buffer.from(kdN.unb64u(b64));
 
 // the lines the test turns over in COPIES; each must be there exactly once
 const FLAGS = {
-  pqHook: ['var PQ_PRODUCE_ENABLED = false;', 'var PQ_PRODUCE_ENABLED = false; window.__pqSwitch = function (on) { PQ_PRODUCE_ENABLED = !!on; };'],
+  pqHook: ['var PQ_PRODUCE_ENABLED = true;', 'var PQ_PRODUCE_ENABLED = false; window.__pqSwitch = function (on) { PQ_PRODUCE_ENABLED = !!on; };'],
   // an identity whose log names a post-quantum key that its secret does not make (a fault that nothing but this key's own signatures could show)
   createKey: ['pqAuth = await window.keoPq.authorityKeyPair(secret, 1);',
     'pqAuth = await window.keoPq.authorityKeyPair(window.__fault && window.__fault.createKey ? await crypto.subtle.generateKey({ name: \'HMAC\', hash: \'SHA-256\', length: 256 }, true, [\'sign\']) : secret, 1);'],
@@ -155,8 +155,8 @@ const flipBit = (head) => { const h = clone(head), s = kdN.unb64u(h.sig); s[10] 
   check('(setup) the two packages are two different origins', ID_A !== ID_B);
   const srcB = fs.readFileSync(path.join(EXT_B, 'keo-identity.js'), 'utf8');
   check('the dialog that takes the finished code hands its attestation to the identity (a source-text check: the dialog is not driven here, the identity\'s own accept is)', /enrollAccept\(\{[^}]*pqHead: done\.pqHead/.test(fs.readFileSync(path.join(EXT_B, 'keo-enroll.js'), 'utf8')));
-  check('the switch ships OFF in the package built as it is, and `refusePq` is gone from it', /var PQ_PRODUCE_ENABLED = false;/.test(srcB) && !/refusePq/.test(srcB));
-  note('copy with the setter and the two fault hooks: ' + HOOK + '; second origin (switch off, as built): ' + EXT_B);
+  check('the switch ships ON in the package built as it is, and `refusePq` is gone from it', /var PQ_PRODUCE_ENABLED = true;/.test(srcB) && !/refusePq/.test(srcB));
+  note('copy with the setter and the two fault hooks: ' + HOOK + '; second origin (switch on, as built): ' + EXT_B);
 
   const A = await launch(HOOK, 'profile-a'), B = await launch(EXT_B, 'profile-b');
   let DID = null, RAWA = null, GRANT = null, REQ = null, BACKUP_B = null;
@@ -251,12 +251,12 @@ const flipBit = (head) => { const h = clone(head), s = kdN.unb64u(h.sig); s[10] 
     await refuseComplete('a grant that lists the new device with no post-quantum commitment', (g) => { delete g.event.add.device.pq; }, /no usable post-quantum key/);
     await refuseComplete('a grant that lists the new device with a commitment that is not one', (g) => { g.event.add.device.pq = 'AAAA'; }, /no usable post-quantum key/);
 
-    // -- the real completion, on the package as built (switch off)
+    // -- the real completion, on the package as built (switch on)
     const sB1 = await B.signCount();
     const done = await call(B.page, (a) => window.keoIdentity.enrollComplete(a), { grant: GRANT, confirm: wordsDid });
     const completePrompts = (await B.signCount()) - sB1;
     note('MEASURED (virtual authenticator, one run): completing the link on the new device moved its sign counter by ' + completePrompts);
-    check('complete: the new device, whose switch is OFF, takes the identity with ONE passkey prompt and says what it did', done.ok && completePrompts === 1 && done.r.did === DID && done.r.session && done.r.done && done.r.done.did === DID, [done.ok ? 'ok' : done.err, completePrompts]);
+    check('complete: the new device, whose switch is on as shipped, takes the identity with ONE passkey prompt and says what it did', done.ok && completePrompts === 1 && done.r.did === DID && done.r.session && done.r.done && done.r.done.did === DID, [done.ok ? 'ok' : done.err, completePrompts]);
     check('complete: the finished code carries the attestation back (the same one the grant held)', done.ok && JSON.stringify(done.r.done.pqHead) === JSON.stringify(GRANT.pqHead) && done.r.done.events.length === 1, done.ok && Object.keys(done.r.done));
     const recB = (await call(B.page, (d) => window.__t.idbGet(d), DID)).r, logB = recB ? logOfRec(recB) : null;
     check('complete: the new record keeps the attestation beside the log (one event) and a record of the new device\'s own', !!recB && JSON.stringify(recB.pqHead) === JSON.stringify(GRANT.pqHead) && recB.events.length === 1 && recB.deviceKey && recB.credentialId === REQ.request.key.id);
@@ -268,7 +268,7 @@ const flipBit = (head) => { const h = clone(head), s = kdN.unb64u(h.sig); s[10] 
     const bh = byhand(logB, DID, RAWB);
     check('complete: the hand-written reader finds the authority key and BOTH devices\' commitments equal to what the secret derives, and the attestation of the new end verifying', bh.keyEqualsDerived && bh.commitmentsEqualDerived && bh.devices === 2 && bh.headVerifies, bh);
     const ps = await call(B.page, () => window.keoIdentity.pqState());
-    check('complete: the new device can sign with its post-quantum key at once (the session holds it) although the switch is OFF here', ps.ok && ps.r.hasKeys === true && ps.r.switchedOn === false && ps.r.thisDeviceCanSign === true, ps);
+    check('complete: the new device can sign with its post-quantum key at once (the session holds it), with the switch on as shipped', ps.ok && ps.r.hasKeys === true && ps.r.switchedOn === true && ps.r.thisDeviceCanSign === true, ps);
     const dsig = await call(B.page, async (d) => window.keoIdentity.devicePq(new Uint8Array([4, 5, 6]), d, 'statement'), DID);
     const devKey = H2.keypair(H2.deviceSeed(Buffer.from(RAWB), 1, REQ.request.device.id)).pk;
     check('complete: its signature is by the key the log commits to for THIS device (hand-written reader)', dsig.ok && dsig.r.key === H2.b64(devKey) && H2.verify('statement', Buffer.from([4, 5, 6]), bytesOf(dsig.r.sig), devKey), dsig);
@@ -307,7 +307,7 @@ const flipBit = (head) => { const h = clone(head), s = kdN.unb64u(h.sig); s[10] 
       if (cm) { const noPq = clone(cm); delete noPq.pq; const r1 = await helloN.verifyCard(noPq, { audience: 'chrome-extension://' + ID_B, pin: async () => ({ status: 'new' }) }); check('(control) the same card without the post-quantum signature is refused', !r1.ok && /post-quantum/i.test(r1.error), r1); }
     }
 
-    // ================================================================== 2. BACKUP and RESTORE on B (switch off)
+    // ================================================================== 2. BACKUP and RESTORE on B (switch on)
     phase = 'restore-b';
     const ex = await call(B.page, (d) => window.keoIdentity.exportBackup({ did: d }), DID);
     check('backup: the file of the linked identity is made with no passkey asked and the reader in the page accepts it', ex.ok && ex.r.events === 1 && /^keo-identity-/.test(ex.r.name), ex);
@@ -337,7 +337,7 @@ const flipBit = (head) => { const h = clone(head), s = kdN.unb64u(h.sig); s[10] 
     const rs = await call(B.page, (t) => window.keoIdentity.importBackup({ text: t }), BACKUP_B);
     const restorePrompts = (await B.signCount()) - sR1;
     note('MEASURED (virtual authenticator, one run): restoring an identity WITH post-quantum keys moved the sign counter by ' + restorePrompts);
-    check('restore: the file of a post-quantum identity is restored on the package as built (switch OFF) with TWO passkey prompts', rs.ok && rs.r.restored === true && restorePrompts === 2 && rs.r.events === 2, [rs.ok ? 'ok' : rs.err, restorePrompts]);
+    check('restore: the file of a post-quantum identity is restored on the package as built (switch on) with TWO passkey prompts', rs.ok && rs.r.restored === true && restorePrompts === 2 && rs.r.events === 2, [rs.ok ? 'ok' : rs.err, restorePrompts]);
     const recR = (await call(B.page, (d) => window.__t.idbGet(d), DID)).r, logR = recR ? logOfRec(recR) : null;
     const nodeR = logR ? await kdN.verifyCurrent(logR, DID) : null;
     check('restore: the restored record verifies as the present state (Node), has three devices (the old ones stay listed, a NEW one is added) and an attestation of seq 2', !!nodeR && nodeR.ok && nodeR.state.devices.length === 3 && recR.pqHead.seq === 2 && recR.events.length === 2 && recR.events[1].event.type === 'add-device', nodeR && nodeR.error);
