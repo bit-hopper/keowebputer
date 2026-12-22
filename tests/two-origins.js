@@ -37,4 +37,19 @@ async function launch(chromium, dir, profile, WORK) {
   return { ctx, page };
 }
 
-module.exports = { idOfPackage, buildSecond, launch };
+// A copy of a package with the post-quantum switch turned OFF, for the tests of how a CLASSICAL identity (one made before the switch was on, or on a build without
+// it) is backed up, restored and linked. The shipped build has the switch ON since 2026-12-22, so a new identity there carries keys and costs two prompts where a
+// classical one costs one; the post-quantum paths are tested by keo-pqlink-wire-test.js and keo-pqproduce-wire-test.js. The copy keeps the extension id (same
+// manifest and key), so it is the same origin. The line must be there exactly once. `asBuilt` says what the repository's keo-identity.js becomes in the copy
+// (for a test that compares the package with the repository: only that one line may differ).
+function classicalCopy(src, work, name) {
+  const dir = path.join(work, name || 'pkg-classical');
+  fs.cpSync(src, dir, { recursive: true });
+  const on = 'var PQ_PRODUCE_ENABLED = true;', off = 'var PQ_PRODUCE_ENABLED = false;';
+  const f = path.join(dir, 'keo-identity.js'), s = fs.readFileSync(f, 'utf8');
+  if (s.split(on).length !== 2) throw new Error('the line "' + on + '" is not in keo-identity.js exactly once');
+  fs.writeFileSync(f, s.replace(on, off));
+  return { dir, asBuilt: (text) => String(text).replace(on, off) };
+}
+
+module.exports = { idOfPackage, buildSecond, launch, classicalCopy };

@@ -234,7 +234,9 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     check('the host holds it: one entry, one member, open', !!s && s.seq === 1 && s.members === 1 && eq(s.policy, { join: 'open' }), s);
     check('exactly one event was posted, to the events route of that name', eq(posts().map((x) => x.replace(origin, '')), ['POST /c/garden/events']), posts());
     note('passkey assertions asked for the plain constellation: ' + prompts1);
-    check('the authenticator was asked once (the certificate that names this host)', prompts1 === 1, prompts1);
+    // an identity with post-quantum keys makes the host certificate in two prompts (the first unlocks the secret): the count follows the identity
+    const wantCert = ((await inPage(page, () => window.keoIdentity.pqState())).r || {}).hasKeys ? 2 : 1;
+    check('the authenticator was asked once, or twice for an identity with post-quantum keys (the certificate that names this host)', prompts1 === wantCert, [prompts1, wantCert]);
     let nodeR = await readNode('garden');
     check('a second reader (Node) reads the log: the page\'s identity is the owner and nothing is disputed', nodeR.info().members[DID] && nodeR.info().members[DID].role === 'owner' && nodeR.info().disputed.length === 0, nodeR.info().members);
     let view = await freshView();

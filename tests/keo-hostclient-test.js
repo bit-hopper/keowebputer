@@ -216,12 +216,14 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     r = await claimIn(page, { name: 'alice', host: H.host, via: 'log' });
     check('a certificate kind that is not known is refused before anything is sent', !r.ok && /not known/.test(r.e) && await signCount() === s0 && outside.length === req0, r);
 
+    // an identity with post-quantum keys spends two passkey prompts on a certificate for a host (the first unlocks the secret) and on a sign-in; a classical one spends one
+    const certPrompts = async () => (((await inPage(page, () => window.keoIdentity.pqState())).r || {}).hasKeys ? 2 : 1);
     // the claim
     s0 = await signCount(); const t0 = Date.now();
     r = await claimIn(page, { name: 'Alice ', host: H.host.toUpperCase() });
     const prompts1 = (await signCount()) - s0;
     check('a claim is made (a name typed with capitals and a space is read as alice, the host in lower case)', r.ok && r.r.address === 'alice@' + H.host && r.r.did === DID1 && r.r.status === 'active' && r.r.seq === 1, r);
-    check('exactly ONE passkey prompt was spent on it', prompts1 === 1, prompts1);
+    check('exactly ONE passkey prompt was spent on it (two for an identity with post-quantum keys)', prompts1 === await certPrompts(), prompts1);
     note('claim with a passkey prompt (virtual authenticator, headless, loopback): ' + (Date.now() - t0) + ' ms, one run');
     check('the shell page asked only the host it was told to (loopback port of that host)', outside.length > 0 && outside.every((x) => new RegExp('^(GET|POST|OPTIONS) http://localhost:' + H.port + '/').test(x)), outside);
     const stored = H.store.handle('alice');
@@ -257,7 +259,7 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     s0 = await signCount();
     r = await claimIn(page, { name: 'alice', host: H2.host });
     check('the same identity claims the same name on a second host', r.ok && r.r.address === 'alice@' + H2.host && r.r.did === DID1, r);
-    check('...which costs one more prompt (a certificate is made for each host)', (await signCount()) - s0 === 1);
+    check('...which costs one more claim\'s prompts (a certificate is made for each host)', (await signCount()) - s0 === await certPrompts());
     const pub2 = await (await fetch(H2.url + '/.well-known/keo/id/alice')).json();
     check('...and that certificate names the second host and not the first', pub2.record.claim.bundle.cert.aud === H2.origin && pub2.record.claim.bundle.cert.aud !== H.origin, pub2.record.claim.bundle.cert.aud);
     check('...the second host\'s record verifies under the second host\'s key', (await handles.verifyRecord(pub2.record, { host: H2.host, name: 'alice', hostKeyZ32: H2.hostKey.publicZ32, now: Date.now() })).ok);
@@ -271,10 +273,14 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
       const kd = window.keoDid, enc = new TextEncoder(), proof = await window.keoIdentity.deviceProof(), did = proof.did;
       let cert = a.cert === 'session' ? proof.cert : await window.keoIdentity.hostCertificate({ did: did, origin: a.certFor });
       const bundle = { did: did, inception: proof.inception, inceptionSigs: proof.sigs, events: proof.events || [], cert: cert };
+      if (proof.pqHead !== undefined) bundle.pqHead = proof.pqHead;
       const hello = { v: 1, purpose: 'keo-host-claim', aud: a.aud, nonce: kd.b64u(crypto.getRandomValues(new Uint8Array(16))), time: new Date().toISOString(), did: did,
         bundle: kd.b64u(await kd.sha256(enc.encode(kd.canonicalJson(bundle)))), name: a.name };
-      const sig = await window.keoIdentity.signWithDevice(enc.encode(kd.canonicalJson(hello)), did);
-      const res = await fetch(a.url + '/handles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ msg: { hello: hello, sig: sig }, bundle: bundle }) });
+      const signed = enc.encode(kd.canonicalJson(hello));
+      const sig = await window.keoIdentity.signWithDevice(signed, did);
+      const pq = await window.keoIdentity.devicePq(signed, did, 'statement');   // null for an identity without keys
+      const msg = { hello: hello, sig: sig }; if (pq) msg.pq = pq;
+      const res = await fetch(a.url + '/handles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ msg: msg, bundle: bundle }) });
       return { status: res.status, body: await res.json(), certAud: cert.aud };
     }, a);
     s0 = await signCount();
@@ -301,7 +307,7 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     // a claim now, so that the page holds a certificate for host one when the session ends (the reload above emptied what it held)
     s0 = await signCount();
     r = await claimIn(page, { name: 'alice', host: H.host });
-    check('(setup) a claim after the reload asks the passkey once and the page now holds a certificate for host one', r.ok && r.r.seq === 2 && (await signCount()) - s0 === 1, r);
+    check('(setup) a claim after the reload asks the passkey once and the page now holds a certificate for host one', r.ok && r.r.seq === 2 && (await signCount()) - s0 === await certPrompts(), r);
     s0 = await signCount();
     r = await claimIn(page, { name: 'alice', host: H.host });
     check('(setup) a second claim in the same session spends no prompt (the control for the check after sign-in)', r.ok && r.r.seq === 3 && (await signCount()) === s0, r);
@@ -310,12 +316,12 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     check('signed out, the names cannot be read', !r.ok && /Sign in/.test(r.e), r);
     s0 = await signCount();
     r = await inPage(page, (d) => window.keoIdentity.signIn({ did: d }).then((x) => x.session.did), DID1);
-    check('signing in again (one prompt)', r.ok && r.r === DID1 && (await signCount()) - s0 === 1, r);
+    check('signing in again (one prompt, two for an identity with post-quantum keys)', r.ok && r.r === DID1 && (await signCount()) - s0 === await certPrompts(), r);
     r = await inPage(page, () => window.keoHostClient.records());
     check('...brings the names back', r.ok && r.r.length === 2, r);
     s0 = await signCount();
     r = await claimIn(page, { name: 'alice', host: H.host });
-    check('the certificate for a host is NOT kept across a sign-in: the next claim asks the passkey again', r.ok && r.r.seq === 4 && (await signCount()) - s0 === 1, r);
+    check('the certificate for a host is NOT kept across a sign-in: the next claim asks the passkey again', r.ok && r.r.seq === 4 && (await signCount()) - s0 === await certPrompts(), r);
 
     // ============================================================ D
     phase = 'D';
@@ -328,14 +334,24 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     r = await claimIn(page, { name: 'alice', host: H.host });
     check('a second identity claiming the same name is refused by the host: "That name is taken."', !r.ok && r.status === 409 && /name is taken/i.test(r.e), r);
     check('...the host\'s record of the name is untouched, still identity one\'s', JSON.stringify(H.store.handle('alice')) === before && H.store.handle('alice').did === DID1);
-    check('...it cost the one prompt for its certificate and nothing was kept', (await signCount()) - s0 === 1 && (await inPage(page, () => window.keoHostClient.records())).r.length === 0);
+    check('...it cost the prompt(s) for its certificate and nothing was kept', (await signCount()) - s0 === await certPrompts() && (await inPage(page, () => window.keoHostClient.records())).r.length === 0);
     await inPage(page, () => window.keoHostClient.reset());
     s0 = await signCount();
-    r = await claimIn(page, { name: 'bobby', host: H.host, via: 'inception' });
-    check('an identity made a moment ago claims a name with NO passkey prompt (the certificate of its first session)', r.ok && r.r.address === 'bobby@' + H.host && r.r.did === DID2 && (await signCount()) === s0, r);
+    const hasKeys2 = ((await inPage(page, () => window.keoIdentity.pqState())).r || {}).hasKeys === true;
+    if (hasKeys2) {
+      // an identity with post-quantum keys cannot use the certificate of its first session (it has no post-quantum half, made with no passkey): refused in words with no prompt, then the claim by the passkey
+      r = await claimIn(page, { name: 'bobby', host: H.host, via: 'inception' });
+      check('an identity with post-quantum keys is refused the certificate of its first session, in words, with NO passkey prompt', !r.ok && /post-quantum keys, so a host needs its passkey/.test(r.e) && (await signCount()) === s0, r);
+      r = await claimIn(page, { name: 'bobby', host: H.host });
+      check('...and claims the name by its passkey (two prompts) instead', r.ok && r.r.address === 'bobby@' + H.host && r.r.did === DID2 && (await signCount()) - s0 === 2, r);
+    } else {
+      r = await claimIn(page, { name: 'bobby', host: H.host, via: 'inception' });
+      check('an identity made a moment ago claims a name with NO passkey prompt (the certificate of its first session)', r.ok && r.r.address === 'bobby@' + H.host && r.r.did === DID2 && (await signCount()) === s0, r);
+    }
     const pubB = await (await fetch(H.url + '/.well-known/keo/id/bobby')).json();
     const cb = pubB.record.claim.bundle.cert;
-    check('...its certificate names the host, says it is of the inception, carries no passkey signature and ends within the first 12.5 hours', cb.via === 'inception' && cb.aud === H.origin && cb.assertion === undefined && Date.parse(cb.exp) - Date.parse(pubB.record.claim.bundle.inception.time) <= 12.5 * 3600 * 1000, cb);
+    if (hasKeys2) check('...its certificate names the host, carries the passkey signature and a post-quantum half, and ends within the first 12.5 hours', cb.aud === H.origin && cb.assertion !== undefined && !!cb.pq && Date.parse(cb.exp) - Date.parse(pubB.record.claim.bundle.inception.time) <= 12.5 * 3600 * 1000, cb);
+    else check('...its certificate names the host, says it is of the inception, carries no passkey signature and ends within the first 12.5 hours', cb.via === 'inception' && cb.aud === H.origin && cb.assertion === undefined && Date.parse(cb.exp) - Date.parse(pubB.record.claim.bundle.inception.time) <= 12.5 * 3600 * 1000, cb);
     check('...and the host\'s record of it verifies under the host key', (await handles.verifyRecord(pubB.record, { host: H.host, name: 'bobby', hostKeyZ32: H.hostKey.publicZ32, now: Date.now() })).ok);
     check('the host now holds two names for two identities', H.store.handle('alice').did === DID1 && H.store.handle('bobby').did === DID2);
 
@@ -456,7 +472,7 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     await click(true);
     r = await pending2;
     check('Claim: the name is claimed on that host', r.ok && r.r.address === 'carl@' + H3.host && r.r.did === DID2 && H3.store.handle('carl') && H3.store.handle('carl').did === DID2, r);
-    check('the world asked for the no-prompt certificate and did NOT get it: a passkey prompt was spent and the certificate carries its signature', (await signCount()) - s0 === 1
+    check('the world asked for the no-prompt certificate and did NOT get it: a passkey prompt was spent (two with post-quantum keys) and the certificate carries its signature', (await signCount()) - s0 === (((await inPage(page, () => window.keoIdentity.pqState())).r || {}).hasKeys ? 2 : 1)
       && !!(await (await fetch(H3.url + '/.well-known/keo/id/carl')).json()).record.claim.bundle.cert.assertion);
     check('the answer the world gets is the public summary only (no key, no certificate, no log)', r.ok && JSON.stringify(Object.keys(r.r).sort()) === '["address","did","host","keptAt","name","seq","status","time"]', r.ok && Object.keys(r.r));
     r = await keoCall(frame, 'host.records', {});
@@ -531,7 +547,7 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     r = await moveIn({ address: 'carl@' + H3.host, host: H4.host });
     const prompts = (await signCount()) - s0;
     check('carl@' + H3.host + ' moves to the same name on the second host', r.ok && r.r.status === 'moved' && r.r.address === 'carl@' + H3.host && r.r.to === 'carl@' + H4.host && r.r.seq === seqOld + 1 && r.r.moved.address === 'carl@' + H4.host, r);
-    check('...it cost exactly two passkey prompts (one certificate for each host)', prompts === 2, prompts);
+    check('...it cost exactly two passkey prompts, four with post-quantum keys (one certificate for each host)', prompts === 2 * (((await inPage(page, () => window.keoIdentity.pqState())).r || {}).hasKeys ? 2 : 1), prompts);
     check('...the new host holds the name for this identity, the old host marks it moved and says where', H4.store.handle('carl').did === DID2 && H4.store.handle('carl').status === 'active' && H3.store.handle('carl').status === 'moved' && H3.store.handle('carl').record.attestation.to === 'carl@' + H4.host);
     check('...one request went to each host: a claim to the new one, a move to the old one', postsH4.n === 1 && movePosts.filter((x) => x === H3.port).length === 1);
     { const pub = await (await fetch(H3.url + '/.well-known/keo/id/carl')).json();

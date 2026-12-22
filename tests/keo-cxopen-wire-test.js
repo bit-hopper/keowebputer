@@ -113,6 +113,8 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     check('signing in with nothing on the list starts nothing that could be said to have run (there is no report before a sign-in)', (await page.evaluate(() => window.keoIdentity.groupKeys())) === null);
 
     const made = await inPage(page, () => window.keoIdentity.create({ label: 'Opener' }).then((x) => ({ did: x.did })));
+    // signing in asks the passkey twice for an identity with post-quantum keys (unlock, then the certificate that carries the new key), once for a classical one
+    const SIGNIN = ((await inPage(page, () => window.keoIdentity.pqState())).r || {}).hasKeys ? 2 : 1;
     const DID = made.ok && made.r.did;
     check('(setup) an identity is made and signed in', /^did:keo:/.test(DID), made);
     check('making an identity starts no opening (the secret is in hand but there was nothing to open, and only signing in does it)', (await page.evaluate(() => window.keoIdentity.groupKeys())) === null);
@@ -214,7 +216,7 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     const kv = await keysOf(cxOf.vault), ks = await keysOf(cxOf.shut);
     check('the page holds the keys of "vault" 1, 2 and 3, and each is the key Node made for that key change', eq(kv, want.vault), kv);
     check('...and of "shut" only the first (the key change after the removal was never opened, and cannot be worked out)', eq(ks, want.shut), ks);
-    check('the whole of it, the sign-in and the opening, asked the authenticator for one thing: the sign-in itself', s.prompts === 1, s.prompts);
+    check('the whole of it, the sign-in and the opening, asked the authenticator for one thing: the sign-in itself', s.prompts === SIGNIN, [s.prompts, SIGNIN]);
     note('sign-in answered after ' + s.back + ' ms; the opening was over after ' + s.total + ' ms');
     const mine = outside.filter((x) => x.indexOf(origin) >= 0), foreign = outside.filter((x) => x.indexOf(origin) < 0);
     check('the page sent the host nothing but plain GETs, and nothing anywhere else', mine.length > 0 && mine.every((x) => /^GET /.test(x)) && foreign.length === 0, outside);
@@ -232,7 +234,7 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     const rep2 = s.rep.ok && s.rep.r;
     const g2 = (n) => rep2 && rep2.report.groups.find((x) => x.name === n);
     check('the second sign-in finds what it opened before already held (and the removal still not for this person)', rep2 && eq(g2('vault').epochs.map((e) => e.state), ['held', 'held', 'held']) && eq(g2('shut').epochs.map((e) => e.state), ['held', 'not-in']), rep2 && rep2.report);
-    check('...so the host was asked for no copy at all, and the authenticator for the sign-in only', outside.filter((x) => /\/copy\//.test(x)).length === 0 && s.prompts === 1, [outside.filter((x) => /\/copy\//.test(x)), s.prompts]);
+    check('...so the host was asked for no copy at all, and the authenticator for the sign-in only', outside.filter((x) => /\/copy\//.test(x)).length === 0 && s.prompts === SIGNIN, [outside.filter((x) => /\/copy\//.test(x)), s.prompts]);
 
     // ---- a reload (resume) opens nothing and loses nothing ------------------------------------------------------------------------------------
     phase = 'G';
@@ -262,7 +264,7 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     const kv2 = await keysOf(cxOf.vault);
     check('the page now holds keys 1 to 5 and 4 and 5 are the keys Node made', eq(kv2, Object.assign({}, want.vault, { 4: hex(m4.key), 5: hex(m5.key) })), kv2);
     const copies2 = outside.filter((x) => /\/copy\//.test(x)).map(copyPath);
-    check('only the one copy made for this person was fetched (vault 5), and the sign-in was the only prompt', eq(copies2, ['/c/vault/epoch/5']) && s.prompts === 1, [copies2, s.prompts]);
+    check('only the one copy made for this person was fetched (vault 5), and the sign-in was the only prompt', eq(copies2, ['/c/vault/epoch/5']) && s.prompts === SIGNIN, [copies2, s.prompts, SIGNIN]);
 
     // ---- a host that has gone does not stop signing in ----------------------------------------------------------------------------------------
     phase = 'I';
@@ -273,7 +275,7 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     check('with the host gone signing in still works', s.r.ok && s.r.r.session === true && s.r.r.groupKeys.started === true, s.r);
     check('...every group is reported as one that could not be read, in words, and the run finished', rep4 && rep4.state === 'done' && rep4.report.groups.length === 4 && rep4.report.groups.every((x) => x.state === 'unreachable' && typeof x.error === 'string' && x.error.length > 0), rep4);
     check('...and the keys held are as they were (none lost, none invented)', eq(await keysOf(cxOf.vault), Object.assign({}, want.vault, { 4: hex(m4.key), 5: hex(m5.key) })) && eq(await keysOf(cxOf.shut), want.shut));
-    check('and no more than the sign-in prompt was asked of the authenticator', s.prompts === 1, s.prompts);
+    check('and no more than the sign-in prompt was asked of the authenticator', s.prompts === SIGNIN, [s.prompts, SIGNIN]);
 
     // ---- the world cannot reach it, and removing the identity removes the list ------------------------------------------------------------
     phase = 'J';

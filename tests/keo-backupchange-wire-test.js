@@ -14,9 +14,12 @@
 // Usage: [KEO_HEADLESS=1] node keo-backupchange-wire-test.js <repo root> <package folder, built as it is> <work dir>   (headed unless KEO_HEADLESS=1; use a FRESH work dir)
 const fs = require('fs');
 const path = require('path');
-const { REPO, EXT, WORK } = require('./args.js')();
+const { REPO, EXT: EXT_AS_BUILT, WORK } = require('./args.js')();
 const { chromium } = require(path.join(REPO, 'node_modules', 'playwright-core'));
-const { idOfPackage, buildSecond } = require('./two-origins.js');
+const { idOfPackage, buildSecond, classicalCopy } = require('./two-origins.js');
+// Side A is a copy with the post-quantum switch OFF: this test is about the copies a CLASSICAL identity writes when it is linked (the post-quantum link is keo-pqlink-wire-test.js).
+// Side B is built as shipped (switch on); it only takes the link.
+const CLASSIC = classicalCopy(EXT_AS_BUILT, WORK), EXT = CLASSIC.dir;
 const bkNode = require(path.join(REPO, 'shell', 'keo-backup.js'));
 const headless = !!process.env.KEO_HEADLESS;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -50,7 +53,7 @@ async function launch(dir, profile, chooser) {
   fs.mkdirSync(WORK, { recursive: true });
   console.log('MODE ' + (headless ? 'HEADLESS (newer headless mode, channel chromium)' : 'headed'));
   const second = buildSecond(REPO, WORK), EXT_B = second.dir, ID_A = idOfPackage(EXT), ID_B = second.id;
-  const same = (f) => fs.existsSync(path.join(EXT, f)) && fs.readFileSync(path.join(EXT, f)).equals(fs.readFileSync(path.join(REPO, 'shell', f)));
+  const same = (f) => fs.existsSync(path.join(EXT, f)) && (f === 'keo-identity.js' ? fs.readFileSync(path.join(EXT, f), 'utf8') === CLASSIC.asBuilt(fs.readFileSync(path.join(REPO, 'shell', f), 'utf8')) : fs.readFileSync(path.join(EXT, f)).equals(fs.readFileSync(path.join(REPO, 'shell', f))));
   check('the package holds keo-backupdest.js, keo-identity.js and shell.js byte for byte as the repository\'s (so what is tested is the working tree)', ['keo-backupdest.js', 'keo-identity.js', 'shell.js'].every(same));
   check('the two packages are two different origins', ID_A !== ID_B);
   const A = await launch(EXT, 'profile-bc-a', true), B = await launch(EXT_B, 'profile-bc-b', false);

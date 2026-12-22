@@ -11,9 +11,12 @@
 // one the identity was made on (refused here, not restored), anything a person can see (nothing is drawn yet).
 const fs = require('fs');
 const path = require('path');
-const { REPO, EXT, WORK } = require('./args.js')();
+const { REPO, EXT: EXT_AS_BUILT, WORK } = require('./args.js')();
 const { chromium } = require(path.join(REPO, 'node_modules', 'playwright-core'));
-const { idOfPackage } = require('./two-origins.js');
+const { idOfPackage, classicalCopy } = require('./two-origins.js');
+// This test is about the file of a CLASSICAL identity (version 1, thirteen members, one passkey prompt per restore): the package is a copy with the post-quantum switch off.
+// The post-quantum file (version 2) and its restore are tested by keo-pqlink-wire-test.js; the shipped build has the switch on.
+const CLASSIC = classicalCopy(EXT_AS_BUILT, WORK), EXT = CLASSIC.dir;
 const fx = require('./backup-fixtures.js');
 const kdNode = require(path.join(REPO, 'shell', 'keo-did.js'));
 const bkNode = require(path.join(REPO, 'shell', 'keo-backup.js'));
@@ -29,7 +32,7 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
   // ---- the package ------------------------------------------------------------------------------------------------------------------
   const inPkg = path.join(EXT, 'keo-backup.js');
   check('the package holds keo-backup.js, byte for byte the repository\'s shell/keo-backup.js', fs.existsSync(inPkg) && fs.readFileSync(inPkg).equals(fs.readFileSync(path.join(REPO, 'shell', 'keo-backup.js'))));
-  check('the package\'s keo-identity.js is the repository\'s (so what is tested is the working tree)', fs.readFileSync(path.join(EXT, 'keo-identity.js')).equals(fs.readFileSync(path.join(REPO, 'shell', 'keo-identity.js'))));
+  check('the package\'s keo-identity.js is the repository\'s (so what is tested is the working tree)', fs.readFileSync(path.join(EXT, 'keo-identity.js'), 'utf8') === CLASSIC.asBuilt(fs.readFileSync(path.join(REPO, 'shell', 'keo-identity.js'), 'utf8')));
   const html = fs.readFileSync(path.join(EXT, 'start.html'), 'utf8'), at = (f) => html.indexOf('<script src="' + f + '"></script>');
   check('start.html loads it after keo-did.js and before keo-identity.js', at('keo-backup.js') > at('keo-did.js') && at('keo-did.js') > 0 && at('keo-backup.js') < at('keo-identity.js'));
   const shellJs = fs.readFileSync(path.join(EXT, 'shell.js'), 'utf8');

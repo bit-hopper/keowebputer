@@ -299,7 +299,8 @@ const card = (text, extra) => Object.assign({ v: 1, kind: 'postcard', title: '',
     const prompts = (await signCount()) - c0;
     note('passkey assertions asked for the first reaction of a session: ' + prompts);
     check('after a new sign-in the question is asked again for the first constellation, and the reaction is taken', q !== null && r.ok && q.title === 'Let this world react in ' + ringA + '?', [r, q && q.title]);
-    check('the first write of the session asks the authenticator exactly once', prompts === 1, prompts);
+    const wantCert = ((await inPage(page, () => window.keoIdentity.pqState())).r || {}).hasKeys ? 2 : 1;   // two for an identity with post-quantum keys
+    check('the first write of the session asks the authenticator exactly once (twice with post-quantum keys)', prompts === wantCert, [prompts, wantCert]);
     c0 = await signCount();
     r = await react('ring', post1.id, 'goose', false); answers.push(r);
     check('the next one asks nothing: no question and no passkey', r.ok && !(await questionUp()) && (await signCount()) === c0, r);

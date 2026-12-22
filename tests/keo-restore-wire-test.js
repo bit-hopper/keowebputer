@@ -82,6 +82,10 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
     r = await call('identity.create', { label: 'Ada', backup: 'folder' });
     const ADA = r.r && r.r.did;
     check('(setup) the identity Ada is made with its first copy', r.ok && r.r.backup && r.r.backup.saved === true, r);
+    // an identity with post-quantum keys is restored and signed in with two passkey prompts, a classical one with one
+    const adaState = await call('pq.state');
+    const PROMPTS = adaState.ok && adaState.r.hasKeys === true ? 2 : 1;
+    console.log('NOTE Ada has post-quantum keys: ' + (PROMPTS === 2) + ' (a restore and a sign-in then ask the passkey ' + PROMPTS + ' times)');
     await sleep(1100);
     a = await ask('backup.now', {}, 'yes');
     check('(setup) Ada gets a second copy (Back up now)', a.a.ok, a.a);
@@ -131,7 +135,7 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
     a = await ask('restore.run', { id: ada.copies[0].id }, 'yes');
     const dPrompts = (await signCount()) - s0;
     check('restore.run: a Yes restores, and the answer is { label, events, folder, adopted } with no DID', a.a.ok && a.a.r.label === 'Ada' && a.a.r.events === 1 && a.a.r.folder === 'keo-backup' && wireOf(a.a.r).indexOf(ADA) < 0 && Object.keys(a.a.r).sort().join() === 'adopted,events,folder,label', a.a);
-    check('restore.run: the passkey was used exactly ONCE (the authenticator\'s sign counter went up by ' + dPrompts + ')', dPrompts === 1, dPrompts);
+    check('restore.run: the passkey was used exactly ONCE, TWICE for an identity with post-quantum keys (the authenticator\'s sign counter went up by ' + dPrompts + ')', dPrompts === PROMPTS, [dPrompts, PROMPTS]);
     r = await call('identity.list');
     check('the identity is back under the SAME DID, with its name', r.ok && r.r.some((x) => x.did === ADA && x.label === 'Ada'), r.r);
     r = await call('session.current');
@@ -141,7 +145,7 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
     check('what was read is let go after a restore', !r.ok && /no longer in front of keo/.test(r.e), r);
     s0 = await signCount();
     r = await call('identity.signIn', { did: ADA });
-    check('the restored identity signs in (ONE more passkey prompt, the first sign-in)', r.ok && (await signCount()) - s0 === 1, { r, d: (await signCount()) - s0 });
+    check('the restored identity signs in (ONE more passkey prompt, TWO with post-quantum keys)', r.ok && (await signCount()) - s0 === PROMPTS, { r, d: (await signCount()) - s0 });
     r = await call('backup.notice');
     check('after sign-in the notice says a copy is owed (the log now holds this webputer\'s new key; the folder\'s copies do not)', r.ok && r.r.show === true && /no backup copy in keo-backup yet|changed after your last backup copy/.test(r.r.text), r);
 
@@ -179,7 +183,7 @@ function check(name, ok, detail) { if (ok) passed++; else failed++; console.log(
     const fid = a.a.r && a.a.r.groups[0].copies[0].id;
     s0 = await signCount();
     a = await ask('restore.run', { id: fid }, 'yes');
-    check('restoring from one file brings the identity back (one passkey prompt), and keeps no folder (adopted null, folder null)', a.a.ok && a.a.r.label === 'Ada' && a.a.r.folder === null && a.a.r.adopted === null && (await signCount()) - s0 === 1, { a: a.a, d: (await signCount()) - s0 });
+    check('restoring from one file brings the identity back (one passkey prompt), and keeps no folder (adopted null, folder null)', a.a.ok && a.a.r.label === 'Ada' && a.a.r.folder === null && a.a.r.adopted === null && (await signCount()) - s0 === PROMPTS, { a: a.a, d: (await signCount()) - s0 });
     r = await call('identity.list');
     check('and it is in the list again under the same DID', r.ok && r.r.some((x) => x.did === ADA), r.r);
     check('no request left the package and no page error', outside.length === 0 && errors.length === 0, { outside, errors });

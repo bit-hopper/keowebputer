@@ -348,7 +348,8 @@ const card = (text, extra) => Object.assign({ v: 1, kind: 'postcard', title: '',
     const promptsFirst = (await signCount()) - c0;
     answers.push(r);
     note('passkey assertions asked for the first post of a session: ' + promptsFirst);
-    check('the first post of a session is taken, and asks the authenticator exactly once (the certificate that names this host)', r.ok && promptsFirst === 1, [r, promptsFirst]);
+    const wantCert = ((await inPage(page, () => window.keoIdentity.pqState())).r || {}).hasKeys ? 2 : 1;   // two for an identity with post-quantum keys (the first prompt unlocks the secret)
+    check('the first post of a session is taken, and asks the authenticator exactly once (twice with post-quantum keys) for the certificate that names this host', r.ok && promptsFirst === wantCert, [r, promptsFirst, wantCert]);
     await sleep(noWait);
     c0 = await signCount();
     p1 = keoCall(frame, 'cx.post', { address: H.host + '/c/ring', card: card('second write of a session') }); await ask(true); r = await p1;
