@@ -44,9 +44,12 @@ async function waitForWorld(page, kind) {
     const mk = (helpers, seq, extra) => page.evaluate(async ([helpers, seq, extra]) => {
       const proof = await window.keoIdentity.deviceProof();
       const h = window.keoHello.cardBuild(proof, { helpers, seq });
-      const sig = await window.keoIdentity.signWithDevice(window.keoHello.signedBytes(h), proof.did);
+      const bytes = window.keoHello.signedBytes(h);
+      const sig = await window.keoIdentity.signWithDevice(bytes, proof.did);
+      // an identity with post-quantum keys adds the device's post-quantum signature over the same bytes, as the shell's own card does (shell/keo-cards.js)
+      const pq = await window.keoIdentity.devicePq(bytes, proof.did, 'statement');
       if (extra && extra.edit) h.helpers[0].host = extra.edit;   // changed AFTER signing: a card altered on the way
-      return { hello: h, sig };
+      return pq ? { hello: h, sig, pq } : { hello: h, sig };
     }, [helpers, seq, extra || null]);
     const verify = (card) => page.evaluate(([card, did]) => window.keoHello.verifyCard(card, { did, audience: location.origin }), [card, did]);
     const keep = (v) => page.evaluate(([did, v]) => window.keoContacts.setCard(did, v).then((r) => r, (e) => ({ error: e.message })), [did, v]);
@@ -107,7 +110,7 @@ async function waitForWorld(page, kind) {
 
     // a second device of the same friend is kept beside the first
     check('a card for a second device is kept beside the first', (await page.evaluate(async ([did]) => {
-      const v = Object.assign({}, await window.keoHello.verifyCard(await (async () => { const proof = await window.keoIdentity.deviceProof(); const h = window.keoHello.cardBuild(proof, { helpers: [], seq: 1 }); return { hello: h, sig: await window.keoIdentity.signWithDevice(window.keoHello.signedBytes(h), proof.did) }; })(), { audience: location.origin }), { deviceId: 'second-device-id' });
+      const v = Object.assign({}, await window.keoHello.verifyCard(await (async () => { const proof = await window.keoIdentity.deviceProof(); const h = window.keoHello.cardBuild(proof, { helpers: [], seq: 1 }), bytes = window.keoHello.signedBytes(h); const sig = await window.keoIdentity.signWithDevice(bytes, proof.did), pq = await window.keoIdentity.devicePq(bytes, proof.did, 'statement'); return pq ? { hello: h, sig, pq } : { hello: h, sig }; })(), { audience: location.origin }), { deviceId: 'second-device-id' });
       const r = await window.keoContacts.setCard(did, v);
       return r.changed && window.keoContacts.cards(did).length === 2;
     }, [did])));

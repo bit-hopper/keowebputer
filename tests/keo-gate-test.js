@@ -4,7 +4,7 @@
 // A headed browser with the extension loaded, `localhost` unresolvable, and a CDP virtual authenticator with PRF. Identities are
 // made through the shell, then the dialog is opened inside a world that has no session (start.html#guest, which every package
 // can run) and driven like a person would: the list shows the identities by label, a click is ONE passkey prompt and lands on the
-// home page or on the world saved last, "New identity" creates one in two prompts and lands on its home page. The same is done from
+// home page or on the world saved last (one prompt, two for an identity with quantum-safe keys), "New identity" creates one in two prompts (three with the keys) and lands on its home page. The same is done from
 // the page the shell starts with no hash: the package's landing page (keo-build.json landing; the dialog
 // is opened from it, tests/keo-landing-test.js covers the page itself), or on a package without one the blank world with the dialog already open. The shell draws no sign-in
 // screen of its own.
@@ -130,7 +130,9 @@ const delta = (a, b) => JSON.stringify({ create: b.create - a.create, get: b.get
     await clickNamed(frame, 'identityBtn', noorIdx);
     frame = await waitForWorld(page, 'homestar', 'Noor');
     const sNoor = (await frame.evaluate(() => window.keo.init.startup.session));
-    check('sign in: one passkey prompt, no creation', delta(c0, await creds(page)) === '{"create":0,"get":1}', { c0, c1: await creds(page) });
+    // An identity with quantum-safe keys (every new one in the shipped build) signs in by two prompts, one without them by one: read which this is
+    const keysNoor = !!(await page.evaluate(() => window.keoIdentity.pqState())).hasKeys, signInGets = keysNoor ? 2 : 1;
+    check('sign in: ' + (keysNoor ? 'two passkey prompts (unlock, sign the session)' : 'one passkey prompt') + ', no creation', delta(c0, await creds(page)) === '{"create":0,"get":' + signInGets + '}', { c0, c1: await creds(page) });
     check('sign in: the world restarted on the home page of the identity that was clicked', sNoor && sNoor.label === 'Noor', sNoor);
     check('sign in: the shell holds the session, the world can read it', (await keoCall(frame, 'session.current')).r.label === 'Noor');
 
@@ -200,7 +202,9 @@ const delta = (a, b) => JSON.stringify({ create: b.create - a.create, get: b.get
     for (let i = 0; i < 60 && !(await frame.evaluate(() => { let h = false; (function walk(m) { if (m.name === 'bkDoneContinue') h = true; (m.submorphs || []).forEach(walk); })($world); return h; })); i++) await sleep(500);
     check('new identity: the window says it was made and Continue opens its page', await clickNamed(frame, 'bkDoneContinue', 0));
     frame = await waitForWorld(page, 'homestar', 'Ola');
-    check('new identity: two passkey prompts (create, sign the inception) and a session on the home page', delta(c2, await creds(page)) === '{"create":1,"get":1}' && (await keoCall(frame, 'session.current')).r.label === 'Ola', { c2, c3: await creds(page) });
+    // make the passkey, sign the inception, and with quantum-safe keys a third prompt that signs the session certificate (keo-identity.js create)
+    const keysOla = !!(await page.evaluate(() => window.keoIdentity.pqState())).hasKeys;
+    check('new identity: ' + (keysOla ? 'three passkey prompts (create, sign the inception, sign the session)' : 'two passkey prompts (create, sign the inception)') + ' and a session on the home page', delta(c2, await creds(page)) === '{"create":1,"get":' + (keysOla ? 2 : 1) + '}' && (await keoCall(frame, 'session.current')).r.label === 'Ola', { c2, c3: await creds(page) });
     await page.screenshot({ path: path.join(WORK, 'gate-new-identity.png') });
 
     // ---- 7. the same from the page the shell starts when nobody is signed in (the landing page, or the blank world with the dialog open)
@@ -224,7 +228,7 @@ const delta = (a, b) => JSON.stringify({ create: b.create - a.create, get: b.get
     const c4 = await creds(page);
     await clickNamed(frame, 'identityBtn', st.buttons.indexOf('Noor'));
     frame = await waitForWorld(page, 'world');
-    check('start page: one prompt, then the world Noor saved last', delta(c4, await creds(page)) === '{"create":0,"get":1}' && (await frame.evaluate(() => keo.init.startup.name)) === 'first', await creds(page));
+    check('start page: ' + (keysNoor ? 'two prompts' : 'one prompt') + ', then the world Noor saved last', delta(c4, await creds(page)) === '{"create":0,"get":' + signInGets + '}' && (await frame.evaluate(() => keo.init.startup.name)) === 'first', await creds(page));
     // a refresh keeps the session: it must not start the sign-in again
     await page.reload();
     frame = await waitForWorld(page, 'world');

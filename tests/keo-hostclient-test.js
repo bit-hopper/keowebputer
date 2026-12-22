@@ -339,7 +339,8 @@ const claimIn = (page, a) => inPage(page, (a) => window.keoHostClient.claim(a), 
     s0 = await signCount();
     const hasKeys2 = ((await inPage(page, () => window.keoIdentity.pqState())).r || {}).hasKeys === true;
     if (hasKeys2) {
-      // an identity with post-quantum keys cannot use the certificate of its first session (it has no post-quantum half, made with no passkey): refused in words with no prompt, then the claim by the passkey
+      // an identity with post-quantum keys cannot ask for the no-prompt `via: 'inception'` certificate for a host (it has no post-quantum half, made with no passkey): refused in words with no prompt,
+      // then the claim by the passkey. (Since create ends with a passkey-signed SESSION certificate this is about the certificate FOR A HOST, which is a separate one made for each host: still two prompts.)
       r = await claimIn(page, { name: 'bobby', host: H.host, via: 'inception' });
       check('an identity with post-quantum keys is refused the certificate of its first session, in words, with NO passkey prompt', !r.ok && /post-quantum keys, so a host needs its passkey/.test(r.e) && (await signCount()) === s0, r);
       r = await claimIn(page, { name: 'bobby', host: H.host });

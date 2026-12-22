@@ -14,9 +14,11 @@
 //   7. `accountSecret` is wrapped under the PRF-derived key and everything is written to IndexedDB. The secret itself is
 //      then dropped; it exists unwrapped only inside this function.
 // Two passkey prompts happen (create, then sign H(e)); the second is unavoidable, since the passkey's public key only
-// exists after the first and the inception has to contain it. That is all creating costs: the device key is listed in the
-// inception (state.devices), so the signature that makes the identity also delegates this device, and the new identity's
-// first session needs no third prompt (see "sign-in and the session").
+// exists after the first and the inception has to contain it. The device key is listed in the inception (state.devices), so
+// the signature that makes the identity also delegates this device, and for an identity with NO post-quantum keys the first
+// session needs no third prompt (see "sign-in and the session"). An identity WITH them gets a THIRD prompt, which signs the
+// session certificate with its post-quantum half inside (signInPq says why), so that the first session is accepted by a peer,
+// a card check and a host at once.
 //
 // `next` is null: a first-run account is allowed to have no pre-committed next key and is flagged notRecoverable until a
 // second credential on another rpId is enrolled. Nothing here enrolls one.
@@ -357,15 +359,37 @@
     // delegation of this device (cert.via = 'inception': a verifier checks the device key against the verified inception's
     // state.devices). Only when nobody is signed in: the world can ask for an identity to be made, and that must not swap
     // the session a person is using.
+    var certSigned = null;     // for an identity with post-quantum keys: { signed: true } or { signed: false, why }; null when this call started no session
     if (!session) {
-      await startSession(rec, secret, await worldKeyFrom(secret), {
+      var startCert = {
         v: 1, via: 'inception', did: did, devicePubKeyJwk: deviceJwk, authorityKeyId: credentialId,
         issuedAt: now, exp: new Date(Date.parse(now) + SESSION_MS).toISOString(), aud: location.origin, scope: SESSION_SCOPE.slice(),
         assertion: { authenticatorData: sigs.authority[0].authenticatorData, clientDataJSON: sigs.authority[0].clientDataJSON, signature: sigs.authority[0].signature }
-      }, pqDev ? { version: 1, deviceId: deviceId, pair: pqDev, problem: null } : null);
+      };
+      // An identity WITH post-quantum keys must end creation with a certificate its passkey signed, with the post-quantum half inside it (signInPq says why the
+      // passkey signs over it): the inception certificate has no passkey signature over a session, and a peer, a card check and a host refuse it for such an
+      // identity ("the delegation is one that no passkey signed"). That is a THIRD prompt, after the one that signed the inception. The record is already kept, so a
+      // prompt that is turned down or fails does not undo the identity: the session starts on the inception certificate as before (this device can use it, others
+      // refuse it) and the answer says so, so the person is told to sign in again. It is never lengthened: the new certificate lasts SESSION_MS from now.
+      if (pqAuth) {
+        try {
+          var nowC = Date.now();
+          var certPq = await certWithPq(secret, inception.state.pq, { v: 1, did: did, devicePubKeyJwk: deviceJwk, issuedAt: new Date(nowC).toISOString(),
+            exp: new Date(nowC + SESSION_MS).toISOString(), aud: location.origin, scope: SESSION_SCOPE.slice(), authorityKeyId: credentialId });
+          var certChallenge = await kd.eventHash(certPq);
+          var certAssertion = await ceremony(diag, 'signing in to the new identity', function () { return navigator.credentials.get({ publicKey: {
+            challenge: certChallenge, allowCredentials: [{ type: 'public-key', id: cred.rawId }], userVerification: 'required' } }); });
+          var certSig = assertionSig(credentialId, certAssertion);
+          if (!(await kd.verifyAssertion(certSig, authJwk, certChallenge))) throw new Error('The passkey assertion did not verify.');
+          startCert = Object.assign({}, certPq, { assertion: { authenticatorData: certSig.authenticatorData, clientDataJSON: certSig.clientDataJSON, signature: certSig.signature } });
+          certSigned = { signed: true };
+        } catch (e) { certSigned = { signed: false, why: (e && e.message) || 'The passkey did not sign the session.' }; }
+      }
+      await startSession(rec, secret, await worldKeyFrom(secret), startCert, pqDev ? { version: 1, deviceId: deviceId, pair: pqDev, problem: null } : null);
       pqDev = null;       // the session holds the pair now (and has overwritten its seed); it is not wiped below
     }
     var out = summary(rec);
+    if (certSigned) { out.certSigned = certSigned.signed; if (!certSigned.signed) { out.signInAgain = true; out.certWhy = certSigned.why; } }
     out.session = sessionInfo();
     out.prfAtCreate = !!prfAtCreate;
     out.authenticatorAttachment = attachment;

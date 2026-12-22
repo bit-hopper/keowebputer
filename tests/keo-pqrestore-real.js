@@ -6,15 +6,15 @@
 // switch, off at load with a setter the script calls, so that an identity WITH keys can be made. Restoring itself needs no switch (it uses only keys the identity
 // already has); the switch is turned OFF again before the restores to show that. The shipped package is not touched.
 // Prompts, in order (each is announced BEFORE it starts; the counts are the virtual authenticator's sign counter in tests/keo-pqlink-wire-test.js):
-//   1 + 2   create the identity (with post-quantum keys): make the passkey, then sign the inception
+//   1 + 2 + 3  create the identity (with post-quantum keys): make the passkey, sign the inception, then sign the session certificate (the third prompt)
 //   (none)  write the backup file (the file is version 2, with the attestation of the log's end); sign out; remove the identity from this webputer (the passkey
 //           stays in the authenticator); five damaged files and an old-format file are refused in words with NO prompt
-//   3 + 4   restore: unlock the account secret, then sign the event that adds a NEW device key (the old device key cannot be kept in a file, so the restore adds one)
-//   5 + 6   sign in with the restored identity (two prompts: unlock, then sign the certificate that carries the post-quantum half)
+//   4 + 5   restore: unlock the account secret, then sign the event that adds a NEW device key (the old device key cannot be kept in a file, so the restore adds one)
+//   6 + 7   sign in with the restored identity (two prompts: unlock, then sign the certificate that carries the post-quantum half)
 //   (none)  write a second backup from the restored identity, sign out, remove it
-//   7 + 8   restore again, from that second file (a log of two events)
-//   9 + 10  sign in again
-// 10 prompts in all if nothing fails. KEO_COUNT=1 adds a page-side pass-through counting the CALLS to navigator.credentials.get and .create (off by default: a wrapper
+//   8 + 9   restore again, from that second file (a log of two events)
+//   10 + 11 sign in again
+// 11 prompts in all if nothing fails. KEO_COUNT=1 adds a page-side pass-through counting the CALLS to navigator.credentials.get and .create (off by default: a wrapper
 // changes the thing under test); without it the prompt count is the person's account, not measured here.
 // KEO_VIRTUAL=1 answers every prompt with a virtual authenticator with PRF in a headless browser: a DRY RUN of THIS SCRIPT only. It proves nothing about a real
 // authenticator and its output must never be reported as the real run.
@@ -108,7 +108,7 @@ const flipBit = (head) => { const h = clone(head), s = kdN.unb64u(h.sig); s[10] 
   const same = (f) => fs.readFileSync(path.join(EXT, f)).equals(fs.readFileSync(path.join(REPO, 'shell', f)));
   check('(setup) the package holds keo-identity.js and keo-backup.js as the repository\'s (so the working tree is what runs); the copy differs in the switch line only', same('keo-identity.js') && same('keo-backup.js'));
   say('origin: ' + ORIGIN + '   [package copy with the setter: ' + HOOK + ']' + (virtual ? '   [KEO_VIRTUAL=1: a DRY RUN with a virtual authenticator, NOT the real run]' : ''));
-  if (!virtual) say('Have the OS passkey prompt ready. About ten approvals are coming; each is announced first. Do not touch the browser window.');
+  if (!virtual) say('Have the OS passkey prompt ready. About eleven approvals are coming; each is announced first. Do not touch the browser window.');
   if (Object.values(results).some((r) => !r.ok)) { say('Stopping: the setup is wrong.'); process.exit(1); }
   const profile = path.join(WORK, 'profile-restore');
   fs.rmSync(profile, { recursive: true, force: true });
@@ -136,14 +136,14 @@ const flipBit = (head) => { const h = clone(head), s = kdN.unb64u(h.sig); s[10] 
     say('client capabilities (relevant): ' + JSON.stringify(env.caps && { prf: env.caps['extension:prf'], hybrid: env.caps.hybridTransport, uvpaa: env.caps.userVerifyingPlatformAuthenticator }));
     results.environment = { ok: true, detail: env };
 
-    // ---- prompts 1 + 2: the identity, with keys
+    // ---- prompts 1 + 2 + 3: the identity, with keys
     await page.evaluate(() => window.__pqSwitch(true));
-    const made = await step(page, 'create', 'PROMPTS 1 and 2 coming: making the passkey, then signing the new identity, which carries post-quantum keys. Approve both.', () => window.keoIdentity.create({ label: 'Real pq restore' }));
+    const made = await step(page, 'create', 'PROMPTS 1, 2 and 3 coming: making the passkey, signing the new identity, then signing the session, which carries post-quantum keys. Approve all three.', () => window.keoIdentity.create({ label: 'Real pq restore' }));
     check('create: an identity is made on the real authenticator', made.ok && made.r && /^did:keo:/.test(made.r.did), made);
     if (!made.ok) throw new Error('create failed; nothing can be restored. If this is NotAllowedError, check the environment (browser and OS passkey provider) before suspecting the code.');
     const DID = made.r.did;
     say('DID: ' + DID);
-    if (count) check('create: TWO credential requests were made', made.calls === 2, made.calls);
+    if (count) check('create: THREE credential requests were made', made.calls === 3, made.calls);
     await page.evaluate(() => window.__pqSwitch(false));   // restoring needs no switch: the identity already has its keys
     const rec0 = (await recOf(page, DID)).r;
     check('the new identity has post-quantum keys, one device, and an attestation of seq 0', rec0 && !!rec0.inception.state.pq && rec0.inception.state.devices.length === 1 && rec0.pqHead && rec0.pqHead.seq === 0 && rec0.events.length === 0);
@@ -175,7 +175,7 @@ const flipBit = (head) => { const h = clone(head), s = kdN.unb64u(h.sig); s[10] 
       await refuse('text that is not a backup at all', 'not a backup', /./);
     }
 
-    // ---- prompts 3 + 4: the restore
+    // ---- prompts 4 + 5: the restore
     const restoreStep = async (text, nums, nth, expectEvents, expectDevices) => {
       const rs = await step(page, 'restore ' + nth, 'PROMPTS ' + nums + ' coming: restoring the identity from its backup file: unlocking the account secret, then signing the event that adds a NEW device key. Approve both.', (t) => window.keoIdentity.importBackup({ text: t }), text);
       check('restore ' + nth + ': succeeded; it says it restored and names the new device', rs.ok && rs.r && rs.r.restored === true && rs.r.did === DID && typeof rs.r.deviceId === 'string' && rs.r.events === expectEvents, rs);
@@ -197,11 +197,11 @@ const flipBit = (head) => { const h = clone(head), s = kdN.unb64u(h.sig); s[10] 
       const cv = cm ? await helloN.verifyCard(cm, { audience: ORIGIN, pin: async () => ({ status: 'new' }) }) : null;
       check('restore ' + nth + ': a card from the restored device is accepted by Node\'s reader with its post-quantum signature', card.ok && cv && cv.ok === true && !!cm.pq, [card.e, cv && cv.error, cm && Object.keys(cm)]);
     };
-    const first = await restoreStep(text1, '3 and 4', '1', 1, 2);
+    const first = await restoreStep(text1, '4 and 5', '1', 1, 2);
 
-    // ---- prompts 5 + 6: sign in
+    // ---- prompts 6 + 7: sign in
     await inPage(page, () => window.keoIdentity.signOut());
-    const si1 = await step(page, 'sign-in 1', 'PROMPTS 5 and 6 coming: signing in with the restored identity: unlock the account secret, then sign the certificate that carries the post-quantum half. Approve both.', (d) => window.keoIdentity.signIn({ did: d }), DID);
+    const si1 = await step(page, 'sign-in 1', 'PROMPTS 6 and 7 coming: signing in with the restored identity: unlock the account secret, then sign the certificate that carries the post-quantum half. Approve both.', (d) => window.keoIdentity.signIn({ did: d }), DID);
     check('sign-in after the first restore: works, the secret is not extractable and the post-quantum key is usable', si1.ok && si1.r.secretNonExtractable === true && si1.r.pq && si1.r.pq.ok === true, si1);
     if (count) check('sign-in after the first restore: TWO credential requests were made', si1.calls === 2, si1.calls);
     await afterChecks('1', first.listed);
@@ -218,10 +218,10 @@ const flipBit = (head) => { const h = clone(head), s = kdN.unb64u(h.sig); s[10] 
     check('backup of the restored identity: written with no passkey asked; its log has one event and it is version 2 with the new attestation', ex2.ok && ex2.r.events === 1 && JSON.parse(ex2.r.text).v === 2 && JSON.stringify(JSON.parse(ex2.r.text).pqHead) === JSON.stringify(first.rec.pqHead), ex2.ok ? ex2.r.events : ex2);
     await inPage(page, () => window.keoIdentity.signOut());
     await inPage(page, (d) => window.keoIdentity.remove({ did: d }), DID);
-    const second = await restoreStep(ex2.ok ? ex2.r.text : '{}', '7 and 8', '2', 2, 3);
+    const second = await restoreStep(ex2.ok ? ex2.r.text : '{}', '8 and 9', '2', 2, 3);
     check('restore 2: the second restore added yet another device key (three different ones are listed)', second.rec && new Set(Object.keys(second.listed)).size === 3 && !!first.rs.r.deviceId && first.rs.r.deviceId !== second.rs.r.deviceId, [first.rs.r.deviceId, second.rs.r.deviceId]);
     await inPage(page, () => window.keoIdentity.signOut());
-    const si2 = await step(page, 'sign-in 2', 'PROMPTS 9 and 10 coming: signing in again after the second restore. Approve both.', (d) => window.keoIdentity.signIn({ did: d }), DID);
+    const si2 = await step(page, 'sign-in 2', 'PROMPTS 10 and 11 coming: signing in again after the second restore. Approve both.', (d) => window.keoIdentity.signIn({ did: d }), DID);
     check('sign-in after the second restore: works and the post-quantum key is usable', si2.ok && si2.r.pq && si2.r.pq.ok === true, si2);
     if (count) check('sign-in after the second restore: TWO credential requests were made', si2.calls === 2, si2.calls);
     await afterChecks('2', second.listed);

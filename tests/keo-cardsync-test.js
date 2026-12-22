@@ -71,10 +71,13 @@ async function connect(A, B) {
 const mkCard = (P, helpers, seq, edit) => P.page.evaluate(async ([helpers, seq, edit]) => {
   const proof = await window.keoIdentity.deviceProof();
   const h = window.keoHello.cardBuild(proof, { helpers, seq });
-  const sig = await window.keoIdentity.signWithDevice(window.keoHello.signedBytes(h), proof.did);
+  const bytes = window.keoHello.signedBytes(h);
+  const sig = await window.keoIdentity.signWithDevice(bytes, proof.did);
+  // an identity with post-quantum keys adds the device's post-quantum signature over the same bytes, as the shell's own card does (shell/keo-cards.js)
+  const pq = await window.keoIdentity.devicePq(bytes, proof.did, 'statement');
   if (edit === 'helper') h.helpers[0].host = '203.0.113.66';
   if (edit === 'did') h.did = 'did:keo:somebody-else';
-  return { hello: h, sig };
+  return pq ? { hello: h, sig, pq } : { hello: h, sig };
 }, [helpers, seq, edit || null]);
 
 (async () => {

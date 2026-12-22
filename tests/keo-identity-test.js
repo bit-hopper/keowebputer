@@ -52,7 +52,10 @@ async function waitForWorld(page) {
     check('create: the world sees the shell (isAvailable)', created.available === true, created);
     check('create: succeeds', !created.err && created.r && created.r.did, created);
     const A = created.r || {};
-    check('create: signs the new identity in (no third prompt)', !!(A.session && A.session.did === A.did && A.session.cert && A.session.cert.via === 'inception'), A.session);
+    // An identity with quantum-safe keys (every new one in the shipped build) ends creation with a certificate its passkey signed, with the post-quantum half in it
+    // (a third prompt); one without them is signed in on the inception's own certificate with no third prompt.
+    const hasKeysA = !!(await page.evaluate(() => window.keoIdentity.pqState())).hasKeys;
+    check('create: signs the new identity in (' + (hasKeysA ? 'on a certificate the passkey signed, with cert.pq' : 'on the inception\'s certificate, no third prompt') + ')', !!(A.session && A.session.did === A.did && A.session.cert && (hasKeysA ? (A.session.cert.via === undefined && !!A.session.cert.pq && !!A.session.cert.assertion) : A.session.cert.via === 'inception')), A.session);
     await page.evaluate(() => window.keoIdentity.signOut());
     check('create: the DID is did:keo:<52 z32>:<43 b64url>', /^did:keo:[ybndrfg8ejkmcpqxot1uwisza345h769]{52}:[A-Za-z0-9_-]{43}$/.test(A.did), A.did);
     check('create: label, rpId and the not-recoverable flag', A.label === 'Alice laptop' && A.rpId === 'chrome-extension://' + ID && A.notRecoverable === true && A.authorityKeys === 1, A);

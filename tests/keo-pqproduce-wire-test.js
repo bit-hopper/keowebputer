@@ -5,7 +5,8 @@
 // Usage: [KEO_HEADLESS=1] node tests/keo-pqproduce-wire-test.js <repo root> <package folder, built as it is: the switch ON since 2026-12-22> <work dir> <keo-server folder>
 //        (headed unless KEO_HEADLESS=1; use a FRESH work dir each run)
 // Parts, each a browser with the package loaded and a virtual authenticator with PRF (a virtual one proves nothing about prompts or focus):
-//   A0 the package AS BUILT (the switch is ON since the owner's say of 2026-12-22): a new identity carries its keys, `pqState` says so, signing in asks two prompts.
+//   A0 the package AS BUILT (the switch is ON since the owner's say of 2026-12-22): a new identity carries its keys, `pqState` says so, creating asks three prompts and ends
+//      with a passkey-signed session (a card made at once is accepted; a third prompt turned down leaves the identity made, says to sign in again, and a sign-in then gives the signed one), signing in asks two prompts.
 //   A  a COPY with the switch OFF (how the build shipped until then; the test edits one line): nothing is produced. An identity has no post-quantum member of any kind, publishing is refused with no passkey asked,
 //      a card has no `pq`, sign-in asks ONE prompt. The identity is kept for part C.
 //   B  a copy with the switch ON (the test edits one line and checks the edit was made): a NEW identity carries its keys in its inception and its attestation,
@@ -173,8 +174,26 @@ function byhandChecks(log, did, rawSecret, label) {
         await sleep(3000);
         await A0.page.evaluate(installHelpers);
         check('the shipped file has the switch ON and no setter', /var PQ_PRODUCE_ENABLED = true;/.test(fs.readFileSync(path.join(EXT, 'keo-identity.js'), 'utf8')) && !(await A0.page.evaluate(() => typeof window.__pqSwitch === 'function')));
+        const sCreate = await A0.signCount();
         const made = await call(A0.page, () => window.keoIdentity.create({ label: 'Pq A0' }));
+        const createPromptsA0 = (await A0.signCount()) - sCreate;
         check('an identity made by the package as built is made and signed in', made.ok && /^did:keo:/.test(made.r.did) && made.r.session, made);
+        note('MEASURED (virtual authenticator, one run): creating an identity WITH keys moved the authenticator\'s sign counter by ' + createPromptsA0 + ' (making the passkey counts one)');
+        check('creating asks THREE passkey prompts (make the passkey, sign the inception, sign the session certificate): the sign counter moves by three', made.ok && createPromptsA0 === 3, createPromptsA0);
+        const c0 = made.ok ? made.r.session.cert : null;
+        check('the first session\'s certificate was signed by the passkey, with the post-quantum half inside, and says so', made.ok && made.r.certSigned === true && made.r.signInAgain === undefined && !!c0 && c0.via === undefined && !!c0.pq && !!c0.assertion, made.ok && [made.r.certSigned, c0 && Object.keys(c0)]);
+        {
+          const rec0 = made.ok ? (await call(A0.page, (d) => window.__t.idbGet(d), made.r.did)).r : null, log0 = rec0 ? logOfRec(rec0) : null;
+          const f0 = log0 ? await kdN.verifyLog(log0, made.r.did) : null;
+          const pqErr = f0 && f0.ok && c0 ? await pqN.certPqError(c0, f0.state.pq) : 'no log';
+          const ass0 = f0 && f0.ok && c0 ? await kdN.verifyAssertion(Object.assign({ keyId: rec0.credentialId }, c0.assertion), f0.state.authority.keys[0].jwk, await kdN.eventHash(Object.assign({}, c0, { assertion: undefined }))) : false;
+          check('...its post-quantum signature verifies against the key in the log, and the passkey\'s assertion covers the certificate with it inside (Node\'s reader)', pqErr === null && ass0 === true, [pqErr, ass0]);
+          // the point of the change: a card made RIGHT AFTER creating (no sign-in in between) is accepted
+          const cardNow = await call(A0.page, async () => window.keoCards.exportText());
+          const cmNow = cardNow.ok ? helloN.cardFromText(cardNow.r) : null;
+          const cvNow = cardNow.ok ? await helloN.verifyCard(cmNow, { audience: 'chrome-extension://' + ID, pin: async () => ({ status: 'new' }) }) : null;
+          check('a card signed in the session create made, with no sign-in between, is accepted by Node\'s reader', cardNow.ok && cvNow.ok === true, [cardNow.e, cvNow && cvNow.error]);
+        }
         const rec = made.ok ? (await call(A0.page, (d) => window.__t.idbGet(d), made.r.did)).r : null, log = rec ? logOfRec(rec) : null;
         check('it carries post-quantum keys in its inception, a possession proof and an attestation of seq 0', !!log && !!log.inception.state.pq && log.inception.state.devices.every((d) => typeof d.pq === 'string') && !!log.sigs.pq && !!log.pqHead && log.pqHead.seq === 0, log && Object.keys(log));
         const ps = await call(A0.page, () => window.keoIdentity.pqState());
@@ -187,6 +206,28 @@ function byhandChecks(log, did, rawSecret, label) {
         const cm = card.ok ? helloN.cardFromText(card.r) : null;
         const cv = card.ok ? await helloN.verifyCard(cm, { audience: 'chrome-extension://' + ID, pin: async () => ({ status: 'new' }) }) : null;
         check('a card from it carries `pq` and is accepted by Node\'s reader', card.ok && !!cm.pq && cv.ok === true, [card.e, cv && cv.error]);
+
+        // the third prompt turned down: the identity is made and kept, the session starts on the inception certificate and the answer says to sign in again.
+        // The failure is made by a wrapper that rejects the THIRD credentials.get of one create (counting calls and refusing one is all it does); the
+        // authenticator never sees that call, so the sign counter moves by two (the passkey made and the inception signed).
+        await call(A0.page, () => window.keoIdentity.signOut());
+        await A0.page.evaluate(() => { const real = navigator.credentials.get.bind(navigator.credentials); window.__gets = 0; window.__failThird = true;
+          navigator.credentials.get = function (o) { window.__gets++; if (window.__failThird && window.__gets === 2) { window.__failThird = false; return Promise.reject(new DOMException('turned down by the test', 'NotAllowedError')); } return real(o); }; });
+        const sDecl = await A0.signCount();
+        const decl = await call(A0.page, () => window.keoIdentity.create({ label: 'Pq A0 declined' }));
+        const declPrompts = (await A0.signCount()) - sDecl;
+        const gets = await A0.page.evaluate(() => window.__gets);
+        check('(declined) the wrapper saw the two prompts of this create and refused the second get, which is the certificate\'s', gets === 2, gets);
+        check('(declined) the identity is still made and signed in, and the answer says the certificate was NOT signed and to sign in again, with the reason', decl.ok && /^did:keo:/.test(decl.r.did) && !!decl.r.session && decl.r.certSigned === false && decl.r.signInAgain === true && /turned down/.test(decl.r.certWhy || ''), decl.ok ? [decl.r.certSigned, decl.r.signInAgain, decl.r.certWhy] : decl);
+        check('(declined) the session is the one on the inception certificate and the authenticator was asked twice (the passkey made, the inception signed: the third request never reached it)', decl.ok && decl.r.session.cert.via === 'inception' && declPrompts === 2, decl.ok && [decl.r.session.cert.via, declPrompts]);
+        const declRec = decl.ok ? (await call(A0.page, (d) => window.__t.idbGet(d), decl.r.did)).r : null;
+        check('(declined) the record is kept and verifies as a log with keys', !!declRec && (await kdN.verifyCurrent(logOfRec(declRec))).ok === true, declRec && Object.keys(declRec));
+        if (decl.ok) {
+          const sSI = await A0.signCount();
+          await call(A0.page, () => window.keoIdentity.signOut());
+          const sin = await call(A0.page, (d) => window.keoIdentity.signIn({ did: d }), decl.r.did);
+          check('(declined) signing in afterwards gives the passkey-signed certificate', sin.ok && !!sin.r.session.cert.pq && sin.r.session.cert.via === undefined && (await A0.signCount()) - sSI === 2, sin.ok ? [Object.keys(sin.r.session.cert), (await A0.signCount()) - sSI] : sin);
+        }
       } finally { await A0.ctx.close(); }
     }
 
@@ -204,6 +245,7 @@ function byhandChecks(log, did, rawSecret, label) {
         const made = await call(A.page, () => window.keoIdentity.create({ label: 'Pq A' }));
         const s1 = await A.signCount();
         check('an identity is made and signed in', made.ok && /^did:keo:/.test(made.r.did) && made.r.session, made);
+        check('...with no third prompt and the session on the inception certificate, as before (an identity with no keys has nothing for a third prompt to sign)', made.ok && made.r.certSigned === undefined && made.r.signInAgain === undefined && made.r.session.cert.via === 'inception', made.ok && [made.r.certSigned, made.r.signInAgain, made.r.session.cert.via]);
         const CIDA = made.r.did;
         createPromptsA = s1 - s0;
         note('MEASURED (virtual authenticator, one run): creating an identity with the switch OFF moved the authenticator\'s sign counter by ' + createPromptsA);
@@ -244,7 +286,8 @@ function byhandChecks(log, did, rawSecret, label) {
         const createPrompts = (await B.signCount()) - s0;
         check('a new identity is made and signed in', made.ok && /^did:keo:/.test(made.r.did) && made.r.session, made);
         DIDB = made.r.did;
-        check('creating moves the authenticator\'s sign counter exactly as much as with the switch off (no extra prompt)', createPrompts === createPromptsA, [createPrompts, createPromptsA]);
+        check('creating moves the authenticator\'s sign counter by exactly ONE more than with the switch off (the prompt that signs the session certificate)', createPrompts === createPromptsA + 1, [createPrompts, createPromptsA]);
+        check('...and the first session\'s certificate is the passkey-signed one', made.ok && made.r.certSigned === true && made.r.session.cert.via === undefined && !!made.r.session.cert.pq, made.ok && made.r.session.cert && Object.keys(made.r.session.cert));
         const rec = (await call(B.page, (d) => window.__t.idbGet(d), DIDB)).r;
         const log = logOfRec(rec);
         const st = log.inception.state;

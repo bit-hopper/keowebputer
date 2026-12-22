@@ -8,14 +8,14 @@
 // built here from the working tree under a throwaway key (another origin) and left AS SHIPPED, switch off: a link needs no switch on the side that joins, and
 // this shows it. The shipped package is not touched. B's three identity files are compared byte for byte with the repository's, so what is run is the working tree.
 // Prompts, in order (each is announced BEFORE it starts; the counts are the virtual authenticator's sign counter in tests/keo-pqlink-wire-test.js):
-//   1 + 2   A  create the identity (with post-quantum keys): make the passkey, then sign the inception
-//   3       B  make B's own passkey for the request
-//   4 + 5   A  approve the new webputer: unlock the account secret, then sign the event that adds it
-//   6       B  add this webputer: B's passkey co-signs the same event
+//   1 + 2 + 3  A  create the identity (with post-quantum keys): make the passkey, sign the inception, then sign the session certificate (the third prompt)
+//   4       B  make B's own passkey for the request
+//   5 + 6   A  approve the new webputer: unlock the account secret, then sign the event that adds it
+//   7       B  add this webputer: B's passkey co-signs the same event
 //   (none)  A  takes the finished code back, with the attestation of the log's new end
-//   7 + 8   B  sign out and sign in: an identity with keys asks two prompts
-//   9 + 10  A  sign out and sign in again, now that its log grew
-// 10 prompts in all if nothing fails. KEO_COUNT=1 adds a page-side pass-through counting the CALLS to navigator.credentials.get and .create on each page (off by
+//   8 + 9   B  sign out and sign in: an identity with keys asks two prompts
+//   10 + 11 A  sign out and sign in again, now that its log grew
+// 11 prompts in all if nothing fails. KEO_COUNT=1 adds a page-side pass-through counting the CALLS to navigator.credentials.get and .create on each page (off by
 // default: a wrapper changes the thing under test); without it the prompt count is the person's account, not measured here.
 // KEO_VIRTUAL=1 answers every prompt with a virtual authenticator with PRF in a headless browser: a DRY RUN of THIS SCRIPT only. It proves nothing about a real
 // authenticator and its output must never be reported as the real run.
@@ -134,7 +134,7 @@ async function cardCheck(side, label, origin) {
   check('(setup) the two sides are two different origins', ORIGIN_A !== ORIGIN_B, { ORIGIN_A, ORIGIN_B });
   check('(setup) side B is the package as it ships: the post-quantum switch is ON and no setter exists', /var PQ_PRODUCE_ENABLED = true;/.test(fs.readFileSync(path.join(EXT_B, 'keo-identity.js'), 'utf8')) && !/__pqSwitch/.test(fs.readFileSync(path.join(EXT_B, 'keo-identity.js'), 'utf8')));
   say('side A: ' + ORIGIN_A + ' (copy with the setter)   side B: ' + ORIGIN_B + ' (as shipped)' + (virtual ? '   [KEO_VIRTUAL=1: a DRY RUN with virtual authenticators, NOT the real run]' : ''));
-  if (!virtual) say('Have the OS passkey prompt ready. About ten approvals are coming; each is announced first. Do not touch the browser windows.');
+  if (!virtual) say('Have the OS passkey prompt ready. About eleven approvals are coming; each is announced first. Do not touch the browser windows.');
   if (Object.values(results).some((r) => !r.ok)) { say('Stopping: the setup is wrong.'); process.exit(1); }
 
   const A = await launch(HOOK, 'profile-link-a', 'A'), B = await launch(EXT_B, 'profile-link-b', 'B');
@@ -154,18 +154,18 @@ async function cardCheck(side, label, origin) {
     say('client capabilities (relevant): ' + JSON.stringify(env.caps && { prf: env.caps['extension:prf'], hybrid: env.caps.hybridTransport, uvpaa: env.caps.userVerifyingPlatformAuthenticator }));
     results.environment = { ok: true, detail: env };
 
-    // ---- prompts 1 + 2: the identity, with keys, on A
-    const made = await step(A.page, 'create (A)', 'PROMPTS 1 and 2 coming (side A): making the passkey, then signing the new identity, which carries post-quantum keys. Approve both.', () => window.keoIdentity.create({ label: 'Real pq link A' }));
+    // ---- prompts 1 + 2 + 3: the identity, with keys, on A
+    const made = await step(A.page, 'create (A)', 'PROMPTS 1, 2 and 3 coming (side A): making the passkey, signing the new identity, then signing the session, which carries post-quantum keys. Approve all three.', () => window.keoIdentity.create({ label: 'Real pq link A' }));
     check('A: an identity is made on the real authenticator, signed in', made.ok && made.r && /^did:keo:/.test(made.r.did) && made.r.session, made);
     if (!made.ok) throw new Error('create failed; nothing can be linked. If this is NotAllowedError, check the environment (browser and OS passkey provider) before suspecting the code.');
     const DID = made.r.did;
     say('DID: ' + DID);
-    if (count) check('A create: TWO credential requests were made', made.calls === 2, made.calls);
+    if (count) check('A create: THREE credential requests were made', made.calls === 3, made.calls);
     const rec0 = (await recOf(A.page, DID)).r;
     check('A: the new identity has post-quantum keys, one device and an attestation of seq 0', rec0 && !!rec0.inception.state.pq && rec0.inception.state.devices.length === 1 && rec0.pqHead && rec0.pqHead.seq === 0 && rec0.events.length === 0, rec0 && { pq: !!rec0.inception.state.pq, devices: rec0.inception.state.devices.length, head: rec0.pqHead && rec0.pqHead.seq });
 
-    // ---- prompt 3: B's request
-    const req = await step(B.page, 'request (B)', 'PROMPT 3 coming (side B): making B\'s own passkey for the request. Approve it.', () => window.keoIdentity.enrollRequest({ label: 'Real pq link B' }));
+    // ---- prompt 4: B's request
+    const req = await step(B.page, 'request (B)', 'PROMPT 4 coming (side B): making B\'s own passkey for the request. Approve it.', () => window.keoIdentity.enrollRequest({ label: 'Real pq link B' }));
     const R = req.r || {};
     check('B: a request is made with a passkey of its own on B\'s origin; it is version 2 (it asks for protection against a future computer) and holds public data only', req.ok && R.request && R.request.v === 2 && R.rpId === ORIGIN_B && R.words && R.words.length === 8 && !/"d":/.test(JSON.stringify(R.request)), req);
     if (!req.ok) throw new Error('request failed');
@@ -173,8 +173,8 @@ async function cardCheck(side, label, origin) {
     const said = R.words.join(' ');
     say('the eight words B shows: ' + said);
 
-    // ---- prompts 4 + 5: A grants (the typed words are the guard; the script plays the person who typed them)
-    const gr = await step(A.page, 'grant (A)', 'PROMPTS 4 and 5 coming (side A): approving the new webputer: unlocking the account secret, then signing the event that adds it. Approve both.', (a) => window.keoIdentity.enrollGrant(a), { did: DID, request: R.request, confirm: said });
+    // ---- prompts 5 + 6: A grants (the typed words are the guard; the script plays the person who typed them)
+    const gr = await step(A.page, 'grant (A)', 'PROMPTS 5 and 6 coming (side A): approving the new webputer: unlocking the account secret, then signing the event that adds it. Approve both.', (a) => window.keoIdentity.enrollGrant(a), { did: DID, request: R.request, confirm: said });
     const G = gr.r || {};
     check('A: with the right words a grant is made; it lists the new device WITH a post-quantum commitment and carries the attestation of the log\'s new end (seq 1)', gr.ok && G.kind === 'enroll-grant' && G.event && G.event.type === 'add-authority' && G.event.add && G.event.add.device && typeof G.event.add.device.pq === 'string' && G.pqHead && G.pqHead.seq === 1, gr.ok ? { kind: G.kind, hasPq: !!(G.event && G.event.add && G.event.add.device && G.event.add.device.pq), head: G.pqHead && G.pqHead.seq } : gr);
     if (!gr.ok) throw new Error('grant failed');
@@ -183,11 +183,11 @@ async function cardCheck(side, label, origin) {
     const recA1 = (await recOf(A.page, DID)).r;
     check('A: until the finished code comes back it keeps its log as it was', JSON.stringify(recA1.events) === JSON.stringify(rec0.events) && JSON.stringify(recA1.pqHead) === JSON.stringify(rec0.pqHead));
 
-    // ---- prompt 6: B completes
+    // ---- prompt 7: B completes
     const pre = await inPage(B.page, (g) => window.keoIdentity.enrollPreview(g), G);
     check('B: the preview names the identity and gives its eight words', pre.ok && pre.r.did === DID && pre.r.words.length === 8, pre);
     if (!pre.ok) throw new Error('preview failed');
-    const done = await step(B.page, 'complete (B)', 'PROMPT 6 coming (side B): adding this webputer to the identity (B\'s passkey co-signs the event). Approve it.', (a) => window.keoIdentity.enrollComplete(a), { grant: G, confirm: pre.r.words.join(' ') });
+    const done = await step(B.page, 'complete (B)', 'PROMPT 7 coming (side B): adding this webputer to the identity (B\'s passkey co-signs the event). Approve it.', (a) => window.keoIdentity.enrollComplete(a), { grant: G, confirm: pre.r.words.join(' ') });
     const D = done.r || {};
     check('B: the identity is taken on B (two passkeys, a session, one event in the log) and the finished code carries the attestation back', done.ok && D.did === DID && D.authorityKeys === 2 && D.session && D.done && D.done.events && D.done.events.length === 1 && JSON.stringify(D.done.pqHead) === JSON.stringify(G.pqHead), done.ok ? { authorityKeys: D.authorityKeys, events: D.done && D.done.events && D.done.events.length } : done);
     if (!done.ok) throw new Error('complete failed');
@@ -199,15 +199,15 @@ async function cardCheck(side, label, origin) {
     check('A: takes the finished code; two passkeys are listed', acc.ok && acc.r.authorityKeys === 2, acc);
     if (count) check('A accept: NO credential request was made', (await calls(A.page)) === accC0, (await calls(A.page)) - accC0);
 
-    // ---- prompts 7 + 8: B signs in with keys
+    // ---- prompts 8 + 9: B signs in with keys
     await inPage(B.page, () => window.keoIdentity.signOut());
-    const siB = await step(B.page, 'sign-in (B)', 'PROMPTS 7 and 8 coming (side B): signing in with B\'s own passkey: unlock the account secret, then sign the certificate that carries the post-quantum half. Approve both.', (d) => window.keoIdentity.signIn({ did: d }), DID);
+    const siB = await step(B.page, 'sign-in (B)', 'PROMPTS 8 and 9 coming (side B): signing in with B\'s own passkey: unlock the account secret, then sign the certificate that carries the post-quantum half. Approve both.', (d) => window.keoIdentity.signIn({ did: d }), DID);
     check('B: signs in with its own passkey (the assertion names B\'s origin) and the post-quantum key is usable', siB.ok && siB.r.assertionOrigin === ORIGIN_B && siB.r.secretNonExtractable === true && siB.r.pq && siB.r.pq.ok === true, siB);
     if (count) check('B sign-in: TWO credential requests were made', siB.calls === 2, siB.calls);
 
-    // ---- prompts 9 + 10: A signs in after its log grew
+    // ---- prompts 10 + 11: A signs in after its log grew
     await inPage(A.page, () => window.keoIdentity.signOut());
-    const siA = await step(A.page, 'sign-in (A)', 'PROMPTS 9 and 10 coming (side A): signing in again now that the identity has two passkeys. Approve both.', (d) => window.keoIdentity.signIn({ did: d }), DID);
+    const siA = await step(A.page, 'sign-in (A)', 'PROMPTS 10 and 11 coming (side A): signing in again now that the identity has two passkeys. Approve both.', (d) => window.keoIdentity.signIn({ did: d }), DID);
     check('A: signs in again with its own passkey (the assertion names A\'s origin), two passkeys, the post-quantum key usable', siA.ok && siA.r.assertionOrigin === ORIGIN_A && siA.r.authorityKeys === 2 && siA.r.secretNonExtractable === true && siA.r.pq && siA.r.pq.ok === true, siA);
     if (count) check('A sign-in: TWO credential requests were made', siA.calls === 2, siA.calls);
 
