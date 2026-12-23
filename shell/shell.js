@@ -527,7 +527,8 @@
     // The identity's own profile (keo-profile.js): name, bio, picture, links and the rest of what the profile window shows, kept sealed on this
     // device. The shell checks every field and refuses what is not one; nothing is sent anywhere. Signed in only.
     'profile.get': function () { return window.keoProfile.get(); },
-    'profile.set': function (a) { return window.keoProfile.set(a.payload); },
+    // `a.who` is optional: { field: 'anyone' | 'friends' | 'orbit' | 'private' } for the fields whose choice changes (default for every field: private).
+    'profile.set': function (a) { return window.keoProfile.set(a.payload, a.who); },
     // The identity's own badge row (keo-badges.js): the whole list is read and written at once, checked as a whole, sealed on this device. Signed in only.
     'badges.get': function () { return window.keoBadges.get(); },
     'badges.set': function (a) { return window.keoBadges.set(a.badges); },

@@ -111,6 +111,33 @@
   function empty() {
     return { displayName: '', pronouns: '', bio: '', avatarUrl: null, bannerUrl: null, links: [], sunSign: '', moonSign: '', risingSign: '', ethAddress: '', socialAccounts: [], orbit: { status: null, spotlights: [] } };
   }
+  // WHO MAY SEE a field: one choice per profile field, the same four the badges use. Kept beside the payload, never inside it, so the payload
+  // stays exactly what a host keeps. A field with no choice is PRIVATE: an upgrade, a new field and a record from before this existed all publish
+  // nothing. Only the choices that are not private are stored (the stored form is then one form), and `view` gives every field its choice.
+  // Nothing on this device reads a choice but the manifest (shell/keo-manifest.js, which takes it as `{ payload key: choice }`); `friends` and
+  // `orbit` are kept and given back like the badges' and are not yet shown to anyone.
+  var VISIBILITY = ['anyone', 'friends', 'orbit', 'private'];
+  function cleanVisibility(v) {
+    plainObject(v, 'The who-sees settings');
+    var out = {};
+    Object.keys(v).forEach(function (k) {
+      if (!Object.prototype.hasOwnProperty.call(FIELDS, k)) throw fail('There is no profile field called "' + String(k).slice(0, 40) + '" to choose who sees.');
+      if (typeof v[k] !== 'string' || VISIBILITY.indexOf(v[k]) < 0) throw fail('Who may see a field must be one of ' + VISIBILITY.join(', ') + '.');
+      out[k] = v[k];
+    });
+    return out;
+  }
+  // The choices as they are kept: no 'private' entries (that is what no entry means).
+  function sparse(v) {
+    var out = {};
+    Object.keys(v).forEach(function (k) { if (v[k] !== 'private') out[k] = v[k]; });
+    return out;
+  }
+  function allVisibility(kept) {
+    var out = {};
+    Object.keys(FIELDS).forEach(function (k) { out[k] = Object.prototype.hasOwnProperty.call(kept || {}, k) ? kept[k] : 'private'; });
+    return out;
+  }
   // The fields a partial payload names, checked. `updatedAt` and other bookkeeping are the store's own and are ignored when a caller sends back
   // a payload it was given; any other unknown key is refused.
   var BOOKKEEPING = { updatedAt: 1 };
@@ -159,27 +186,32 @@
       catch (e) { throw fail('The profile could not be decrypted (wrong identity, or the record was changed).'); }
       // Read back through the same checks: a record that this file would not have written is refused, not shown.
       if (!obj || obj.v !== 1 || typeof obj.created !== 'string' || typeof obj.updated !== 'string') throw fail('The profile could not be read.');
-      return { payload: Object.assign(empty(), clean(obj.payload || {}, did)), created: obj.created, updated: obj.updated };
+      // A record from before who-sees existed has none: every field is private. One that has a choice this file would not have written is refused.
+      var vis = obj.visibility === undefined ? {} : sparse(cleanVisibility(obj.visibility));
+      return { payload: Object.assign(empty(), clean(obj.payload || {}, did)), visibility: vis, created: obj.created, updated: obj.updated };
     }
     // What the world is given: the payload with the name filled in from the webName when none was written.
     function view(r, label) {
       var p = Object.assign(empty(), r ? r.payload : {});
       var defaulted = !p.displayName;
       if (defaulted) p.displayName = String(label == null ? '' : label).slice(0, MAX_NAME);
-      return { payload: p, created: r ? r.created : null, updated: r ? r.updated : null, stored: !!r, nameFromWebName: defaulted };
+      return { payload: p, visibility: allVisibility(r ? r.visibility : null), created: r ? r.created : null, updated: r ? r.updated : null, stored: !!r, nameFromWebName: defaulted };
     }
     return {
       get: function (label) { return serial(async function () { return view(await read(), label); }); },
       // partial: the fields to change (any subset of the profile fields). Resolves what get() would now answer.
-      set: function (partial, label) {
+      // who: the choices to change, { field: 'anyone' | 'friends' | 'orbit' | 'private' } (any subset; the others stay). Checked before anything is
+      // written, so a refused choice leaves the fields unsaved too.
+      set: function (partial, label, who) {
         return serial(async function () {
           var changes = clean(partial, did);
+          var whoChanges = who === undefined || who === null ? {} : cleanVisibility(who);
           // The window sends the name it was showing, which is the webName until one is written: saving that unchanged must not turn the
           // webName into a written name (a later rename would then not show). A name equal to the webName is kept as "none written".
           if (typeof changes.displayName === 'string' && label != null && changes.displayName === String(label).trim().slice(0, MAX_NAME)) changes.displayName = '';
           var cur = await read();
           var t = now();
-          var next = { v: 1, payload: Object.assign(empty(), cur ? cur.payload : {}, changes), created: cur ? cur.created : t, updated: t };
+          var next = { v: 1, payload: Object.assign(empty(), cur ? cur.payload : {}, changes), visibility: sparse(Object.assign({}, cur ? cur.visibility : {}, whoChanges)), created: cur ? cur.created : t, updated: t };
           await backend.put(did, await seal(next));
           return view(next, label);
         });
@@ -188,7 +220,7 @@
     };
   }
 
-  var api = { create: create, memoryBackend: memoryBackend, FIELDS: Object.keys(FIELDS), LIMITS: { name: MAX_NAME, pronouns: MAX_PRONOUNS, bio: MAX_BIO, links: MAX_LINKS, accounts: MAX_ACCOUNTS, spotlights: MAX_SPOTS, url: MAX_URL, avatar: MAX_AVATAR, banner: MAX_BANNER } };
+  var api = { create: create, memoryBackend: memoryBackend, FIELDS: Object.keys(FIELDS), VISIBILITY: VISIBILITY, LIMITS: { name: MAX_NAME, pronouns: MAX_PRONOUNS, bio: MAX_BIO, links: MAX_LINKS, accounts: MAX_ACCOUNTS, spotlights: MAX_SPOTS, url: MAX_URL, avatar: MAX_AVATAR, banner: MAX_BANNER } };
   if (node) { module.exports = api; return; }
   root.keoProfileStore = api;
 
@@ -255,7 +287,7 @@
   function inOrder(fn) { var p = wire.then(function () { return withStore(fn); }); wire = p.catch(function () {}); return p; }
   root.keoProfile = {
     get: function () { return inOrder(function (st, label, did) { return st.get(label).then(function (r) { return withJoined(r, did); }); }); },
-    set: function (partial) { return inOrder(function (st, label, did) { return st.set(partial, label).then(function (r) { return withJoined(r, did); }); }); },
+    set: function (partial, who) { return inOrder(function (st, label, did) { return st.set(partial, label, who).then(function (r) { return withJoined(r, did); }); }); },
     // Removes the profile of an identity from this device. Needs no key.
     purge: function (did) {
       if (typeof did !== 'string' || !did) return Promise.reject(new Error('The profile store needs an identity.'));

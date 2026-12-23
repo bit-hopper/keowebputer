@@ -152,6 +152,78 @@ const jpeg = (n) => 'data:image/jpeg;base64,' + 'QUJD'.repeat(n || 8);
   const r = await refused(Promise.all([S10.store.set({ bio: 'x' }), S10.store.set({ sunSign: 'nope' })]));
   ok('a refused save in the middle does not stop the ones after it', !!r && (await S10.store.set({ moonSign: 'Leo' })).payload.moonSign === 'Leo');
 
+  // ================================================================ who sees each field (P-1 of publishing a snapshot)
+  const M = require(path.join(__dirname, '..', 'shell', 'keo-manifest.js'));
+  const SV = mk();
+  const v0 = await SV.store.get('Vee');
+  ok('with nothing kept every field is private, and every field is named', !!v0.visibility && P.FIELDS.every((k) => v0.visibility[k] === 'private') && Object.keys(v0.visibility).length === P.FIELDS.length, v0.visibility);
+  ok('the module names the four choices, in the badges\' order', JSON.stringify(P.VISIBILITY) === JSON.stringify(['anyone', 'friends', 'orbit', 'private']));
+  ok('the choices are the manifest\'s own four', JSON.stringify(P.VISIBILITY) === JSON.stringify(M.VISIBILITY));
+  const vs1 = await SV.store.set({ bio: 'hello', pronouns: 'they' }, 'Vee');
+  ok('a save that names no choice leaves every field private', P.FIELDS.every((k) => vs1.visibility[k] === 'private'), vs1.visibility);
+  const vs2 = await SV.store.set({}, 'Vee', { bio: 'anyone', orbit: 'friends' });
+  ok('a choice alone (no field changes) is kept and given back for every field', vs2.visibility.bio === 'anyone' && vs2.visibility.orbit === 'friends' && vs2.visibility.pronouns === 'private' && vs2.payload.bio === 'hello', vs2.visibility);
+  ok('a read from a new store over the same disk gives the same choices', JSON.stringify((await mk({ backend: SV.backend }).store.get('Vee')).visibility) === JSON.stringify(vs2.visibility));
+  const vs3 = await SV.store.set({ bio: 'changed' }, 'Vee');
+  ok('a save of a field that names no choice keeps the choices already made', vs3.visibility.bio === 'anyone' && vs3.visibility.orbit === 'friends');
+  const vs4 = await SV.store.set({}, 'Vee', { bio: 'orbit' });
+  ok('a choice names only what changes: the others stay', vs4.visibility.bio === 'orbit' && vs4.visibility.orbit === 'friends');
+  const vs5 = await SV.store.set({ pronouns: 'she' }, 'Vee', { pronouns: 'anyone' });
+  ok('a field and its choice can be saved together', vs5.payload.pronouns === 'she' && vs5.visibility.pronouns === 'anyone');
+  const vs6 = await SV.store.set({}, 'Vee', { bio: 'private', orbit: 'private', pronouns: 'private' });
+  ok('choosing private again takes a field back', P.FIELDS.every((k) => vs6.visibility[k] === 'private'), vs6.visibility);
+  ok('only choices that are not private are stored (one stored form)', await (async () => {
+    const SS = mk(); await SS.store.set({ bio: 'x' }, 'L', { bio: 'private', sunSign: 'anyone' });
+    const raw = SS.backend.all()[DID_A], dec = await subtle.decrypt({ name: 'AES-GCM', iv: raw.iv, additionalData: new TextEncoder().encode('keo-profile\n' + DID_A) }, key, raw.ct);
+    return JSON.stringify(JSON.parse(new TextDecoder().decode(dec)).visibility) === JSON.stringify({ sunSign: 'anyone' });
+  })());
+  const nullErr = await refused(SV.store.set({ bio: 'n' }, 'Vee', null)), undefErr = await refused(SV.store.set({ bio: 'u' }, 'Vee', undefined));
+  ok('a choice with null or undefined means no change (nothing refused, nothing changed)', nullErr === null && undefErr === null && (await SV.store.get('Vee')).visibility.bio === 'private', [nullErr, undefErr]);
+
+  // what is refused (and nothing of the same save is written)
+  const SR = mk();
+  await SR.store.set({ bio: 'kept' }, 'L', { bio: 'anyone' });
+  const beforeWho = JSON.stringify(SR.backend.all()[DID_A].ct);
+  for (const [name, who] of [['a field that is not a profile field', { rogue: 'anyone' }], ['the badges as a field', { badges: 'anyone' }], ['updatedAt', { updatedAt: 'anyone' }],
+    ['a choice that is not one of the four', { bio: 'public' }], ['a choice in capitals', { bio: 'Anyone' }], ['an empty choice', { bio: '' }], ['a number', { bio: 1 }], ['null', { bio: null }], ['a list', { bio: ['anyone'] }],
+    ['a list as the whole', ['bio']], ['text as the whole', 'anyone'], ['a number as the whole', 7], ['a __proto__ key', JSON.parse('{"__proto__":"anyone"}')], ['constructor', { constructor: 'anyone' }]]) {
+    const msg = await refused(SR.store.set({ bio: 'should not be kept' }, 'L', who));
+    ok('who-sees refused: ' + name, !!msg && (await SR.store.get('L')).payload.bio === 'kept' && JSON.stringify(SR.backend.all()[DID_A].ct) === beforeWho, msg);
+  }
+  ok('a refused choice names the field, cut to forty characters', /There is no profile field called "x{40}"/.test(await refused(SR.store.set({}, 'L', { ['x'.repeat(100)]: 'anyone' }))));
+  ok('the sentence for a bad choice lists the four', /anyone, friends, orbit, private/.test(await refused(SR.store.set({}, 'L', { bio: 'all' }))));
+
+  // a record on the disk
+  ok('a record from before who-sees existed (no member) reads as every field private', await (async () => {
+    const rs = await forge({ v: 1, payload: { bio: 'old' }, created: 'a', updated: 'b' });
+    const g = await rs.get('x');
+    return g.payload.bio === 'old' && P.FIELDS.every((k) => g.visibility[k] === 'private');
+  })());
+  ok('a sealed record with a choice for a field that is not one is refused when read', !!(await refused((await forge({ v: 1, payload: {}, visibility: { rogue: 'anyone' }, created: 'a', updated: 'b' })).get('x'))));
+  ok('a sealed record with a choice that is not one of the four is refused when read', !!(await refused((await forge({ v: 1, payload: {}, visibility: { bio: 'everyone' }, created: 'a', updated: 'b' })).get('x'))));
+  ok('a sealed record whose choices are not an object is refused when read', !!(await refused((await forge({ v: 1, payload: {}, visibility: 'anyone', created: 'a', updated: 'b' })).get('x'))) && !!(await refused((await forge({ v: 1, payload: {}, visibility: null, created: 'a', updated: 'b' })).get('x'))));
+  ok('a sealed record that says private is read as private', (await (await forge({ v: 1, payload: {}, visibility: { bio: 'private' }, created: 'a', updated: 'b' })).get('x')).visibility.bio === 'private');
+  ok('the choices are sealed with the rest: the disk holds no choice in the open', await (async () => {
+    const SC = mk(); await SC.store.set({ bio: 'x' }, 'L', { bio: 'anyone' });
+    const raw = SC.backend.all()[DID_A]; return !/anyone|visibility/.test(Buffer.from(raw.ct).toString('latin1'));
+  })());
+  ok('another identity on the same disk has none of these choices', await (async () => {
+    const b = P.memoryBackend(); await mk({ backend: b }).store.set({ bio: 'x' }, 'A', { bio: 'anyone' });
+    return (await mk({ backend: b, did: DID_B }).store.get('B')).visibility.bio === 'private';
+  })());
+
+  // what the manifest takes: the store's answer, as it is, is the manifest's input
+  const given = (g) => ({ payload: g.payload, visibility: g.visibility, nameFromWebName: g.nameFromWebName });
+  const SM = mk();
+  await SM.store.set({ displayName: 'Maya R', bio: 'public bio', pronouns: 'she/her', sunSign: 'Leo' }, 'Maya', { bio: 'anyone', displayName: 'anyone', sunSign: 'friends' });
+  const built = M.build({ did: DID_A, seq: 1, time: '2026-12-23T00:00:00.000Z', profile: given(await SM.store.get('Maya')) });
+  const pubKeys = built.manifest.items.map((it) => it.kind + ':' + (it.id || '')).join(',');
+  ok('the manifest takes the store\'s answer: the fields chosen anyone are published', built.manifest.items.length === 2 && /bio/.test(JSON.stringify(built.manifest.items)) && /Maya R/.test(JSON.stringify(built.manifest.items)), pubKeys);
+  ok('a field chosen friends is left out and said so', built.left.some((l) => /sunSign/.test(l.id || '') && l.why === 'audience'), built.left);
+  ok('a private field is left out and its words are not in the manifest', !/she\/her/.test(Buffer.from(built.bytes).toString()) && built.left.some((l) => /pronouns/.test(l.id || '') && l.why === 'private'), built.left);
+  ok('a profile nobody has chosen anything for publishes nothing', M.build({ did: DID_A, seq: 1, time: '2026-12-23T00:00:00.000Z', profile: given(await mk().store.get('Maya')) }).manifest.items.length === 0);
+  ok('every field the store can keep has a choice the manifest knows', P.FIELDS.every((k) => { try { M.build({ did: DID_A, seq: 1, time: '2026-12-23T00:00:00.000Z', profile: { payload: {}, visibility: { [k]: 'anyone' } } }); return true; } catch (e) { return false; } }));
+
   // ================================================================ removing
   const S11 = mk();
   await S11.store.set({ bio: 'x' });
