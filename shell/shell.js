@@ -607,6 +607,31 @@
         return hc.move({ address: address, name: newName, host: newHost });
       });
     },
+    // FORGETTING A HOST (keo-hostclient.js forget): the device lets go of the key it pinned for a host and of its records of the names held there, so that
+    // a host that was reset, and so shows a new key, can be used again. A pin is what stops a host being swapped for another, so this is asked as a
+    // question that says what it means, and the world cannot do it alone. The question names the host as this page parsed it and is asked only when
+    // this device holds something for that host. Nothing is sent to the host and no passkey is asked. Signed in only.
+    'host.forget': function (a) {
+      var hc = window.keoHostClient, host = typeof (a && a.host) === 'string' ? a.host.trim().toLowerCase() : '';
+      var bad = hc.hostError(host);
+      if (bad) return Promise.reject(new Error(bad));
+      return Promise.all([window.keoIdentity.current(), hc.holdsFor({ host: host })]).then(function (both) {
+        var s = both[0], held = both[1];
+        if (!s) throw new Error('Sign in first.');
+        if (!held.key && !held.names) throw new Error('This device holds nothing for ' + host + ': no pinned key and no webID there.');
+        var what = (held.key ? 'the key it pinned for ' + host : '') + (held.key && held.names ? ' and ' : '') +
+          (held.names ? 'its record' + (held.names === 1 ? '' : 's') + ' of ' + held.names + ' webID' + (held.names === 1 ? '' : 's') + ' held there' : '');
+        return window.keoConfirm.ask({
+          title: 'Forget what this device keeps for ' + host + '?', did: s.did, label: s.label, yes: 'Forget', no: 'Cancel',
+          text: 'Your webputer asked for this. If you did not just press Forget, press Cancel. This device will forget ' + what + '. The next key that ' + host +
+            ' shows will be believed as its own. Do this only when you know that the host was reset or lost its key: otherwise somebody else may be answering in its place. ' +
+            'Nothing is sent to the host and your passkey is not asked. A webID you hold there stays with the host.'
+        });
+      }).then(function (yes) {
+        if (!yes) throw new Error('Not forgotten: it was not confirmed.');
+        return hc.forget({ host: host });
+      });
+    },
     // The names this identity holds on hosts, as the hosts last said (public data: no key, no log). Signed in only.
     'host.records': function () { return window.keoHostClient.records(); },
     // How a host takes in new names (open, approval or closed): one plain GET of its public page, no question, no passkey, nothing kept; the host's own word,

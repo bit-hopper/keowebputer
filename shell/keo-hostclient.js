@@ -102,7 +102,11 @@
     throw new Error('That is not a host.');
   }
 
-  function fail(msg, extra) { var e = new Error(msg); e.name = 'HostError'; if (extra) Object.keys(extra).forEach(function (k) { e[k] = extra[k]; }); return e; }
+  // A refusal because the host now shows another key than the one pinned is named apart (`HostKeyChanged`), so a screen can offer to forget the
+  // pin without matching words: the world is handed an error's name and message only, never its other fields.
+  // The same refusal says where the way out is, because it can surface in any window that talks to a host, not only on the Host screen.
+  var KEY_HINT = ' If you know that the host was reset or lost its key, the Host screen of the Constellations window can make this device forget the old key.';
+  function fail(msg, extra) { var e = new Error(extra && extra.keyChanged ? msg + KEY_HINT : msg); e.name = extra && extra.keyChanged ? 'HostKeyChanged' : 'HostError'; if (extra) Object.keys(extra).forEach(function (k) { e[k] = extra[k]; }); return e; }
 
   // ---- the network: one request, a time limit, a size limit, no cookies, no redirect (a host that redirects is not the host that was named)
   async function request(url, init) {
@@ -431,6 +435,48 @@
       await writeRecord(s, rec);
       return { address: address, status: 'released', seq: att.seq };
     });
+  }
+
+  // FORGETTING A HOST: args { host }. Removes what this identity keeps FOR that host and nothing else: the key pinned for it and the records of
+  // names held there (each is signed by the pinned key, so none of them can be checked against a different key). No network, no passkey.
+  // WHY IT EXISTS: a pin is what stops a host from being swapped for another one, so it is never replaced by a claim or a read. A host that was
+  // reset (a new data folder, so a new key) or lost its key is a new host to everybody who pinned the old one (keo-server lib/hostkey.js), and
+  // without this the only way out was a new identity. The shell asks the person first and says what it means (shell.js `host.forget`).
+  // MUST NOT BE USED to make a refusal go away unseen: after it the next key this host shows is believed, first seen wins again, so the caller is
+  // a person's answer to a question, never a retry. It does not leave a name on the host (the host still holds it for this identity), forget a
+  // constellation's key, or touch another host. Resolves { host, key: whether a pin was held, names: how many name records went }.
+  async function forget(args) {
+    var s = await signedIn();
+    var host = hostOf(args);
+    return serial(async function () {
+      var cur = await signedIn();
+      if (cur.did !== s.did) throw fail('The session changed.');
+      var rec = await readRecord(s), now = heldIn(rec, host);
+      if (!now.key && !now.names.length) throw fail('This device holds nothing for ' + host + ': no pinned key and no webID there.');
+      delete rec.hosts[host];
+      now.names.forEach(function (k) { delete rec.names[k]; });
+      await writeRecord(s, rec);
+      return { host: host, key: now.key, names: now.names.length };
+    });
+  }
+  // What `forget` would remove, without removing it (no network): { host, key, names } as `forget` answers. The shell asks this first, so a person is
+  // never asked to confirm forgetting something that is not there.
+  async function holdsFor(args) {
+    var s = await signedIn();
+    var host = hostOf(args);
+    var now = heldIn(await serial(function () { return readRecord(s); }), host);
+    return { host: host, key: now.key, names: now.names.length };
+  }
+  function hostOf(args) {
+    var host = typeof (args && args.host) === 'string' ? args.host.trim().toLowerCase() : '', bad = hostError(host);
+    if (bad) throw fail(bad);
+    return host;
+  }
+  function heldIn(rec, host) {
+    return {
+      key: Object.prototype.hasOwnProperty.call(rec.hosts, host),
+      names: Object.keys(rec.names).filter(function (k) { return k.slice(k.indexOf('@') + 1) === host; })
+    };
   }
 
   // MOVING a name to another host: args { address (name@host as `records` lists it), host (the new host), name? (the name there; the same name when
@@ -986,7 +1032,7 @@
   }
 
   root.keoHostClient = {
-    claim: claim, release: release, move: move, records: records, readConstellation: readConstellation, sendEvent: sendEvent, lookup: lookup, search: search, listed: listed, setListing: setListing, callTicket: callTicket,
+    claim: claim, release: release, move: move, forget: forget, holdsFor: holdsFor, records: records, readConstellation: readConstellation, sendEvent: sendEvent, lookup: lookup, search: search, listed: listed, setListing: setListing, callTicket: callTicket,
     registration: registration, rooms: rooms, admin: admin, adminInput: adminInput, holdsCertificate: holdsCertificate, pendingText: pendingText, closedText: closedText,
     nameError: nameError, canonicalName: canonicalName, hostError: hostError, originOf: originOf,
     // Removes what this device kept for an identity (it needs no key). Not a way to leave a name: the host still holds it for them.
