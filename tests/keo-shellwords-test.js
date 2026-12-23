@@ -19,7 +19,7 @@ const once = [...shell.matchAll(/[Pp]asskey is asked (?:at most )?once(?!\s*\(tw
   .filter((m) => !/^\s*\/\//.test(lineOf(m.index)) && !/^\.'\) \+ ' keo makes a new key/.test(shell.slice(m.index + m[0].length, m.index + m[0].length + 40)));
 check('no sentence says the passkey is asked once (or at most once) without the words for an identity with quantum-safe keys', once.length === 0, once.map((m) => shell.slice(Math.max(0, m.index - 40), m.index + 90)));
 const withKeys = shell.split('asked once' + KEYS + ' to vouch').length - 1 + shell.split('asked at most once' + KEYS + ', to vouch').length - 1;
-check('the sentences that carry those words are there (the host questions: sixteen of them)', withKeys === 16, withKeys);
+check('the sentences that carry those words are there (the host questions: seventeen of them, the publish question being the last)', withKeys === 17, withKeys);
 const moves = [...shell.matchAll(/asked up to twice, once for each host(?!\s*\(up to four times if your identity has quantum-safe keys\))/g)];
 check('the move question says up to four times for an identity with keys', moves.length === 0 && shell.indexOf('up to twice, once for each host (up to four times if your identity has quantum-safe keys).') > 0, moves.length);
 check('the restore question says twice for a file of an identity with keys and once for another, chosen by the file', /\(d\.pq \? 'Your passkey is asked twice: once to unlock the identity and once to approve the new key for this webputer\.' : 'Your passkey is asked once\.'\)/.test(shell));

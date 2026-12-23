@@ -74,6 +74,28 @@
     });
   }
   var APPROVAL_NOTE = ' This host asks the hosts who run it before it gives out a name, so your request waits for their answer.';
+  // The words of the question before a page is published, from a plan THIS page built (keo-hostclient.js publishPlan): what goes public by kind and size (never the
+  // values: the person's own profile window shows those), how many items are not sent, which number this is and what it replaces. A plan with nothing public is
+  // said as it is: it takes down what was shown before.
+  function publishWords(p) {
+    var f = p.summary, FL = { displayName: 'your name', pronouns: 'your pronouns', bio: 'your bio', sunSign: 'your sun sign', moonSign: 'your moon sign', risingSign: 'your rising sign', ethAddress: 'your wallet address' };
+    var labels = f.fields.map(function (id) {
+      return id === 'links' ? (f.links === 1 ? '1 link' : f.links + ' links') : id === 'socialAccounts' ? (f.accounts === 1 ? '1 account' : f.accounts + ' accounts') : (FL[id] || id);
+    });
+    if (f.orbit) labels.push('your orbit (status and spotlights)');
+    if (f.picture) labels.push('your picture');
+    if (f.banner) labels.push('your banner');
+    if (f.badges) labels.push(f.badges === 1 ? '1 badge' : f.badges + ' badges');
+    var list = labels.length > 1 ? labels.slice(0, -1).join(', ') + ' and ' + labels[labels.length - 1] : labels[0];
+    var kb = Math.max(1, Math.ceil(p.pieceBytes / 1024));
+    return 'Your webputer asked for this. If you did not just press Publish, press Cancel. keo sends the host ' + p.host + ' ' +
+      (labels.length ? 'a signed copy of what you chose to show to anyone: ' + list + '. Anyone who can reach that host can read it at ' + p.host + '/@' + p.name + ', and once published it cannot be taken back. '
+        : 'a signed page with nothing in it, because you have set nothing to Anyone. ' + (p.replaces ? 'It takes the place of the page published now, so what you showed before is no longer shown. ' : '')) +
+      (p.privateCount ? p.privateCount + (p.privateCount === 1 ? ' other item is' : ' other items are') + ' not set to Anyone, so ' + (p.privateCount === 1 ? 'it is' : 'they are') + ' not sent. ' : '') +
+      'This is number ' + p.seq + (p.resume ? ', carrying on a send that was cut short' : p.replaces ? ' and takes the place of number ' + p.replaces : '') + '. ' +
+      (p.pieceBytes ? 'Your ' + (f.picture && f.banner ? 'picture and banner' : f.picture ? 'picture' : 'banner') + ' (' + kb + ' KB) ' + (f.picture && f.banner ? 'are' : 'is') + ' sent after the page, in pieces, unless the host already holds ' + (f.picture && f.banner ? 'them' : 'it') + '. ' : '') +
+      'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.';
+  }
   var shortOf = function (did) { return did.length > 26 ? did.slice(0, 16) + '...' + did.slice(-6) : did; };
 
   // Running a host (keo-hostclient.js admin; keo-server lib/admin.js). The world can only ASK: this page checks every field as the host does, puts the question to
@@ -631,6 +653,22 @@
       }).then(function (yes) {
         if (!yes) throw new Error('Not forgotten: it was not confirmed.');
         return hc.forget({ host: host });
+      });
+    },
+    // PUBLISHING the person's page to a host that holds their name (keo-hostclient.js publishPlan and publish; keo-server lib/publish.js). The plan is made HERE, from what this
+    // device keeps and what the host says it holds now, and the question is worded from it; "Publish" sends exactly that plan. The world is told words and counts only: how
+    // many items, how many are not sent, how many bytes went in pieces, whether a second read of the host showed the page. Signed in only.
+    'host.publish': function (a) {
+      var hc = window.keoHostClient, address = typeof (a && a.address) === 'string' ? a.address.trim().toLowerCase() : '';
+      var at = address.indexOf('@'), bad = at < 1 || hc.nameError(address.slice(0, at)) || hc.hostError(address.slice(at + 1));
+      if (bad) return Promise.reject(new Error('That is not a webID (name@host).'));
+      return Promise.all([window.keoIdentity.current(), hc.publishPlan({ address: address })]).then(function (both) {
+        var s = both[0], plan = both[1];
+        if (!s) throw new Error('Sign in first.');
+        return window.keoConfirm.ask({ title: 'Publish your page at ' + address + '?', did: s.did, label: s.label, yes: 'Publish', no: 'Cancel', safe: true, text: publishWords(plan) }).then(function (yes) {
+          if (!yes) throw new Error('Not published: it was not confirmed.');
+          return hc.publish({ plan: plan });
+        });
       });
     },
     // The names this identity holds on hosts, as the hosts last said (public data: no key, no log). Signed in only.
