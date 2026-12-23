@@ -89,7 +89,7 @@
     var list = labels.length > 1 ? labels.slice(0, -1).join(', ') + ' and ' + labels[labels.length - 1] : labels[0];
     var kb = Math.max(1, Math.ceil(p.pieceBytes / 1024));
     return 'Your webputer asked for this. If you did not just press Publish, press Cancel. keo sends the host ' + p.host + ' ' +
-      (labels.length ? 'a signed copy of what you chose to show to anyone: ' + list + '. Anyone who can reach that host can read it at ' + p.host + '/@' + p.name + ', and once published it cannot be taken back. '
+      (labels.length ? 'a signed copy of what you chose to show to anyone: ' + list + '. Anyone who can reach that host can fetch it from there, at ' + p.host + '/@' + p.name + '/manifest, as plain data: no page on that host draws it yet. Once published it cannot be taken back. '
         : 'a signed page with nothing in it, because you have set nothing to Anyone. ' + (p.replaces ? 'It takes the place of the page published now, so what you showed before is no longer shown. ' : '')) +
       (p.privateCount ? p.privateCount + (p.privateCount === 1 ? ' other item is' : ' other items are') + ' not set to Anyone, so ' + (p.privateCount === 1 ? 'it is' : 'they are') + ' not sent. ' : '') +
       'This is number ' + p.seq + (p.resume ? ', carrying on a send that was cut short' : p.replaces ? ' and takes the place of number ' + p.replaces : '') + '. ' +
@@ -671,6 +671,10 @@
         });
       });
     },
+    // What this device keeps about the page published at each name it holds (keo-hostclient.js `published`): the number of the last page it sent there, whether the host said
+    // it went live, when, whether a second read showed it, and the progress of a send going on now. No network, no question, no passkey; numbers, times and words only. It says
+    // what THIS DEVICE sent, not what the host serves now. Signed in only.
+    'host.published': function () { return window.keoHostClient.published(); },
     // The names this identity holds on hosts, as the hosts last said (public data: no key, no log). Signed in only.
     'host.records': function () { return window.keoHostClient.records(); },
     // How a host takes in new names (open, approval or closed): one plain GET of its public page, no question, no passkey, nothing kept; the host's own word,

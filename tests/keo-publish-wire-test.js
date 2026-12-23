@@ -149,6 +149,8 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
     let m0 = mark(), n0 = seenByHost.length;
     let r = await keoCall(frame, 'host.publish', { address: ADDR });
     check('with nobody signed in host.publish is refused with "Sign in", no question, nothing asked of the host', r.ok === false && /Sign in/.test(r.e) && !(await questionUp()) && since(m0).length === 0 && seenByHost.length === n0, [r, since(m0)]);
+    r = await keoCall(frame, 'host.published');
+    check('with nobody signed in host.published is refused with "Sign in" as well', r.ok === false && /Sign in/.test(r.e), r);
     const made = await page.evaluate(() => window.keoIdentity.create({ label: 'Pubber' }).then((x) => ({ did: x.did })));
     check('(setup) an identity is made and signed in', /^did:keo:/.test(made.did), made);
     check('the page holds the manifest file (a build of it works)', await page.evaluate(() => !!window.keoManifest && window.keoManifest.PURPOSE === 'keo-publish-manifest' && typeof window.keoManifest.build === 'function'));
@@ -564,6 +566,60 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       check('(setup) the name moves from the second host to a third', r.ok && r.r.status === 'moved' && r.r.to === ADDR3 && /Move/.test(mq.title), [r, mq.title]);
       const after = await keptRec(ADDR2);
       check('after the move the kept record has nothing about the page that was at the old address', after.entry === null && !after.any.includes(ADDR2) && !after.names.includes(ADDR2) && after.names.includes(ADDR3), after);
+    }
+
+    // ---- what the shell says it keeps about the page at each name (host.published) --------------------------------------------------------------------
+    phase = 'S';
+    {
+      const PUBKEYS = ['address', 'at', 'confirmed', 'host', 'live', 'name', 'seq', 'sending'].sort(), RUNKEYS = ['bytes', 'bytesDone', 'now', 'piecesDone', 'pieces', 'step'].sort();
+      const rowFor = (rows, a) => rows.find((x) => x.address === a);
+      m0 = mark(); const n1 = seenByHost.length, s0 = await signCount();
+      r = await keoCall(frame, 'host.published');
+      const rows0 = r.ok ? r.r : [];
+      check('host.published lists one row per held name, in address order, each with exactly the agreed members', r.ok && rows0.length >= 2 && rows0.every((x) => eq(Object.keys(x).sort(), PUBKEYS)) && eq(rows0.map((x) => x.address), rows0.map((x) => x.address).slice().sort()), r);
+      const mr = rowFor(rows0, ADDR), mn = rowFor(rows0, ADDR3);
+      const kept0 = await keptRec(ADDR);
+      check('...the first name carries the number, time and read-back the kept record holds, and nothing is sending', !!mr && mr.seq === kept0.entry.seq && mr.live === true && mr.confirmed === true && mr.at === kept0.entry.at && Number.isFinite(Date.parse(mr.at)) && mr.sending === null && mr.host === H.host && mr.name === 'maya', [mr, kept0.entry]);
+      check('...a name nothing was published at has no number, no time and nothing sending, and the address the name moved away from is not listed', !rowFor(rows0, ADDR2) && !!mn && mn.seq === null && mn.live === null && mn.at === null && mn.confirmed === null && mn.sending === null, mn);
+      check('...asking sent nothing to any host, asked no question and no passkey', since(m0).length === 0 && seenByHost.length === n1 && !(await questionUp()) && (await signCount()) === s0, [since(m0), seenByHost.length - n1]);
+      check('...and the answer holds no identity, hash, digest or ticket', !/did:keo|[0-9a-f]{64}|digest|ticket|Bearer/.test(JSON.stringify(rows0)), rows0);
+
+      // a send whose chunks are slow: the progress is there to read while the call is still open
+      r = await setProfile({ bannerUrl: dataUrl(bannerOf(21)) });
+      tamper = async (route, req) => { if (req.method() === 'POST' && /\/pieces\//.test(new URL(req.url()).pathname)) await sleep(1200); return false; };
+      const call = keoCall(frame, 'host.publish', { address: ADDR });
+      await ask(true);
+      const seen = []; let done = false; call.then(() => { done = true; });
+      const t0 = Date.now();
+      while (!done && Date.now() - t0 < 60000) { const x = await keoCall(frame, 'host.published'); const row = x.ok && rowFor(x.r, ADDR); if (row && row.sending) seen.push(row.sending); await sleep(150); }
+      r = await call; if (r.ok) answers.push(r.r);
+      tamper = null;
+      check('(setup) the slow send went through', r.ok && r.r.live === true && r.r.sent.bytes === BANNER_SIZE, r);
+      check('while it went, the progress had exactly the agreed members and a known step', seen.length >= 3 && seen.every((x) => eq(Object.keys(x).sort(), RUNKEYS) && ['statement', 'pieces', 'readback'].includes(x.step)), seen.slice(0, 3));
+      const inPieces = seen.filter((x) => x.step === 'pieces');
+      check('...it counted the banner in pieces: one piece, its whole size, bytes done never going down and passing the first chunk', inPieces.length >= 2 && inPieces.every((x) => x.now === 'banner' && x.pieces === 1 && x.bytes === BANNER_SIZE) && inPieces.every((x, i) => i === 0 || x.bytesDone >= inPieces[i - 1].bytesDone) && inPieces[inPieces.length - 1].bytesDone >= CH, inPieces);
+      const after = (await keoCall(frame, 'host.published')).r, ar = rowFor(after, ADDR), kept1 = await keptRec(ADDR);
+      check('...afterwards nothing is sending and the row holds the new number, live and read back', ar.sending === null && ar.seq === r.r.seq && ar.live === true && ar.confirmed === true && ar.seq === kept0.entry.seq + 1, ar);
+      check('...the kept record holds that the second read showed the page', kept1.entry.confirmed === true && kept1.entry.seq === ar.seq, kept1.entry);
+
+      // a send cut off for good: not live, not confirmed, nothing sending; carrying on makes it live and confirmed
+      r = await setProfile({ bannerUrl: dataUrl(bannerOf(23)) });
+      tamper = async (route, req) => { if (req.method() === 'POST' && /\/pieces\//.test(new URL(req.url()).pathname) && +new URL(req.url()).searchParams.get('offset') >= CH) { await route.abort('connectionreset'); return true; } return false; };
+      let out = await pub(true);
+      tamper = null;
+      const cut = rowFor((await keoCall(frame, 'host.published')).r, ADDR), keptCut = await keptRec(ADDR);
+      check('a send cut off for good is refused in words and the row says not live and not read back, with the number, and nothing sending', out.r.ok === false && cut.live === false && cut.confirmed === false && cut.sending === null && cut.seq === ar.seq + 1 && keptCut.entry.confirmed === false, [out.r, cut]);
+      out = await pub(true);
+      const fin = rowFor((await keoCall(frame, 'host.published')).r, ADDR);
+      check('carrying on makes the same number live and read back', out.r.ok && out.r.r.seq === cut.seq && fin.live === true && fin.confirmed === true && fin.seq === cut.seq && /carrying on/.test(out.q.text), [out.r, fin]);
+      // a send that went live but could not be read back
+      r = await setProfile({ bio: 'A bio for the read back' });
+      let sawPost = false;
+      tamper = async (route, req) => { const u = new URL(req.url()); if (req.method() === 'POST' && /\/manifest$/.test(u.pathname)) sawPost = true; if (req.method() === 'GET' && /\/manifest$/.test(u.pathname) && sawPost) { sawPost = false; await route.fulfill({ status: 503, contentType: 'application/json', body: '{"ok":false}' }); return true; } return false; };
+      out = await pub(true);
+      tamper = null;
+      const nr = rowFor((await keoCall(frame, 'host.published')).r, ADDR);
+      check('a page the host said was live whose read back failed is live but NOT confirmed, in the answer and in the row', out.r.ok && out.r.r.live === true && out.r.r.confirmed === false && nr.live === true && nr.confirmed === false && nr.seq === fin.seq + 1, [out.r, nr]);
     }
 
     // ---- leaving the name ------------------------------------------------------------------------------------------------------------------------------

@@ -1045,6 +1045,10 @@
   //      plan that this file did not issue is refused. It does not publish the home theme (no who-sees choice exists for it, so the manifest leaves it out).
   var PUBLISH_CHUNK_MAX = 256 * 1024, CHUNK_TRIES = 3, TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/, HEX64 = /^[0-9a-f]{64}$/;
   var issuedPlans = new WeakSet(), publishing = {};
+  // What a send in progress has reached, kept in memory only and per address (`published()` hands it to the screen so that a long upload can be shown while the world's
+  // own call is still waiting): { step: 'statement' | 'pieces' | 'readback', now: 'picture' | 'banner' | null, pieces, piecesDone, bytes, bytesDone }. Counts and the KIND of the
+  // piece being sent, never a hash, a ticket or bytes. Set when `publish` starts and gone when it ends, whatever the end.
+  var sending = {};
   function addressOf(args) {
     var address = typeof (args && args.address) === 'string' ? args.address.trim().toLowerCase() : '';
     var at = address.indexOf('@'), name = address.slice(0, at), host = address.slice(at + 1);
@@ -1125,23 +1129,41 @@
     if (plan.did !== s.did) throw fail('The session changed.');
     if (publishing[plan.address]) throw fail('A page is already being sent to ' + plan.address + '.');
     publishing[plan.address] = true;
-    try { return await sendPlan(s, plan); } finally { delete publishing[plan.address]; }
+    sending[plan.address] = { step: 'statement', now: null, pieces: 0, piecesDone: 0, bytes: 0, bytesDone: 0 };
+    try { return await sendPlan(s, plan); } finally { delete publishing[plan.address]; delete sending[plan.address]; }
+  }
+
+  // What this device keeps about the page at each name it holds, for the webIDs window (no network, no question, no passkey; signed in only):
+  //   [{ address, host, name, seq, live, at, confirmed, sending }]   one per name, in address order. `seq` is the number of the last page THIS DEVICE sent there (null when
+  //   it never sent one), `live` whether the host said it went live (false: a send was cut short and pressing Publish carries on), `at` when it was sent, `confirmed` whether a second
+  //   plain read showed the page that was sent (true or false; null for a record made before this was kept), `sending` the progress of a send going on now (see `sending`) or null.
+  // WHAT IT MUST NOT BE USED FOR: saying what a host serves now. Another device may have sent a newer page since; only a read of the host says that.
+  async function published() {
+    var s = await signedIn(), rec = await serial(function () { return readRecord(s); });
+    return Object.keys(rec.names).sort().map(function (address) {
+      var e = rec.names[address].attestation, h = rec.published && rec.published[address];
+      var ok = h && typeof h === 'object' && Number.isSafeInteger(h.seq) && h.seq >= 1 && typeof h.live === 'boolean' && typeof h.at === 'string';
+      var run = sending[address];
+      return { address: address, host: e.host, name: e.name, seq: ok ? h.seq : null, live: ok ? h.live : null, at: ok ? h.at : null,
+        confirmed: ok && typeof h.confirmed === 'boolean' ? h.confirmed : null, sending: run ? { step: run.step, now: run.now, pieces: run.pieces, piecesDone: run.piecesDone, bytes: run.bytes, bytesDone: run.bytesDone } : null };
+    });
   }
   async function sendPlan(s, plan) {
     var host = plan.host, name = plan.name, address = plan.address, origin = originOf(host), M = root.keoManifest, built = plan._built;
     await checkedHostKey(s, host, origin);
-    var remember = function (live) {
+    var remember = function (live, confirmed) {
       return serial(async function () {
         var cur = await signedIn();
         if (cur.did !== s.did) throw fail('The session changed.');
         var rec = await readRecord(s);
         if (!rec.names[address]) throw fail('This device holds no record of ' + address + ' any more.');
         rec.published = rec.published || {};
-        rec.published[address] = { seq: plan.seq, time: plan.time, digest: plan.digest, live: live, at: new Date().toISOString() };
+        rec.published[address] = { seq: plan.seq, time: plan.time, digest: plan.digest, live: live, at: new Date().toISOString(), confirmed: confirmed === true };
         await writeRecord(s, rec);
       });
     };
     await remember(false);                                       // before anything is sent: a send that is cut off is carried on from this
+    var run = sending[address];
     var st = await statementWith(s, origin, M.PURPOSE, { name: name, manifest: built.manifest });
     var r;
     try { r = await post(origin + '/@' + encodeURIComponent(name) + '/manifest', st); }
@@ -1150,7 +1172,7 @@
     // the host's answer, read strictly against what was sent
     var need = b.need, tk = b.upload;
     if (b.ok !== true || typeof b.live !== 'boolean' || b.seq !== plan.seq || !Array.isArray(need) || (b.same !== undefined && b.same !== true)) throw fail('The host did not answer a publication as a keo host does.' + again);
-    var named = {}; built.manifest.items.forEach(function (it) { if (it.hash) named[it.hash] = it.size; });
+    var named = {}, kindOf = {}; built.manifest.items.forEach(function (it) { if (it.hash) { named[it.hash] = it.size; kindOf[it.hash] = it.kind; } });
     var seenHash = {}, totalNeed = 0;
     need.forEach(function (n) {
       if (!n || typeof n !== 'object' || typeof n.hash !== 'string' || !HEX64.test(n.hash) || named[n.hash] !== n.size || !Number.isSafeInteger(n.received) || n.received < 0 || n.received > n.size || seenHash[n.hash]) throw fail('The host asked for a piece that this page does not hold.' + again);
@@ -1158,12 +1180,14 @@
     });
     if (b.live ? need.length !== 0 : need.length === 0) throw fail('The host did not answer a publication as a keo host does.' + again);
     var live = b.live;
+    if (run) { run.step = 'pieces'; run.pieces = need.length; run.bytes = totalNeed; }
     if (!b.live) {
       if (!tk || typeof tk !== 'object' || typeof tk.token !== 'string' || !TOKEN_RE.test(tk.token) || !Number.isSafeInteger(tk.chunk) || tk.chunk < 1) throw fail('The host gave no upload ticket as a keo host does.' + again);
       var chunk = Math.min(tk.chunk, PUBLISH_CHUNK_MAX), unanswered = false;
       try {
         for (var i = 0; i < need.length; i++) {
           var nd = need[i], bytes = built.pieces[nd.hash], off = nd.received, tries = 0;
+          if (run) run.now = kindOf[nd.hash] || null;
           if (!bytes || bytes.length !== nd.size) throw fail('This device does not hold the bytes of a piece the host asked for.');
           while (off < nd.size) {
             var part = bytes.subarray(off, Math.min(nd.size, off + chunk)), res;
@@ -1179,14 +1203,16 @@
             var pb = res.body;
             if (res.status === 200 && pb && typeof pb === 'object' && pb.ok === true) {
               if (pb.hash !== nd.hash || pb.size !== nd.size || pb.received !== off + part.length) throw fail('The host\'s answer about a piece does not match what was sent.');
+              if (run) run.bytesDone += pb.received - off;
               off = pb.received; tries = 0;
               if (pb.live === true) live = true;
               continue;
             }
             // 409 with a place further on: the host already holds those bytes (an answer was lost). A place that is not further on is a refusal.
-            if (res.status === 409 && pb && Number.isSafeInteger(pb.received) && pb.received > off && pb.received <= nd.size) { off = pb.received; tries = 0; continue; }
+            if (res.status === 409 && pb && Number.isSafeInteger(pb.received) && pb.received > off && pb.received <= nd.size) { if (run) run.bytesDone += pb.received - off; off = pb.received; tries = 0; continue; }
             throw fail(hostWords(res) || ('The host answered ' + res.status + '.'), { status: res.status });
           }
+          if (run) run.piecesDone++;
         }
       } catch (e) {
         // When an answer was lost the host may have taken the last bytes and gone live, so the retry was refused (nothing is waiting any more): a plain read decides.
@@ -1198,6 +1224,7 @@
       // `live` is still false when the last piece was already whole on the host (a lost answer): the second look below says whether the page went live
     }
     // The host signs nothing it says: a second read must show the manifest that was sent.
+    if (run) { run.step = 'readback'; run.now = null; }
     var got;
     try { got = await servedAt(origin, host, name); } catch (e) { got = undefined; }
     var confirmed = false;
@@ -1207,7 +1234,7 @@
       else if (live) throw fail('The host said it published number ' + plan.seq + ', but what it serves now is not that.');
     }
     if (!live) throw fail('The host did not say that the page is live.' + again);
-    await remember(true);
+    await remember(true, confirmed);
     return { address: address, seq: plan.seq, live: true, same: b.same === true, items: plan.count, left: plan.privateCount,
       sent: { pieces: need.length, bytes: totalNeed }, confirmed: confirmed };
   }
@@ -1222,7 +1249,7 @@
 
   root.keoHostClient = {
     claim: claim, release: release, move: move, forget: forget, holdsFor: holdsFor, records: records, readConstellation: readConstellation, sendEvent: sendEvent, lookup: lookup, search: search, listed: listed, setListing: setListing, callTicket: callTicket,
-    publishPlan: publishPlan, publish: publish,
+    publishPlan: publishPlan, publish: publish, published: published,
     registration: registration, rooms: rooms, admin: admin, adminInput: adminInput, holdsCertificate: holdsCertificate, pendingText: pendingText, closedText: closedText,
     nameError: nameError, canonicalName: canonicalName, hostError: hostError, originOf: originOf,
     // Removes what this device kept for an identity (it needs no key). Not a way to leave a name: the host still holds it for them.
