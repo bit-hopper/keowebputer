@@ -156,6 +156,8 @@
   // the world in this page react (and take its reactions back) in that one constellation until the session ends; a "no" is remembered by keo-confirm.js like any other and grants nothing.
   // The memory holds only a session id and an address, is never given to the world, and is dropped by sign-out (the line that resets the shell's pieces, below).
   var reactGranted = {};
+  // LINES OF CHAT ask once the same way (cx.say): a "yes" lets the world in this page send chat lines in that one room until the session ends; same key, same drop at sign-out.
+  var sayGranted = {};
   // The one place the shell asks keo-identity.js for an identity's backup file: for the copies keoBackupDest writes (when an identity is made, when its log grows, on Back up now).
   function exportCopy(x) { return window.keoIdentity.exportBackup(x); }
   function reactKey(sid, address) { return sid + '|' + address; }
@@ -976,6 +978,41 @@
         }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
       });
     },
+    // A ROOM'S CHAT, read flat (keo-cxfeed.js chatPage): every readable post in the room, replies too, oldest first, the newest `limit` (at most 100) of those before `cursor`. The room window
+    // draws its message list from this; a lounge draws from cx.feed. Same reading rules as cx.feed (a private constellation only when it is on the person's list; plain GETs; keys already held).
+    //   cx.chat { address, limit?, cursor? } -> { address, postcards: [{ objId, replies, reactions, mine, envelope }], cursor, text, space }
+    'cx.chat': function (a) { a = a || {}; return window.keoCxFeed.chat({ address: a.address, limit: a.limit, cursor: a.cursor }); },
+    // A LINE OF CHAT (keo-cxwrite.js speak). The world sends { address, text, replyTo? }: WORDS, never a card (the shell makes a plain-text card of them, so a world that was let through
+    // once can send nothing but chat lines). Everything that can be refused is refused in words first, with at most 30 lines a minute and 1,000 a day in one room (keo-cxwrite.js, said in
+    // its words). The shell's question is put ONCE for a room and a sign-in (see sayGranted, the same idea as reactGranted: a line of chat is cheap and a question on every line would make a
+    // chat unusable), and after a "yes" the next lines in that room go straight through until sign-out. The answer is { address, id, seq }; no key, id of a constellation or identity.
+    //   cx.say { address, text, replyTo? } -> { address, id, seq }
+    'cx.say': function (a) {
+      a = a || {};
+      var p = window.keoCxView.parse(a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        var done = function () { if (window.keoCxFeed) window.keoCxFeed.forget(); };
+        var gk = reactKey(s.did, p.address);
+        return window.keoCxWrite.speak({
+          address: p.address, text: a.text, replyTo: a.replyTo,
+          confirm: function (w) {
+            if (sayGranted[gk] === true) return Promise.resolve(true);
+            return window.keoConfirm.ask({
+              title: 'Let this world send messages in ' + p.address + '?', did: s.did, label: s.label, yes: 'Allow messages', no: 'Cancel', safe: true,
+              text: 'Your webputer asked for this. If you did not just press Enter in a message box, press Cancel. If you allow it, each message you send in ' + p.name + ' from this window goes out at once, ' +
+                'and you are not asked again for ' + p.name + ' until you sign out. ' + (w.public
+                ? p.name + ' is a public constellation, so a message is NOT sealed: it goes to the host ' + p.host + ' as it is, anybody who can reach that host can read it, and it cannot be taken back. '
+                : 'keo seals each message with the key only the members of ' + p.name + ' hold and sends it to the host ' + p.host + '. ') +
+                'This first message begins: "' + w.excerpt + '". ' + (w.reply ? 'It answers an earlier message. ' : '') +
+                (w.public ? 'The host and everyone else will see that you wrote, when, and what it says. ' : 'The other members will see what you wrote and when; the host sees that you posted, when, and how long it is, and not what it says. ') +
+                'At most 30 messages a minute can go from this device. Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
+            }).then(function (yes) { if (yes === true) sayGranted[gk] = true; return yes; });
+          }
+        }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
+      });
+    },
     // ROOMS (keo-cxroom.js, keo-cxwrite.js makeRoom and roomSet). Each op follows `cx.post`: the world sends settings and never holds a key, everything that can be
     // refused is refused in words BEFORE the question (the checks that need the log are made inside the act, and only then is the question put), the question says
     // what THIS page checked (the address as parsed, the settings as it will send them) and the key is read only after a "yes". The answers are addresses, ids and
@@ -1220,7 +1257,7 @@
       return window.keoBackupDest.afterChange(did, why, exporter);
     });
   });
-  window.keoIdentity.onEnd(function () { window.keoP2p.closeAll(); window.keoCxCall.reset(); window.keoDm.clear(); window.keoFriend.reset(); window.keoCards.reset(); window.keoIntro.reset(); window.keoLan.reset(); window.keoPoint.reset(); window.keoPhone.reset(); window.keoEnroll.reset(); window.keoTransfer.reset(); window.keoLibrary.reset(); window.keoContacts.clear(); window.keoWiki.reset(); window.keoHostClient.reset(); reactGranted = {}; });
+  window.keoIdentity.onEnd(function () { window.keoP2p.closeAll(); window.keoCxCall.reset(); window.keoDm.clear(); window.keoFriend.reset(); window.keoCards.reset(); window.keoIntro.reset(); window.keoLan.reset(); window.keoPoint.reset(); window.keoPhone.reset(); window.keoEnroll.reset(); window.keoTransfer.reset(); window.keoLibrary.reset(); window.keoContacts.clear(); window.keoWiki.reset(); window.keoHostClient.reset(); reactGranted = {}; sayGranted = {}; });
 
   window.addEventListener('message', function (ev) {
     var m = ev.data;

@@ -645,6 +645,130 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     ok('a person who is not a member is refused as before, not as too fast', /Only a member/.test(await rejected(go(x, 0))));
   });
 
+  await section('speak: a line of chat, the card made by the shell from words (the question is the caller\'s)', async () => {
+    const zero = (b) => !!b && b.length > 0 && b.every((x) => x === 0);
+    const ADDR = HOST + '/c/chat';
+    const confirmOf = (a) => async (what) => { a.asked.push(what); return a.answer; };
+    const w = world('chat'), o = w.actor(O), a = w.actor(A);
+    await o.w.create({ name: 'chat', host: HOST, join: 'open', sealed: true });
+    const k1 = await o.store.get(w.H.cx, 1);
+    const n0 = o.sent.length;
+    o.gotBytes.length = 0;
+    const out = await o.w.speak({ address: ADDR, text: '  Hello,\r\n\r\nroom  ', confirm: confirmOf(o) });
+    const ev = w.H.entries[w.H.entries.length - 1];
+    ok('one post event is sent, a sealed body and nothing else, for this constellation', eq(kinds(o).slice(n0), ['post']) && Object.keys(o.sent[n0].body).sort().join() === 'kind,sealed' && o.sent[n0].cx === w.H.cx && eq(ev.msg.hello.body, o.sent[n0].body));
+    ok('the answer is the address, the id and the number, and nothing else', eq(Object.keys(out).sort(), ['address', 'id', 'seq']) && out.address === ADDR && out.seq === w.H.entries.length && /^[A-Za-z0-9_-]{43}$/.test(out.id), out);
+    const opened = await PX.openPost(ev.msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 });
+    ok('it opens, as the author, to a card with no title and a paragraph for each line (an empty line an empty paragraph), the ends of the words trimmed, and no other member',
+      eq(opened, { v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Hello,' }] }, { type: 'paragraph' }, { type: 'paragraph', content: [{ type: 'text', text: 'room' }] }] } }), opened);
+    ok('the question was asked once, after the checks, with the first words and no reply', o.asked.length === 1 && eq(o.asked[0], { address: ADDR, title: '', excerpt: 'Hello, room', reply: false }), o.asked);
+    ok('the key copy read was overwritten and nothing was kept', o.gotBytes.length === 2 && o.gotBytes.every(zero) && o.putBytes.length === 1, [o.gotBytes.length, o.putBytes.length]);
+    const rep = await o.w.speak({ address: ADDR, text: 'an answer', replyTo: out.id, confirm: confirmOf(o) });
+    const op2 = await PX.openPost(w.H.entries[w.H.entries.length - 1].msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 });
+    ok('an answer names the post it answers by its id, and the question says it answers one', eq(op2.replyTo, { id: out.id }) && rep.seq === out.seq + 1 && o.asked[o.asked.length - 1].reply === true, [op2.replyTo, o.asked[o.asked.length - 1]]);
+    const r = await w.read();
+    ok('the real reader applies both, disputes nothing and the room can still be posted to', r.info().disputed.length === 0 && r.canPost() === true && r.posts().length === 2);
+
+    const sent0 = o.sent.length, asked0 = o.asked.length;
+    const bad = [
+      ['no words', { text: '' }, /Write something/], ['only spaces and line breaks', { text: ' \n\r\n \t ' }, /Write something/], ['words that are not text', { text: 12 }, /Write something/], ['no words given', {}, /Write something/],
+      ['2,001 characters', { text: 'x'.repeat(2001) }, /at most 2000 characters, and this one has 2001/], ['41 lines', { text: Array.from({ length: 41 }, (_, i) => 'l' + i).join('\n') }, /at most 40 lines, and this one has 41/],
+      ['an answer that is not the id of a message', { text: 'hi', replyTo: 'abc' }, /not the id of a message/], ['an answer given as a number', { text: 'hi', replyTo: 5 }, /not the id of a message/],
+      ['a control character in the words', { text: 'a\u0000b' }, /./], ['an address that is not one', { address: 'nowhere', text: 'hi' }, /./]
+    ];
+    for (const [what, args, re] of bad) { const m = await rejected(o.w.speak(Object.assign({ address: ADDR, confirm: confirmOf(o) }, args))); ok('refused in words before the question: ' + what, !!m && re.test(m), m); }
+    ok('2,000 characters and 40 lines are taken (the edge is in)', await (async () => { await o.w.speak({ address: ADDR, text: 'y'.repeat(2000), confirm: confirmOf(o) }); await o.w.speak({ address: ADDR, text: Array.from({ length: 40 }, () => 'z').join('\n'), confirm: confirmOf(o) }); return true; })());
+    ok('nothing was sent and nothing asked for any refused one', o.sent.length === sent0 + 2 && o.asked.length === asked0 + 2, [o.sent.length - sent0, o.asked.length - asked0]);
+    ok('no question function is a refusal, nothing sent', await (async () => { const n = o.sent.length; const m = await rejected(o.w.speak({ address: ADDR, text: 'hi' })); return /^A message is not sent without asking the person first\.$/.test(m) && o.sent.length === n; })());
+    o.answer = false;
+    const n1 = o.sent.length;
+    ok('a "no" sends nothing and says it was not confirmed', /Not posted: it was not confirmed/.test(await rejected(o.w.speak({ address: ADDR, text: 'no', confirm: confirmOf(o) }))) && o.sent.length === n1);
+    o.answer = true;
+    const x = w.actor(X), mx = await rejected(x.w.speak({ address: ADDR, text: 'hi', confirm: confirmOf(x) }));
+    ok('somebody who is not in the room is refused in post\'s words, nothing asked and nothing sent', /Only a member of/.test(mx) && x.asked.length === 0 && x.sent.length === 0, mx);
+    await a.w.join({ address: ADDR });
+    const ma = await rejected(a.w.speak({ address: ADDR, text: 'hi', confirm: confirmOf(a) }));
+    ok('a new member before the key is renewed is refused in post\'s words about people having come or left', /come or left|key/i.test(ma) && a.asked.length === 0, ma);
+    const pw = world('open'), po = pw.actor(O);
+    await po.w.create({ name: 'open', host: HOST, join: 'open' });
+    const pc = await po.w.speak({ address: HOST + '/c/open', text: 'in the clear', confirm: confirmOf(po) });
+    const pev = pw.H.entries[pw.H.entries.length - 1].msg.hello;
+    ok('in a constellation that is not private the line goes in the clear as a card and the question says so', pev.body.kind === 'card' && pev.body.card.doc.content[0].content[0].text === 'in the clear' && po.asked[0].public === true && /^[A-Za-z0-9_-]{43}$/.test(pc.id), [pev.body.kind, po.asked[0]]);
+  });
+
+  await section('speak: how fast one person may send lines of chat (30 in a minute, 1,000 in a day, per person and room)', async () => {
+    const ADDR = HOST + '/c/talk', ADDR2 = HOST + '/c/talk2';
+    const confirmOf = (a) => async (what) => { a.asked.push(what); return a.answer; };
+    const w = world('talk'), o = w.actor(O);
+    await o.w.create({ name: 'talk', host: HOST, join: 'open', sealed: true });
+    await w.actor(A).w.join({ address: ADDR });
+    await o.w.keychange({ address: ADDR });
+    const w2 = world('talk2'), o2 = w2.actor(O);
+    await o2.w.create({ name: 'talk2', host: HOST, join: 'open', sealed: true });
+    const k2 = await o.store.get(w.H.cx, 2), k1b = await o2.store.get(w2.H.cx, 1);
+    const readers = { talk: await w.read(), talk2: await w2.read() };
+    const fast = async (P) => { const f = w.actor(P, { readers }); await f.store.put(w.H.cx, 2, new Uint8Array(k2)); await f.store.put(w2.H.cx, 1, new Uint8Array(k1b)); return f; };
+    const T0 = 1750000000000, SEC = 1000, MIN = 60 * SEC, HR = 60 * MIN, DAY = 24 * HR;
+    const go = (a, i, addr) => a.w.speak({ address: addr || ADDR, text: 'line ' + i, confirm: confirmOf(a) });
+    const slow = async (p) => { try { await p; return null; } catch (e) { return { message: e && e.message, code: e && e.code, retry: e && e.retryAfterMs }; } };
+    const burst = async (a, n, addr, at) => { let refused = 0; for (let i = 0; i < n; i++) { if (at) a.clock = at(i); if (await slow(go(a, i, addr))) refused++; } return refused; };
+
+    const fo = await fast(O);
+    fo.clock = T0;
+    ok('thirty lines in one instant are all sent, each asked about', (await burst(fo, 30)) === 0 && fo.sent.length === 30 && fo.asked.length === 30, [fo.sent.length, fo.asked.length]);
+    const asks0 = fo.keyAsks, sent0 = fo.sent.length, q0 = fo.asked.length;
+    const t31 = await slow(go(fo, 30));
+    ok('the 31st is refused in words that say how long to wait, with a code and the wait in milliseconds', !!t31 && /sending messages faster than this device sends\. Wait about 60 seconds and try again\./.test(t31.message) && t31.code === 'slow-down' && t31.retry === 60000, t31);
+    ok('the refusal comes before the question and before any key is read', fo.sent.length === sent0 && fo.asked.length === q0 && fo.keyAsks === asks0, [fo.sent.length, fo.asked.length, fo.keyAsks, asks0]);
+    fo.clock = T0 + 59999;
+    const t32 = await slow(go(fo, 30));
+    ok('one millisecond before the minute is up it is still refused and says one second', !!t32 && /Wait about 1 second and/.test(t32.message) && t32.retry === 1, t32);
+    fo.clock = T0 + 60000;
+    ok('at exactly a minute the first thirty have run out and the next one is sent', (await burst(fo, 1)) === 0 && fo.sent.length === sent0 + 1);
+
+    const fa = await fast(A);
+    fa.clock = T0;
+    ok('another person in the same room has a count of their own', (await burst(fa, 30)) === 0 && ((await slow(go(fa, 30))) || {}).code === 'slow-down');
+    fo.clock = T0;
+    const before2 = fo.sent.length;
+    ok('the same person in another room has a count of their own there', (await burst(fo, 30, ADDR2)) === 0 && fo.sent.length === before2 + 30 && ((await slow(go(fo, 30, ADDR2))) || {}).code === 'slow-down');
+
+    const fs1 = await fast(O);
+    ok('thirty spread over twenty-nine seconds are all sent', (await burst(fs1, 30, null, (i) => T0 + 4 * HR + i * SEC)) === 0);
+    fs1.clock = T0 + 4 * HR + 30 * SEC + 500;
+    const sp = await slow(go(fs1, 30));
+    ok('the 31st waits until the OLDEST of the last thirty is a minute old, the seconds rounded up (29.5 s: about 30)', !!sp && sp.retry === 29500 && /Wait about 30 seconds/.test(sp.message), sp);
+
+    // what is not sent is not counted
+    const fn = await fast(O);
+    fn.clock = T0 + 8 * HR;
+    fn.answer = false;
+    const refused = await burst(fn, 40);
+    fn.answer = true;
+    ok('forty lines that were each answered "no" are not counted: then thirty are still sent', refused === 40 && (await burst(fn, 30)) === 0 && fn.sent.length === 30 && ((await slow(go(fn, 30))) || {}).code === 'slow-down', [refused, fn.sent.length]);
+
+    // the day: twenty-five lines a minute for forty minutes are 1,000 and never meet the minute's limit; the 1,001st meets the day's
+    const f = await fast(O), START2 = T0 + 20 * DAY;
+    let day = 0;
+    for (let i = 0; i < 1000; i++) { f.clock = START2 + Math.floor(i / 25) * MIN; if (!(await slow(go(f, i)))) day++; }
+    ok('a thousand lines in forty minutes (25 a minute) are all sent', day === 1000 && f.sent.length === 1000, [day, f.sent.length]);
+    f.clock = START2 + 40 * MIN;
+    const dm = await slow(go(f, 1000));
+    ok('the 1,001st is refused with the words for a day, the wait counted from the first of the thousand (23 hours 20 minutes: about 24 hours)', !!dm && dm.code === 'slow-down' && /You have sent 1000 messages in .* in the last day/.test(dm.message) && /about 24 hours\./.test(dm.message) && dm.retry === DAY - 40 * MIN, dm);
+    f.clock = START2 + DAY;
+    ok('when the first minute\'s 25 lines are a day old their places come back together: 25 more are sent and the 26th is refused again with the words for a day', (await burst(f, 25)) === 0 && f.sent.length === 1025 && /last day/.test(((await slow(go(f, 1025))) || {}).message || ''), f.sent.length);
+
+    // a clock put far back must not shut a person out for as long
+    const g = await fast(O);
+    g.clock = T0 + 40 * DAY;
+    await burst(g, 30);
+    g.clock = T0;
+    const back = await slow(go(g, 30));
+    ok('a clock turned back a long way does not hold the person for that long: the wait is at most a minute', !!back && back.code === 'slow-down' && back.retry <= 60000, back);
+    const x = w.actor(X, { readers: { talk: readers.talk } });
+    ok('a person who is not a member is refused as before, not as too fast', /Only a member/.test(await rejected(go(x, 0))));
+  });
+
   await section('what the file does not do', async () => {
     const w = world('garden'), o = w.actor(O);
     await o.w.create({ name: 'garden', host: HOST, join: 'open' });

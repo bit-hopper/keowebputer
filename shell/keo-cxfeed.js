@@ -247,6 +247,24 @@
     var page = list.slice(0, limit);
     return { postcards: page.map(function (it) { return rowOf(it, th, res, P, rx); }), cursor: list.length > page.length ? String(page[page.length - 1].seq) : null, text: noteOf(res), space: Object.assign({}, res.space) };
   }
+  // A ROOM'S CHAT: every post that is readable as a card, replies too, in the order the log numbered them (oldest first): the newest `limit` of those that come before `cursor`.
+  // A chat is one flat list, so a post that answers another is a row of its own and names the one it answers (`envelope.replyTo.objId`) whether or not that one is held here.
+  // a: { limit? (default CHAT_PAGE, at most CHAT_MAX), cursor? (the number the last page's oldest row had: what is older comes before it) }.
+  // -> { postcards: [{ objId, replies, reactions, mine, envelope }], cursor (null when nothing older is held), text, space } or { error }
+  //   mine  whether the viewer wrote the post, worked out here from the signed statement's author, so the world is never given the viewer's DID to compare with
+  // Posts that wait for a key or do not open are not rows; `text` says how many, in words, as the feed does. Never a key, a sealed body or the constellation's id.
+  var CHAT_PAGE = 50, CHAT_MAX = 100;
+  function chatLimitOf(l) { return Number.isInteger(l) && l >= 1 ? Math.min(l, CHAT_MAX) : CHAT_PAGE; }
+  function chatPage(res, P, a) {
+    a = a || {};
+    var cur = cursorOf(a.cursor), limit = chatLimitOf(a.limit);
+    if (!cur.ok) return { error: BAD_CURSOR };
+    var th = threads(res), rx = reactionsOf(res);
+    var held = res.items.filter(function (it) { return it.state === 'open' && (cur.at === null || it.seq < cur.at); });
+    var page = held.slice(Math.max(0, held.length - limit));
+    var rows = page.map(function (it) { var r = rowOf(it, th, res, P, rx); r.mine = typeof res.viewer === 'string' && it.author === res.viewer; return r; });
+    return { postcards: rows, cursor: held.length > page.length ? String(page[0].seq) : null, text: noteOf(res), space: Object.assign({}, res.space) };
+  }
   // One post, whole. -> { postcard: { objId, replies, envelope } } or { error } (a sentence that says whether the post is under a key not held, or does not open)
   function cardOf(res, P, id) {
     if (badId(id)) return { error: 'That is not the id of a post.' };
@@ -289,7 +307,7 @@
     return page;
   }
 
-  var logic = { roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, callsOf: callsOf, reactionsOf: reactionsOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE };
+  var logic = { roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, chatPage: chatPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, callsOf: callsOf, reactionsOf: reactionsOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE, CHAT_PAGE: CHAT_PAGE, CHAT_MAX: CHAT_MAX };
   if (node) { module.exports = logic; return; }
   root.keoCxFeedLogic = logic;
 
@@ -371,6 +389,8 @@
     forget: forget,
     // a: { address, limit?, cursor? }. The first page (no cursor) is a read of the host at most every FRESH_MS; the next ones come from what that read found.
     feed: function (a) { a = a || {}; return load(a.address, a.cursor == null ? FRESH_MS : KEEP_MS).then(function (res) { return finish(res, a, feedPage(res, root.keoCxPost, a)); }); },
+    // a room's chat, flat and oldest first (chatPage above). The first page (no cursor) is a read of the host at most every FRESH_MS, like the feed's.
+    chat: function (a) { a = a || {}; return load(a.address, a.cursor == null ? FRESH_MS : KEEP_MS).then(function (res) { return finish(res, a, chatPage(res, root.keoCxPost, a)); }); },
     card: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return finish(res, a, cardOf(res, root.keoCxPost, a.id)); }); },
     replies: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return finish(res, a, repliesPage(res, root.keoCxPost, a.id, a)); }); },
     // WHO IS IN A CALL right now in a private constellation, for the notice that tells the others: [{ did, at, id, seq, name? }] from the announcements the members made (callsOf), `name`

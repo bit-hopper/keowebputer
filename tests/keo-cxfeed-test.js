@@ -333,6 +333,44 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     ok('a reader that let older posts go says how many, and the feed is what it still holds', sres.dropped === 14 && sp.postcards.length === 1 && sp.postcards[0].objId === ids.p8 && /14 older posts are not shown/.test(sp.text), sp);
   });
 
+  await section('a room\'s chat, read flat: every readable post in order, replies as rows of their own, newest page first by cursor, "mine" from the signed author', async () => {
+    const ids = S.ids, keys = await keysFor(A, [1, 2, 3]);
+    const res = await FD.gather({ reader: S.reader, keys, post: PX, viewer: A.did });
+    const full = FD.chatPage(res, PX, {});
+    ok('the rows are the eleven readable posts, replies included, oldest first (the order the log numbered them), and nothing is older', eq(label(res, full.postcards.map((p) => p.objId)), ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'h5', 'X', 'Y', 'p8']) && full.cursor === null, label(res, full.postcards.map((p) => p.objId)));
+    ok('a row is the id, the replies, the reactions, whether it is mine and the envelope, and nothing else', full.postcards.every((p) => eq(Object.keys(p).sort(), ['envelope', 'mine', 'objId', 'reactions', 'replies'])), Object.keys(full.postcards[0]));
+    ok('mine is true for exactly the posts the viewer wrote (A wrote p1, p5 and p6), from the signed statement\'s author', eq(full.postcards.filter((p) => p.mine).map((p) => label(res, [p.objId])[0]), ['p1', 'p5', 'p6']), full.postcards.filter((p) => p.mine).length);
+    ok('with no viewer, or a viewer who wrote nothing, nothing is mine', FD.chatPage(await FD.gather({ reader: S.reader, keys: await keysFor(A, [1, 2, 3]), post: PX }), PX, {}).postcards.every((p) => p.mine === false) && FD.chatPage(await FD.gather({ reader: S.reader, keys: await keysFor(A, [1, 2, 3]), post: PX, viewer: N.did }), PX, {}).postcards.every((p) => p.mine === false));
+    const row = (k) => full.postcards.find((p) => p.objId === ids[k]);
+    ok('an answer is a row and names the post it answers, even one that is later in the log or not in it at all', row('p2').envelope.replyTo.objId === ids.p1 && row('X').envelope.replyTo.objId === ids.Y && row('h5').envelope.replyTo.objId === 'z'.repeat(43) && !row('p1').envelope.replyTo, [row('p2').envelope.replyTo, row('h5').envelope.replyTo]);
+    ok('the number of direct replies is on the row as in the feed', row('p1').replies === 2 && row('p4').replies === 1 && row('p6').replies === 0);
+    ok('the broken posts are not rows, and the note says how many were left out', full.postcards.length === 11 && /4 posts were left out/.test(full.text), full.text);
+    ok('the space summary is the feed\'s (private, the viewer is a member)', full.space.isPrivate === true && full.space.member === true);
+    // pages
+    const two = FD.chatPage(res, PX, { limit: 4 });
+    ok('a page of four is the newest four, oldest first, and the cursor is the number of its oldest row', eq(label(res, two.postcards.map((p) => p.objId)), ['h5', 'X', 'Y', 'p8']) && two.cursor === String(S.reader.posts().find((p) => p.id === ids.h5).seq), [label(res, two.postcards.map((p) => p.objId)), two.cursor]);
+    const walk = (limit) => { let cursor, pages = [], guard = 0; do { const p = FD.chatPage(res, PX, { limit, cursor }); if (p.error) return { error: p.error }; pages.unshift(p.postcards.map((x) => x.objId)); cursor = p.cursor || undefined; } while (cursor && ++guard < 30); return [].concat(...pages); };
+    ok('pages of one, three and four walked back from the newest give the same eleven rows in order, each once', eq(walk(1), full.postcards.map((p) => p.objId)) && eq(walk(3), full.postcards.map((p) => p.objId)) && eq(walk(4), full.postcards.map((p) => p.objId)));
+    ok('a cursor may be given as a number', eq(FD.chatPage(res, PX, { limit: 4, cursor: Number(two.cursor) }).postcards.map((p) => p.objId), FD.chatPage(res, PX, { limit: 4, cursor: two.cursor }).postcards.map((p) => p.objId)));
+    ok('the cursor of the oldest page is null and a cursor of the first post gives nothing', FD.chatPage(res, PX, { limit: 4, cursor: FD.chatPage(res, PX, { limit: 4, cursor: two.cursor }).cursor }).cursor === null && FD.chatPage(res, PX, { cursor: String(S.reader.posts()[0].seq) }).postcards.length === 0);
+    ok('a cursor that is not a place is refused in words, and so are 0, a negative, a fraction and text', ['abc', '0', 0, -3, 1.5, '1e3', {}, [], '99999999999999'].every((c) => /not a place/.test(FD.chatPage(res, PX, { cursor: c }).error || '')));
+    ok('a limit that is not a whole number of 1 or more is the default of fifty, and one above the most is cut to a hundred', FD.CHAT_PAGE === 50 && FD.CHAT_MAX === 100 && [0, -1, 1.5, '5', null, undefined, NaN].every((l) => FD.chatPage(res, PX, { limit: l }).postcards.length === 11) && FD.chatPage(res, PX, { limit: 100000 }).postcards.length === 11);
+    // a long chat: 130 posts, the newest hundred at most
+    const many = { items: [], sealed: true, space: res.space, viewer: A.did, name: 'long', waiting: 0, broken: 0, dropped: 0 };
+    for (let i = 1; i <= 130; i++) many.items.push({ id: 'L' + String(i).padStart(42, '0'), seq: i, author: i % 2 ? A.did : B.did, at: START + i * 1000, epoch: 1, state: 'open', card: card('line ' + i) });
+    const m1 = FD.chatPage(many, PX, { limit: 100000 }), m2 = FD.chatPage(many, PX, { cursor: m1.cursor, limit: 100000 });
+    ok('130 posts: the most one page gives is the newest hundred, and the cursor leads to the other thirty', m1.postcards.length === 100 && m1.postcards[0].objId === 'L' + String(31).padStart(42, '0') && m1.postcards[99].objId === 'L' + String(130).padStart(42, '0') && m1.cursor === '31' && m2.postcards.length === 30 && m2.cursor === null, [m1.postcards.length, m1.cursor, m2.postcards.length, m2.cursor]);
+    // a device that holds fewer keys: the posts under keys it does not hold are not rows and the note says so
+    const later = await FD.gather({ reader: S.reader, keys: await keysFor(C, [2, 3]), post: PX, viewer: C.did });
+    const lp = FD.chatPage(later, PX, {});
+    ok('a device that came later has only the posts it can open as rows, and the note says three wait for a key', label(later, lp.postcards.map((p) => p.objId)).join() === 'p4,p5,p6,p7,h5,X,Y,p8' && /3 posts are under a key this device does not hold/.test(lp.text) && eq(label(later, lp.postcards.filter((p) => p.mine).map((p) => p.objId)), ['p4', 'Y', 'p8']), label(later, lp.postcards.map((p) => p.objId)));
+    ok('a device with no key at all has no rows and the note says why', FD.chatPage(await FD.gather({ reader: S.reader, keys: await keysFor(N, []), post: PX, viewer: N.did }), PX, {}).postcards.length === 0);
+    const wire = JSON.stringify([full, two, lp]);
+    ok('nothing a key or a seal is in an answer: no key bytes, no sealed member, no constellation id', !wire.includes(S.cx) && !/"(ct|salt|suite|sealed|key|copies)"/.test(wire) && Object.values(S.keys).every((k) => !wire.includes(hex(k))));
+    ok('a row shares nothing with the next call: changing one does not change a second read', (() => { const a1 = FD.chatPage(res, PX, {}), a2 = FD.chatPage(res, PX, {}); a1.postcards[0].reactions.star = 99; a1.postcards[0].envelope.did = 'x'; return a2.postcards[0].reactions.star === 0 && a2.postcards[0].envelope.did === A.did; })());
+    ok('the answer\'s `space` is a copy too: changing it does not change a second read', (() => { const a1 = FD.chatPage(res, PX, {}), a2 = FD.chatPage(res, PX, {}); const was = a2.space.members; a1.space.members = 12345; a1.space.extra = 1; const a3 = FD.chatPage(res, PX, {}); return a3.space.members === was && a3.space.extra === undefined && a1.space !== a2.space; })());
+  });
+
   await section('the posts of a constellation read over the host\'s own routes (cl.read), by a person who was removed', async () => {
     // B was taken out at epoch 3: B holds keys 1 only. What B could read is what B can still read; nothing else opens.
     const { res } = await gatherFor(B, [1]), ids = S.ids;

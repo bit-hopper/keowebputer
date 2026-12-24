@@ -558,13 +558,77 @@
       } catch (e) { giveBackReactSlot(slotKey, slot); throw e; }
     }
 
+    // A LINE OF CHAT in a room: the plain-text card the room window's composer makes, sent through `post` (so every refusal `post` makes, in the same words and before the
+    // question, is made here too: not a member, a room that keeps no chat, an archived room, no key or a key due, a key not held on this device). args: { address, text, replyTo?
+    // (the 43-character id of the post answered), confirm, via? } -> { address, id, seq }. The WORLD sends words and never a card: the card is made HERE, one paragraph for each
+    // line of the words and nothing else, so a world that was let through the question once cannot send anything but chat lines. `confirm` is `post`'s question, and the bridge op
+    // (shell.js cx.say) puts it ONCE for a room and a sign-in, as it does for reactions: a line of chat is cheap to send and a question on every line would make a chat unusable.
+    //
+    // HOW FAST: at most SPEAK_BURST lines in any SPEAK_BURST_MS and SPEAK_DAY in any SPEAK_DAY_MS, in one room, a refused or declined line not counted. WHY: each line is an entry in a
+    // log that only grows and that a reader gives up on past keo-cxlog.js MAX_ENTRIES, and a stuck loop would fill it in minutes. These numbers are this file's own (the host holds
+    // nobody to any limit on posts), chosen so that nobody who is typing meets them. The limit is refused in words BEFORE anything else is done (the log is not read from the host and
+    // no key is read); the place is taken first and given back when nothing is sent, so two lines at one moment cannot both pass on the last place. Kept in this page's memory
+    // by person and room, like the reactions' (a reload forgets it), and it holds nobody who sends events by other means.
+    var SPEAK_BURST = 30, SPEAK_BURST_MS = 60 * 1000, SPEAK_DAY = 1000, SPEAK_DAY_MS = 24 * 60 * 60 * 1000, SPEAK_MAX_CHARS = 2000, SPEAK_MAX_LINES = 40;
+    var spoke = Object.create(null);
+    function takeSpeakSlot(key, address) {
+      var now = nowMs(), wait = 0, day = false;
+      var list = (spoke[key] || []).filter(function (s) { return now - s.t < SPEAK_DAY_MS; });
+      list.forEach(function (s) { if (s.t > now) s.t = now; });        // a clock turned back: a place in the future is taken as now, so nobody is held for as long as it was turned back
+      if (list.length >= SPEAK_BURST) wait = list[list.length - SPEAK_BURST].t + SPEAK_BURST_MS - now;
+      if (list.length >= SPEAK_DAY) { var wd = list[list.length - SPEAK_DAY].t + SPEAK_DAY_MS - now; if (wd > wait) { wait = wd; day = true; } }
+      if (wait > 0) {
+        spoke[key] = list;
+        var err = say(day ? 'You have sent ' + SPEAK_DAY + ' messages in ' + address + ' in the last day, which is as many as this device sends. The next one can go in about ' + waitWords(wait) + '.'
+          : 'You are sending messages faster than this device sends. Wait about ' + waitWords(wait) + ' and try again.');
+        err.code = 'slow-down'; err.retryAfterMs = Math.ceil(wait);
+        throw err;
+      }
+      var slot = { t: now };
+      list.push(slot); spoke[key] = list;
+      return slot;
+    }
+    function giveBackSpeakSlot(key, slot) {
+      var list = spoke[key];
+      if (!list) return;
+      var at = list.indexOf(slot);
+      if (at >= 0) list.splice(at, 1);
+      if (list.length === 0) delete spoke[key];
+    }
+    // the card for some words: no title, a paragraph for each line (an empty line is an empty paragraph), the answer named by its id. Throws the sentence for words that cannot be sent.
+    function chatCard(text, replyTo) {
+      if (typeof text !== 'string') throw say('Write something to send.');
+      var t = text.replace(/\r\n?/g, '\n').replace(/^\s+|\s+$/g, '');
+      if (!t) throw say('Write something to send.');
+      if (t.length > SPEAK_MAX_CHARS) throw say('A message here is at most ' + SPEAK_MAX_CHARS + ' characters, and this one has ' + t.length + '.');
+      var lines = t.split('\n');
+      if (lines.length > SPEAK_MAX_LINES) throw say('A message here is at most ' + SPEAK_MAX_LINES + ' lines, and this one has ' + lines.length + '.');
+      var card = { v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: lines.map(function (l) { return l ? { type: 'paragraph', content: [{ type: 'text', text: l }] } : { type: 'paragraph' }; }) } };
+      if (replyTo !== undefined && replyTo !== null) {
+        if (typeof replyTo !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(replyTo)) throw say('That is not the id of a message.');
+        card.replyTo = { id: replyTo };
+      }
+      return card;
+    }
+    async function speak(args) {
+      var me = await d.self(), a = args || {}, p = d.parse(a.address);
+      if (!p.ok) throw say(p.error);
+      if (typeof a.confirm !== 'function') throw say('A message is not sent without asking the person first.');
+      var card = chatCard(a.text, a.replyTo), slotKey = me.did + '|' + p.address;
+      // the place is taken FIRST, before the log is read from the host and before any key is read: a person over the limit costs the device nothing, and a refusal that `post` makes
+      // after this (not a member, a room that keeps no chat, a "no", a host that refuses) gives the place back, so only a line that was sent is counted
+      var slot = takeSpeakSlot(slotKey, p.address);
+      try { return await post({ address: a.address, card: card, via: a.via, confirm: a.confirm }); }
+      catch (e) { giveBackSpeakSlot(slotKey, slot); throw e; }
+    }
+
     // null, or the sentence for why this person cannot make or join a private constellation (their own identity has no mail key). Reads nothing from a host.
     async function sealProblem() {
       var me = await d.self();
       try { await ownKey(me); return null; } catch (e) { return sentenceOf(e, 'This identity cannot be given a private constellation\'s key.'); }
     }
 
-    return { create: create, join: join, invite: invite, keychange: keychange, dropLeft: dropLeft, makeOwner: makeOwner, takeOver: takeOver, post: post, signal: signal, react: react, makeRoom: makeRoom, roomSet: roomSet, archive: archive, sealProblem: sealProblem };
+    return { create: create, join: join, invite: invite, keychange: keychange, dropLeft: dropLeft, makeOwner: makeOwner, takeOver: takeOver, post: post, speak: speak, signal: signal, react: react, makeRoom: makeRoom, roomSet: roomSet, archive: archive, sealProblem: sealProblem };
   }
 
   // The page's pieces, looked up when they are used (a file that loads later is found then).
