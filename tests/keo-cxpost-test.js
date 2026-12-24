@@ -485,6 +485,70 @@ const ctx = (epoch, author, space) => ({ space: space || SP, epoch, author: auth
     ok('the kinds this file sends are star and goose, and changing the list it hands out does not add a kind', JSON.stringify(P.REACTIONS) === '["star","goose"]' && (await (async () => { P.REACTIONS.push('x'); try { return (await code(() => P.sealReaction(k, c, { post: POST, what: 'x', on: true }))) === 'input'; } finally { P.REACTIONS.pop(); } })()));
   });
 
+  // ================================================================ a line of chat
+  // A line of chat is its own sealed kind, NOT a card, so that a reader can leave it out of the lounge's reel; and it exists only sealed.
+  await section('a line of chat', async () => {
+    const k = key32(), c = ctx(3, DID_A), POST = evId(9);
+    const sealRaw = async (bytes) => ({ kind: 'sealed', sealed: await ep.sealBody(k, c, bytes) });
+    const sealJson = (o) => sealRaw(enc.encode(typeof o === 'string' ? o : JSON.stringify(o)));
+    const body = await P.sealChat(k, c, { text: 'Hello,\n\nroom' });
+    const got = await P.openAny(body, k, c);
+    ok('a line is sealed and opens as a line of chat and nothing else: { chat: { text } }, with no card', JSON.stringify(got) === JSON.stringify({ chat: { text: 'Hello,\n\nroom' } }), got);
+    ok('...and the sealed body shows none of it in the clear', body.kind === 'sealed' && Object.keys(body).sort().join() === 'kind,sealed' && !JSON.stringify(body).includes('Hello') && !JSON.stringify(body).includes('chat'));
+    ok('...and openPost, which gives cards only, refuses it with the code card and a sentence that says chat', (await code(() => P.openPost(body, k, c))) === 'card' && /line of chat/.test(await msg(() => P.openPost(body, k, c))));
+    const rep = await P.openAny(await P.sealChat(k, c, { text: 'an answer', replyTo: { id: POST } }), k, c);
+    ok('an answer names the post it answers by its id and keeps it as { id }', JSON.stringify(rep) === JSON.stringify({ chat: { text: 'an answer', replyTo: { id: POST } } }), rep);
+    ok('a card, an announcement and a reaction still open as themselves beside it', (await P.openAny(await P.sealPost(k, c, card('hi')), k, c)).card.kind === 'postcard' && (await P.openAny(await P.sealSignal(k, c, 'ended'), k, c)).signal === 'ended' &&
+      (await P.openAny(await P.sealReaction(k, c, { post: POST, what: 'star', on: true }), k, c)).reaction.what === 'star');
+    // what makes a line
+    const edge = ['x'.repeat(P.CHAT_MAX_CHARS), Array.from({ length: P.CHAT_MAX_LINES }, () => 'z').join('\n')];
+    for (const t of edge) ok('a line at the edge of the limits (' + t.length + ' characters) is sealed and opens', (await P.openAny(await P.sealChat(k, c, { text: t }), k, c)).chat.text === t);
+    const bad = [['no words', { text: '' }], ['only blanks', { text: ' \n\t ' }], ['words that are not text', { text: 5 }], ['nothing', undefined], ['text', 'hello'], ['an array', []], ['no text member', {}],
+      ['one character too many', { text: 'x'.repeat(P.CHAT_MAX_CHARS + 1) }], ['one line too many', { text: Array.from({ length: P.CHAT_MAX_LINES + 1 }, () => 'z').join('\n') }],
+      ['a control character', { text: 'a\u0000b' }], ['a lone surrogate half', { text: 'a\uD800b' }], ['an answer that is not an id', { text: 'hi', replyTo: { id: 'abc' } }], ['an answer that is a bare id', { text: 'hi', replyTo: POST }],
+      ['an answer with an extra member', { text: 'hi', replyTo: { id: POST, anchor: null } }]];
+    for (const [name, l] of bad) ok('a line with ' + name + ' is refused before sealing, with the code input', (await code(() => P.sealChat(k, c, l))) === 'input');
+    ok('chatOf gives a line made only of the members it knows: an extra member does not ride along', JSON.stringify(P.chatOf({ text: 'hi', title: 'x', doc: {} })) === JSON.stringify({ v: 1, kind: 'chat', text: 'hi' }));
+    ok('the author is in the sealed header: it does not open as another author, in another group or under another key', (await code(async () => P.openAny(body, k, ctx(3, DID_B)))) === 'damaged' &&
+      (await code(async () => P.openAny(body, k, ctx(3, DID_A, evId(5))))) === 'damaged' && (await code(async () => P.openAny(body, key32(), c))) === 'damaged');
+    // the bytes are overwritten whether the sealing worked or not, and after being read
+    {
+      const real = ep.sealBody; let seen = null;
+      ep.sealBody = async (...a) => { seen = a[2]; return real(...a); };
+      try { await P.sealChat(k, c, { text: 'secret words' }); } finally { ep.sealBody = real; }
+      ok('the bytes handed to the sealing are overwritten when sealChat returns', seen instanceof Uint8Array && seen.length > 20 && seen.every((b) => b === 0));
+      let tried = null; ep.sealBody = async (a, b, bytes) => { tried = bytes; throw new Error('boom'); };
+      try { await P.sealChat(k, c, { text: 'secret words' }); } catch (e) { /* the sealing failed, as asked */ } finally { ep.sealBody = real; }
+      ok('and when the sealing fails', tried instanceof Uint8Array && tried.length > 20 && tried.every((b) => b === 0));
+      const realOpen = ep.openBody; let opened = null;
+      ep.openBody = async (...a) => { opened = await realOpen(...a); return opened; };
+      try { await P.openAny(body, k, c); } finally { ep.openBody = realOpen; }
+      ok('the bytes opened from a line are overwritten after they are read', opened instanceof Uint8Array && opened.length > 20 && opened.every((b) => b === 0));
+    }
+    // what is NOT exactly a line of chat falls through to the card rules and is refused as not a card
+    const good = { v: 1, kind: 'chat', text: 'hi' };
+    for (const [name, o] of [['an extra member', Object.assign({}, good, { title: 'x' })], ['a version that is not 1', Object.assign({}, good, { v: 2 })], ['a kind that is made up', Object.assign({}, good, { kind: 'say' })], ['a missing version', { kind: 'chat', text: 'hi' }],
+      ['text that is a number', Object.assign({}, good, { text: 4 })], ['only blanks', Object.assign({}, good, { text: '  ' })], ['a reply that is a bare id', Object.assign({}, good, { replyTo: POST })], ['an array', ['chat']], ['a text', '"chat"'],
+      ['a __proto__ member', '{"v":1,"kind":"chat","text":"hi","__proto__":{"x":1}}']]) {
+      const r = await code(async () => P.openAny(await sealJson(o), k, c));
+      ok(name + ' is not a line of chat: it is refused as not a card', r === 'card', r);
+    }
+    ok('a line that opens is a copy rebuilt field by field: exactly text (and replyTo when it answers)', JSON.stringify(Object.keys((await P.openAny(await sealJson(good), k, c)).chat)) === '["text"]' && JSON.stringify(Object.keys((await P.openAny(await sealJson(Object.assign({ replyTo: { id: POST } }, good)), k, c)).chat).sort()) === '["replyTo","text"]');
+    const raw = await ep.openBody(body.sealed, k, c);
+    ok('the plaintext sealed is exactly { v: 1, kind: "chat", text } in that order', Buffer.from(raw).toString('utf8') === '{"v":1,"kind":"chat","text":"Hello,\\n\\nroom"}', Buffer.from(raw).toString('utf8'));
+    const pl = hand.openBody((await P.sealChat(k, c, { text: 'by hand', replyTo: { id: POST } })).sealed, k, SP, DID_A);
+    ok('the hand-written implementation of the written format opens it to the same JSON', Buffer.from(pl).toString('utf8') === '{"v":1,"kind":"chat","text":"by hand","replyTo":{"id":"' + POST + '"}}', Buffer.from(pl).toString('utf8'));
+    const hb = { kind: 'sealed', sealed: hand.sealBody(k, SP, 3, DID_B, enc.encode('{"v":1,"kind":"chat","text":"sealed by the hand-written code"}'), crypto.getRandomValues(new Uint8Array(16))) };
+    ok('and the library opens a line the hand-written implementation sealed, as the author it was sealed for', JSON.stringify(await P.openAny(hb, k, ctx(3, DID_B))) === JSON.stringify({ chat: { text: 'sealed by the hand-written code' } }));
+    // the card a chat window draws from
+    const dc = P.chatCard({ text: 'Line one\n\nLine three', replyTo: { id: POST } });
+    ok('the card to DRAW a line from has no title, a paragraph for each line (an empty line an empty paragraph) and the answer named', dc.kind === 'postcard' && dc.title === '' && dc.doc.content.length === 3 && dc.doc.content[1].content === undefined && dc.replyTo.id === POST && !P.cardError(dc), dc);
+    ok('...and a card made of CRLF words has the same paragraphs', P.chatCard({ text: 'a\r\nb' }).doc.content.length === 2);
+    ok('...and a thing that is not a line of chat is refused with the code input', (await code(() => P.chatCard({ text: '' }))) === 'input' && (await code(() => P.chatCard(null))) === 'input');
+    ok('...and the drawing envelope of that card draws, with the reply', (() => { const e = P.viewEnvelope(dc, { id: evId(3), author: DID_A, at: 1750000000000 }); return e.replyTo.objId === POST && e.state.title === ''; })());
+    ok('the body of a line of 2,000 characters, as sealed, passes the host\'s own size check for a sealed post', !ep.bodyError((await P.sealChat(k, c, { text: 'x'.repeat(P.CHAT_MAX_CHARS) })).sealed, P.MAX_POST_BYTES));
+  });
+
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) process.exitCode = 1;
 })().catch((e) => { console.error('test stopped on an error: ' + (e && e.stack)); process.exit(1); });

@@ -558,11 +558,13 @@
       } catch (e) { giveBackReactSlot(slotKey, slot); throw e; }
     }
 
-    // A LINE OF CHAT in a room: the plain-text card the room window's composer makes, sent through `post` (so every refusal `post` makes, in the same words and before the
-    // question, is made here too: not a member, a room that keeps no chat, an archived room, no key or a key due, a key not held on this device). args: { address, text, replyTo?
-    // (the 43-character id of the post answered), confirm, via? } -> { address, id, seq }. The WORLD sends words and never a card: the card is made HERE, one paragraph for each
-    // line of the words and nothing else, so a world that was let through the question once cannot send anything but chat lines. `confirm` is `post`'s question, and the bridge op
-    // (shell.js cx.say) puts it ONCE for a room and a sign-in, as it does for reactions: a line of chat is cheap to send and a question on every line would make a chat unusable.
+    // A LINE OF CHAT in a room: a sealed post { v: 1, kind: 'chat', text, replyTo? } (keo-cxpost.js sealChat), which is NOT a postcard, so the lounge's reel never draws it. It is held to
+    // the rules of a post and refused in the same words and before the question: not a member, a room that keeps no chat, an archived room, no key or a key due, a key not held on this
+    // device, AND a constellation that is not private, where there is nothing to seal a line with and the host's log is readable by anybody (the way `react` refuses a reaction there).
+    // args: { address, text, replyTo? (the 43-character id of the post answered), confirm, via? } -> { address, id, seq }. The WORLD sends words and never a card or a body: the line is
+    // made HERE, so a world that was let through the question once cannot send anything but chat lines. `confirm` is the question, and the bridge op (shell.js cx.say) puts it ONCE for a
+    // room and a sign-in, as it does for reactions: a line of chat is cheap to send and a question on every line would make a chat unusable. The limits below are the same numbers as
+    // keo-cxpost.js CHAT_MAX_CHARS and CHAT_MAX_LINES, which a reader holds every line to (a line this file lets through that the reader refused would be sent and then never shown).
     //
     // HOW FAST: at most SPEAK_BURST lines in any SPEAK_BURST_MS and SPEAK_DAY in any SPEAK_DAY_MS, in one room, a refused or declined line not counted. WHY: each line is an entry in a
     // log that only grows and that a reader gives up on past keo-cxlog.js MAX_ENTRIES, and a stuck loop would fill it in minutes. These numbers are this file's own (the host holds
@@ -595,31 +597,60 @@
       if (at >= 0) list.splice(at, 1);
       if (list.length === 0) delete spoke[key];
     }
-    // the card for some words: no title, a paragraph for each line (an empty line is an empty paragraph), the answer named by its id. Throws the sentence for words that cannot be sent.
-    function chatCard(text, replyTo) {
+    // the line for some words (keo-cxpost.js chatOf): the ends trimmed, line breaks as \n, the answer named by its id. Throws the sentence for words that cannot be sent. It is NOT a card:
+    // a line of chat is its own sealed kind, so that the lounge's reel (which draws cards) never draws one.
+    function chatLine(text, replyTo) {
       if (typeof text !== 'string') throw say('Write something to send.');
       var t = text.replace(/\r\n?/g, '\n').replace(/^\s+|\s+$/g, '');
       if (!t) throw say('Write something to send.');
       if (t.length > SPEAK_MAX_CHARS) throw say('A message here is at most ' + SPEAK_MAX_CHARS + ' characters, and this one has ' + t.length + '.');
       var lines = t.split('\n');
       if (lines.length > SPEAK_MAX_LINES) throw say('A message here is at most ' + SPEAK_MAX_LINES + ' lines, and this one has ' + lines.length + '.');
-      var card = { v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: lines.map(function (l) { return l ? { type: 'paragraph', content: [{ type: 'text', text: l }] } : { type: 'paragraph' }; }) } };
+      var line = { text: t };
       if (replyTo !== undefined && replyTo !== null) {
         if (typeof replyTo !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(replyTo)) throw say('That is not the id of a message.');
-        card.replyTo = { id: replyTo };
+        line.replyTo = { id: replyTo };
       }
-      return card;
+      if (!d.post.chatOf(line)) throw say('Those words cannot be sent as a message.');     // control characters and the like: the same rule the reader holds a line to
+      return line;
     }
+    // Every refusal is made BEFORE the question, in words. A line is sent ONLY to a private constellation: the host keeps the log of one that is not private in the clear, for anybody who
+    // can reach it to read, and a chat line put there would be public however the cluster is described ("by invitation" says who may JOIN, not who may READ). So there is no question to put
+    // for it and nothing is sent.
     async function speak(args) {
       var me = await d.self(), a = args || {}, p = d.parse(a.address);
       if (!p.ok) throw say(p.error);
       if (typeof a.confirm !== 'function') throw say('A message is not sent without asking the person first.');
-      var card = chatCard(a.text, a.replyTo), slotKey = me.did + '|' + p.address;
-      // the place is taken FIRST, before the log is read from the host and before any key is read: a person over the limit costs the device nothing, and a refusal that `post` makes
-      // after this (not a member, a room that keeps no chat, a "no", a host that refuses) gives the place back, so only a line that was sent is counted
+      var line = chatLine(a.text, a.replyTo), slotKey = me.did + '|' + p.address;
+      // the place is taken FIRST, before the log is read from the host and before any key is read: a person over the limit costs the device nothing, and a refusal made after this
+      // (not a member, a room that keeps no chat, not private, a "no", a host that refuses) gives the place back, so only a line that was sent is counted
       var slot = takeSpeakSlot(slotKey, p.address);
-      try { return await post({ address: a.address, card: card, via: a.via, confirm: a.confirm }); }
-      catch (e) { giveBackSpeakSlot(slotKey, slot); throw e; }
+      try {
+        var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan();
+        if (!info.members[me.did]) throw say('Only a member of ' + p.address + ' may post in it. Join it first, or ask an owner or an admin to add you.');
+        if (info.archived) throw say('This room is archived, so nothing can be posted to it. An owner or an admin can restore it.');
+        if (info.room && info.room.ephemeral) throw say('This room does not keep its chat, so nothing can be posted to it.');
+        if (!plan.sealed) throw say('Messages are only kept in a private cluster. ' + p.name + ' is not private, so a message sent in it could be read by anybody who can reach ' + p.host + ', whoever the cluster is for. Make a private cluster to talk with its members.');
+        if (!reader.canPost()) {
+          if (info.epoch.n === 0) throw say('This constellation has no key yet, so nobody can post. ' + (mayChangeKey(info.members[me.did]) ? 'Give the key from the Constellations window.' : 'An owner or an admin has to give the key first.'));
+          throw say('People have come or left since the last key was made, so the key must be renewed before anybody can post. ' +
+            (mayChangeKey(info.members[me.did]) ? 'Give the key from the Constellations window.' : 'An owner or an admin has to do that first.'));
+        }
+        var n = info.epoch.n, noKey = 'This device does not hold the group\'s current key yet. Open the keys that wait for you first (Approve), then try again.';
+        var held = await d.keys.get(info.cx, n);
+        if (!held) throw say(noKey);
+        wipe(held);
+        // what the question may show is the line as it will be sent: its first words, and whether it answers one
+        var yes = await a.confirm({ address: p.address, host: p.host, name: p.name, excerpt: d.post.excerpt(d.post.chatCard(line), 160), reply: !!line.replyTo });
+        if (yes !== true) throw say('Not posted: it was not confirmed.');
+        var key = await d.keys.get(info.cx, n), body;
+        if (!key) throw say(noKey);
+        try { body = await d.post.sealChat(key, { space: info.cx, epoch: n, author: me.did }, line); }
+        catch (e) { throw say(sentenceOf(e, 'That message could not be sealed.')); }
+        finally { wipe(key); }
+        var sent = await d.send({ host: p.host, name: p.name, type: 'post', cx: info.cx, body: body, via: a.via });
+        return { address: p.address, id: sent.id, seq: sent.seq };
+      } catch (e) { giveBackSpeakSlot(slotKey, slot); throw e; }
     }
 
     // null, or the sentence for why this person cannot make or join a private constellation (their own identity has no mail key). Reads nothing from a host.

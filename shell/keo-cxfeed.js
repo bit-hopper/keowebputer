@@ -59,7 +59,7 @@
   // Opens every post the reader holds. o: { reader, keys: { get(space, epoch) -> a key (a Uint8Array to overwrite) or null }, post: keo-cxpost.js }.
   // -> { name, sealed, items, dropped, waiting, broken, texts? }, and for a constellation that is not private (sealed false) the items are its cards in the clear, every one
   //    state 'open' or 'broken' (never 'wait': there is no key to wait for), epoch null, and `texts` is how many plain text posts there are (not cards: not shown)
-  //    items    every post the reader holds, oldest first: { id, seq, author, at (ms), epoch, state: 'open' | 'signal' | 'reaction' | 'wait' | 'broken', card? (state open), signal? ('started' |
+  //    items    every post the reader holds, oldest first: { id, seq, author, at (ms), epoch, state: 'open' | 'chat' | 'signal' | 'reaction' | 'wait' | 'broken', card? (state open; or chat: the card a chat window DRAWS the line from, never a postcard), signal? ('started' |
   //             'ended', state signal: a call announcement, see callsOf), reaction? ({ post, what, on }, state reaction: see reactionsOf), why? (the others) }
   //    viewer   the DID the reading is for (or undefined): what `mine` in a post's reactions is worked out for
   //    waiting  how many are under a key this device does not hold; broken how many are held but do not open to a card; dropped how many older ones the reader let go
@@ -87,10 +87,12 @@
           if (!key) { it.state = 'wait'; it.why = trouble ? WORDS.keyless : null; waiting++; }
           else {
             try {
-              // a sealed post is a card, a call announcement or a reaction (keo-cxpost.js openAny); the last two are kept apart, never drawn and never counted as broken
+              // a sealed post is a card, a line of chat, a call announcement or a reaction (keo-cxpost.js openAny). A line of chat is READABLE (it can be answered and reacted to) but is NOT a
+              // postcard: it has a state of its own and the reel (threads, feedPage, cardOf, repliesPage) never sees it. The announcement and the reaction are kept apart, never drawn and never counted as broken
               var got = await P.openAny({ kind: 'sealed', sealed: p.sealed }, key, { space: info.cx, author: p.author, epoch: n });
               if (got.signal) { it.signal = got.signal; it.state = 'signal'; }
               else if (got.reaction) { it.reaction = got.reaction; it.state = 'reaction'; }
+              else if (got.chat) { it.chat = got.chat; it.card = P.chatCard(got.chat); it.state = 'chat'; }
               else { it.card = got.card; it.state = 'open'; }
             }
             catch (err) {
@@ -149,11 +151,14 @@
   }
 
   // The threads of what was opened: for each post that is a reply to a readable, earlier post, which one; `top` is every other readable post, newest first.
-  function threads(res) {
+  // Only POSTCARDS are threaded, which is what the lounge's reel draws; a line of chat is left out unless `withChat` is true (a room's chat is the one place that draws them). A postcard
+  // that answers a line of chat has no postcard to hang from, so it is listed on its own like any reply to a post that cannot be read here.
+  function threads(res, withChat) {
     var byId = {}, kids = {}, top = [];
-    res.items.forEach(function (it) { if (it.state === 'open') byId[it.id] = it; });
+    var readable = function (it) { return it.state === 'open' || (withChat === true && it.state === 'chat'); };
+    res.items.forEach(function (it) { if (readable(it)) byId[it.id] = it; });
     res.items.forEach(function (it) {
-      if (it.state !== 'open') return;
+      if (!readable(it)) return;
       var par = it.card.replyTo && byId[it.card.replyTo.id];
       if (par && par.seq < it.seq) (kids[par.id] = kids[par.id] || []).push(it); else top.push(it);
     });
@@ -187,7 +192,7 @@
   function zeroRow() { return { star: 0, goose: 0, mine: { star: false, goose: false } }; }
   function reactionsOf(res) {
     var byId = Object.create(null), mine = Object.create(null), byPost = Object.create(null);
-    res.items.forEach(function (it) { if (it.state === 'open') byId[it.id] = it; });
+    res.items.forEach(function (it) { if (it.state === 'open' || it.state === 'chat') byId[it.id] = it; });     // a line of chat can be starred too (only a chat window draws the count)
     res.items.forEach(function (it) {
       if (it.state !== 'reaction' || !it.reaction) return;
       var t = byId[it.reaction.post];
@@ -247,7 +252,8 @@
     var page = list.slice(0, limit);
     return { postcards: page.map(function (it) { return rowOf(it, th, res, P, rx); }), cursor: list.length > page.length ? String(page[page.length - 1].seq) : null, text: noteOf(res), space: Object.assign({}, res.space) };
   }
-  // A ROOM'S CHAT: every post that is readable as a card, replies too, in the order the log numbered them (oldest first): the newest `limit` of those that come before `cursor`.
+  // A ROOM'S CHAT: every post that is readable as a card OR as a line of chat, replies too, in the order the log numbered them (oldest first): the newest `limit` of those that come
+  // before `cursor`. This is the only reader that gives a line of chat (a postcard's feed, one card and a card's replies never do: see threads).
   // A chat is one flat list, so a post that answers another is a row of its own and names the one it answers (`envelope.replyTo.objId`) whether or not that one is held here.
   // a: { limit? (default CHAT_PAGE, at most CHAT_MAX), cursor? (the number the last page's oldest row had: what is older comes before it) }.
   // -> { postcards: [{ objId, replies, reactions, mine, envelope }], cursor (null when nothing older is held), text, space } or { error }
@@ -259,8 +265,8 @@
     a = a || {};
     var cur = cursorOf(a.cursor), limit = chatLimitOf(a.limit);
     if (!cur.ok) return { error: BAD_CURSOR };
-    var th = threads(res), rx = reactionsOf(res);
-    var held = res.items.filter(function (it) { return it.state === 'open' && (cur.at === null || it.seq < cur.at); });
+    var th = threads(res, true), rx = reactionsOf(res);
+    var held = res.items.filter(function (it) { return (it.state === 'open' || it.state === 'chat') && (cur.at === null || it.seq < cur.at); });
     var page = held.slice(Math.max(0, held.length - limit));
     var rows = page.map(function (it) { var r = rowOf(it, th, res, P, rx); r.mine = typeof res.viewer === 'string' && it.author === res.viewer; return r; });
     return { postcards: rows, cursor: held.length > page.length ? String(page[0].seq) : null, text: noteOf(res), space: Object.assign({}, res.space) };

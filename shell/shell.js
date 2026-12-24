@@ -982,8 +982,9 @@
     // draws its message list from this; a lounge draws from cx.feed. Same reading rules as cx.feed (a private constellation only when it is on the person's list; plain GETs; keys already held).
     //   cx.chat { address, limit?, cursor? } -> { address, postcards: [{ objId, replies, reactions, mine, envelope }], cursor, text, space }
     'cx.chat': function (a) { a = a || {}; return window.keoCxFeed.chat({ address: a.address, limit: a.limit, cursor: a.cursor }); },
-    // A LINE OF CHAT (keo-cxwrite.js speak). The world sends { address, text, replyTo? }: WORDS, never a card (the shell makes a plain-text card of them, so a world that was let through
-    // once can send nothing but chat lines). Everything that can be refused is refused in words first, with at most 30 lines a minute and 1,000 a day in one room (keo-cxwrite.js, said in
+    // A LINE OF CHAT (keo-cxwrite.js speak). The world sends { address, text, replyTo? }: WORDS, never a card (the shell makes a sealed chat line of them, so a world that was let through
+    // once can send nothing but chat lines). A line is sent ONLY in a private constellation, sealed; one that is not private is refused in words and no question is put, because its log
+    // is readable by anybody who can reach the host. Everything that can be refused is refused in words first, with at most 30 lines a minute and 1,000 a day in one room (keo-cxwrite.js, said in
     // its words). The shell's question is put ONCE for a room and a sign-in (see sayGranted, the same idea as reactGranted: a line of chat is cheap and a question on every line would make a
     // chat unusable), and after a "yes" the next lines in that room go straight through until sign-out. The answer is { address, id, seq }; no key, id of a constellation or identity.
     //   cx.say { address, text, replyTo? } -> { address, id, seq }
@@ -1002,11 +1003,10 @@
             return window.keoConfirm.ask({
               title: 'Let this world send messages in ' + p.address + '?', did: s.did, label: s.label, yes: 'Allow messages', no: 'Cancel', safe: true,
               text: 'Your webputer asked for this. If you did not just press Enter in a message box, press Cancel. If you allow it, each message you send in ' + p.name + ' from this window goes out at once, ' +
-                'and you are not asked again for ' + p.name + ' until you sign out. ' + (w.public
-                ? p.name + ' is a public constellation, so a message is NOT sealed: it goes to the host ' + p.host + ' as it is, anybody who can reach that host can read it, and it cannot be taken back. '
-                : 'keo seals each message with the key only the members of ' + p.name + ' hold and sends it to the host ' + p.host + '. ') +
+                'and you are not asked again for ' + p.name + ' until you sign out. ' +
+                'keo seals each message with the key only the members of ' + p.name + ' hold and sends it to the host ' + p.host + '. ' +
                 'This first message begins: "' + w.excerpt + '". ' + (w.reply ? 'It answers an earlier message. ' : '') +
-                (w.public ? 'The host and everyone else will see that you wrote, when, and what it says. ' : 'The other members will see what you wrote and when; the host sees that you posted, when, and how long it is, and not what it says. ') +
+                'The other members will see what you wrote and when; the host sees that you posted, when, and how long it is, and not what it says. ' +
                 'At most 30 messages a minute can go from this device. Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
             }).then(function (yes) { if (yes === true) sayGranted[gk] = true; return yes; });
           }

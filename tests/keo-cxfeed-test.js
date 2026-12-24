@@ -539,6 +539,69 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     ok('a device with no key counts nothing and says the posts wait, not that they are broken', Object.keys(FD.reactionsOf(none).byPost).length === 0 && none.waiting === 16 && none.broken === 0, [none.waiting, none.broken]);
   });
 
+  // THE FAULT THIS SECTION WAS WRITTEN FOR: a line of chat was a card, so the lounge's reel (the feed), a single card and a card's comments all drew it as a postcard. A line is its own
+  // kind now, readable only by the chat.
+  await section('lines of chat: readable by the room\'s chat and by nothing else (not the reel, not one card, not a card\'s comments), and still reacted to and answered there', async () => {
+    const h = newHost('talk'), MARK = 2 * MIN;
+    await take(h, O, 'genesis', { name: 'talk', host: HOST, policy: { join: 'invite', sealed: true } });
+    await take(h, O, 'member-add', { did: A.did }); await take(h, O, 'member-add', { did: B.did });
+    const cx = h.cx;
+    const st = await cs.replay(HOST, h.entries.map((e) => ({ id: e.receipt.event, type: e.msg.hello.type, cx: e.msg.hello.cx, who: e.msg.hello.did, body: e.msg.hello.body })));
+    const m1 = await ep.makeEpoch({ space: cx, epoch: 1, prev: null, reason: 'create', history: false, recipients: sealTo(cs.plan(st.state).sealedTo) });
+    await take(h, O, 'epoch', m1.body, { copies: m1.copies });
+    const id = {};
+    const cardPost = async (label, P, text, replyTo) => { h.tick(MARK); id[label] = (await take(h, P, 'post', await PX.sealPost(m1.key, { space: cx, epoch: 1, author: P.did }, replyTo ? Object.assign(card(text), { replyTo: { id: replyTo } }) : card(text)))).id; };
+    const say = async (label, P, text, replyTo) => { h.tick(MARK); id[label] = (await take(h, P, 'post', await PX.sealChat(m1.key, { space: cx, epoch: 1, author: P.did }, replyTo ? { text, replyTo: { id: replyTo } } : { text }))).id; };
+    const react = async (label, P, post, what, on) => { h.tick(MARK); id[label] = (await take(h, P, 'post', await PX.sealReaction(m1.key, { space: cx, epoch: 1, author: P.did }, { post, what, on }))).id; };
+    await say('l1', A, 'hello there');
+    await cardPost('c1', B, 'a real postcard');
+    await say('l2', B, 'an answer in the chat', id.l1);
+    await cardPost('r1', A, 'a comment on the postcard', id.c1);
+    await say('l3', A, 'a line that answers the postcard', id.c1);
+    await cardPost('r2', B, 'a postcard that answers a chat line', id.l1);
+    await react('star-l1', B, id.l1, 'star', true);                                   // a star on a line of chat
+    await react('goose-c1', A, id.c1, 'goose', true);
+    const got = await readHost(h, 'talk');
+    ok('(setup) the log is read to the end', got.ok === true, got);
+    const keys = { get: async (space, n) => (n === 1 ? new Uint8Array(m1.key) : null) };
+    const res = await FD.gather({ reader: got.reader, keys, post: PX, viewer: A.did });
+    const by = (k) => res.items.find((i) => i.id === id[k]);
+    ok('a line of chat is an item of its own state with its words and the card to draw it from, and it is not counted as broken, waiting or dropped', by('l1').state === 'chat' && eq(by('l1').chat, { text: 'hello there' }) && by('l1').card.kind === 'postcard' && by('l2').state === 'chat' && eq(by('l2').chat.replyTo, { id: id.l1 }) && res.broken === 0 && res.waiting === 0 && res.dropped === 0, by('l1'));
+    // THE REEL
+    const feed = FD.feedPage(res, PX, { limit: 50 });
+    ok('THE REEL (feedPage) holds the postcards and not one line of chat: the two postcards that are top level or answer a line, newest first', eq(feed.postcards.map((p) => p.objId), [id.r2, id.c1]) && !JSON.stringify(feed).includes('hello there') && !JSON.stringify(feed).includes('an answer in the chat'), feed.postcards.map((p) => p.objId));
+    ok('...and a postcard that answers a line of chat is listed on its own (there is no postcard to hang it from), never hidden', feed.postcards.some((p) => p.objId === id.r2) && FD.threads(res).kids[id.l1] === undefined);
+    ok('...and the reel\'s count of comments on a postcard is the postcards that answer it: the line of chat that answers it is not one', feed.postcards.find((p) => p.objId === id.c1).replies === 1, feed.postcards.find((p) => p.objId === id.c1).replies);
+    ok('one card (cardOf) refuses a line of chat in words that say it is not a postcard, and the replies of a line (repliesPage) are refused as a post that cannot be read there', /not a postcard/.test(FD.cardOf(res, PX, id.l1).error || '') && !!FD.repliesPage(res, PX, id.l1, {}).error);
+    ok('the replies of a postcard (repliesPage) are the postcards that answer it and not the line that does', eq(FD.repliesPage(res, PX, id.c1, {}).postcards.map((p) => p.objId), [id.r1]));
+    ok('the note under the reel says nothing of lines of chat', !/chat|line|message/i.test(feed.text), feed.text);
+    // THE CHAT
+    const chat = FD.chatPage(res, PX, {});
+    ok('THE CHAT (chatPage) holds the postcards AND the lines, oldest first, the order the log numbered them', eq(chat.postcards.map((p) => p.objId), [id.l1, id.c1, id.l2, id.r1, id.l3, id.r2]), chat.postcards.map((p) => p.objId));
+    const row = (k) => chat.postcards.find((p) => p.objId === id[k]);
+    ok('a line is drawn from its card: no title, its words, and the post it answers named', row('l1').envelope.record.payload.doc.content[0].content[0].text === 'hello there' && row('l1').envelope.state.title === '' && row('l2').envelope.replyTo.objId === id.l1 && row('l3').envelope.replyTo.objId === id.c1);
+    ok('mine is true for the lines A wrote and not for the ones B wrote', row('l1').mine === true && row('l3').mine === true && row('l2').mine === false);
+    ok('the number of replies on a chat row counts the lines and the postcards that answer it (the first line is answered by a line and a postcard)', row('l1').replies === 2 && row('c1').replies === 2 && row('l2').replies === 0, [row('l1').replies, row('c1').replies]);
+    ok('a line of chat can be starred: B\'s star on the first line is on its row, and A\'s goose is on the postcard\'s', row('l1').reactions.star === 1 && row('l1').reactions.mine.star === false && row('c1').reactions.goose === 1 && row('c1').reactions.mine.goose === true, [row('l1').reactions, row('c1').reactions]);
+    ok('...and a star on a line of chat is not in the reel, which has no such row', !JSON.stringify(feed).includes('"star":1'), feed.postcards.map((p) => p.reactions));
+    const pg1 = FD.chatPage(res, PX, { limit: 2 }), pg2 = FD.chatPage(res, PX, { limit: 2, cursor: pg1.cursor });
+    ok('pages walk back through lines and postcards alike: the newest two, then the two before them', eq(pg1.postcards.map((p) => p.objId), [id.l3, id.r2]) && eq(pg2.postcards.map((p) => p.objId), [id.l2, id.r1]), [pg1.postcards.map((p) => p.objId), pg2.postcards.map((p) => p.objId)]);
+    ok('the answers hold no key and no seal, and no line is anywhere but in the chat', !JSON.stringify([feed, chat]).includes(cx) && !/"(ct|salt|suite|sealed|key|copies)"/.test(JSON.stringify([feed, chat])));
+    // a device with no key: the lines wait like any post and nothing is shown
+    const none = await FD.gather({ reader: got.reader, keys: { get: async () => null }, post: PX });
+    ok('a device with no key says the posts wait, and has no row in the reel or the chat', none.waiting === 8 && FD.chatPage(none, PX, {}).postcards.length === 0 && FD.feedPage(none, PX, {}).postcards.length === 0, [none.waiting]);
+    // the rules on their own, with items made by hand
+    const pid = (n) => 'P' + String(n).padStart(42, '0');                   // an id is 43 characters, which a row needs to be drawn
+    const T = (seq, o) => Object.assign({ state: 'open', author: B.did, seq, at: 0, id: pid(seq), card: card('t') }, o);
+    const L = (seq, o) => Object.assign({ state: 'chat', author: B.did, seq, at: 0, id: pid(seq), chat: { text: 'x' }, card: PX.chatCard({ text: 'x' }) }, o);
+    const R = (seq, post, what, on) => ({ state: 'reaction', author: A.did, seq, at: 0, id: 'r' + seq, reaction: { post: pid(post), what, on } });
+    ok('a reaction taken earlier than the line it names does not count, and a later one does', Object.keys(FD.reactionsOf({ items: [R(1, 2, 'star', true), L(2)] }).byPost).length === 0 && FD.reactionsOf({ items: [L(1), R(2, 1, 'star', true)] }).byPost[pid(1)].star === 1);
+    ok('the reel of items that are ONLY lines of chat is empty, whatever their number', FD.feedPage({ items: [L(1), L(2), L(3)], sealed: true, space: res.space, name: 'x', waiting: 0, broken: 0, dropped: 0 }, PX, {}).postcards.length === 0 && FD.threads({ items: [L(1), L(2)] }).top.length === 0);
+    ok('the chat of items that are only lines shows all of them', FD.chatPage({ items: [L(1), L(2), L(3)], sealed: true, space: res.space, name: 'x', waiting: 0, broken: 0, dropped: 0 }, PX, {}).postcards.length === 3);
+    // a constellation that is NOT private: its log is public, its cards are cards, a plain log can hold no chat line (the host refuses any body that is not a card)
+    ok('in the clear there is no line of chat: a card sent to a constellation that is not private is only ever a card (state open), so it stays in the reel (this is how the old lines sent by an earlier build look, and they cannot be told from a postcard)', (() => { const pub = { items: [{ state: 'open', author: B.did, seq: 1, at: 0, id: pid(1), card: card('old line') }], sealed: false, space: res.space, name: 'x', waiting: 0, broken: 0, dropped: 0 }; return FD.feedPage(pub, PX, {}).postcards.length === 1 && FD.chatPage(pub, PX, {}).postcards.length === 1; })());
+  });
+
   console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error('the test stopped: ' + (e && e.stack)); process.exit(1); });

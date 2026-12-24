@@ -248,6 +248,46 @@
     return b ? { post: b.post, what: b.what, on: b.on } : null;
   }
 
+  // ---- a line of chat -----------------------------------------------------------------------------------------------------------------
+  // A line of chat is NOT a postcard: it is its own thing a sealed post may hold, { v: 1, kind: 'chat', text, replyTo? }, so that a reader can tell the two apart (a postcard is drawn
+  // in the lounge's reel, a line of chat only in a room's chat window). It exists ONLY sealed: a constellation that is not private has no place for one, because whatever is put in
+  // its log can be read by anybody who can reach the host (keo-cxwrite.js `speak` refuses it there in words, as `react` refuses a reaction).
+  var CHAT_MAX_CHARS = 2000, CHAT_MAX_LINES = 40;
+  function chatLines(text) { return text.split(/\r\n?|\n/); }
+  // -> the body object for a line { text, replyTo? ({ id } of the 43-character id of the post answered) }, or null for anything that is not exactly one: text that is not clean text,
+  // has nothing but blanks, is over CHAT_MAX_CHARS characters or CHAT_MAX_LINES lines, or a reply that does not name a post by its id. Used both to make one and to read one, so the two
+  // can never differ. Never a copy of what was given: a member that is not listed does not ride along.
+  function chatOf(c) {
+    if (!isObj(c) || typeof c.text !== 'string') return null;
+    var t = c.text;
+    if (t.length < 1 || t.length > CHAT_MAX_CHARS || !cleanText(t) || !/\S/.test(t) || chatLines(t).length > CHAT_MAX_LINES) return null;
+    var out = { v: 1, kind: 'chat', text: t };
+    if (c.replyTo !== undefined && c.replyTo !== null) {
+      if (!isObj(c.replyTo) || !only(c.replyTo, ['id']) || typeof c.replyTo.id !== 'string' || !EVENT_ID_RE.test(c.replyTo.id)) return null;
+      out.replyTo = { id: c.replyTo.id };
+    }
+    return out;
+  }
+  // -> { text, replyTo? } for a parsed object that is exactly a line of chat, else null
+  function chatRead(o) {
+    if (!isObj(o) || !only(o, ['v', 'kind', 'text', 'replyTo']) || o.v !== 1 || o.kind !== 'chat') return null;
+    var b = chatOf(o);
+    if (!b) return null;
+    var out = { text: b.text };
+    if (b.replyTo) out.replyTo = b.replyTo;
+    return out;
+  }
+  // The card a chat window DRAWS a line from (the kernel's room window reads the same shape for a postcard from the lounge): no title, a paragraph for each line of the words (an empty
+  // line is an empty paragraph), the post answered named by its id. It is made here, from a line that passed `chatOf`, and is for drawing only: it is never sent and never what a line is
+  // sealed as. Throws 'input' for a line that is not one.
+  function chatCard(line) {
+    var b = chatOf(line);
+    if (!b) throw fail('input', 'That is not a line of chat.');
+    var card = { v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: chatLines(b.text).map(function (l) { return l ? { type: 'paragraph', content: [{ type: 'text', text: l }] } : { type: 'paragraph' }; }) } };
+    if (b.replyTo) card.replyTo = { id: b.replyTo.id };
+    return card;
+  }
+
   // ---- sealing and opening -------------------------------------------------------------------------------------------------------------
   // ctx: { space (the constellation's id), epoch, author (the DID of whoever posts) }; key: the group key of that epoch. -> the body of the `post` event.
   async function sealPost(key, ctx, card) {
@@ -280,8 +320,19 @@
     return { kind: 'sealed', sealed: sealed };
   }
 
-  // Opens a sealed post and says which of the three it is. -> { card } (rebuilt, never what was parsed), { signal: 'started' | 'ended' } or { reaction: { post, what, on } }
-  // (rebuilt field by field). Throws as openPost does.
+  // A line of chat as the body of a `post` event. line: { text, replyTo? }. ctx and key as for sealPost. Throws 'input' for anything that is not a line of chat.
+  async function sealChat(key, ctx, line) {
+    var o = chatOf(line);
+    if (!o) throw fail('input', 'That is not a line of chat.');
+    var bytes = enc.encode(JSON.stringify(o)), sealed;
+    try { sealed = await ke.sealBody(key, ctx, bytes); } finally { wipe(bytes); }
+    var why = ke.bodyError(sealed, MAX_POST_BYTES);
+    if (why) throw fail('too-big', 'That message is too long to send.');
+    return { kind: 'sealed', sealed: sealed };
+  }
+
+  // Opens a sealed post and says which of the four it is. -> { card } (rebuilt, never what was parsed), { signal: 'started' | 'ended' }, { reaction: { post, what, on } } or
+  // { chat: { text, replyTo? } } (the last two rebuilt field by field). Throws as openPost does.
   async function openAny(body, key, ctx) {
     if (!isObj(body) || !only(body, ['kind', 'sealed']) || body.kind !== 'sealed' || !isObj(body.sealed)) throw fail('shape', 'That is not a sealed post.');
     var bytes, text, parsed;
@@ -295,6 +346,8 @@
     if (what) return { signal: what };
     var react = reactionRead(parsed);
     if (react) return { reaction: react };
+    var said = chatRead(parsed);
+    if (said) return { chat: said };
     var r = check(parsed);
     if (r.error) throw fail('card', r.error);
     return { card: r.card };
@@ -307,6 +360,7 @@
     var r = await openAny(body, key, ctx);
     if (r.signal) throw fail('card', 'This post is a call announcement, not a card.');
     if (r.reaction) throw fail('card', 'This post is a reaction, not a card.');
+    if (r.chat) throw fail('card', 'This post is a line of chat, not a card.');
     return r.card;
   }
 
@@ -328,5 +382,5 @@
     return env;
   }
 
-  return { MAX_POST_BYTES: MAX_POST_BYTES, MAX_TITLE: MAX_TITLE, cardError: cardError, excerpt: excerpt, toBytes: toBytes, sealPost: sealPost, openPost: openPost, sealSignal: sealSignal, sealReaction: sealReaction, REACTIONS: REACTIONS.slice(), openAny: openAny, viewEnvelope: viewEnvelope };
+  return { MAX_POST_BYTES: MAX_POST_BYTES, MAX_TITLE: MAX_TITLE, CHAT_MAX_CHARS: CHAT_MAX_CHARS, CHAT_MAX_LINES: CHAT_MAX_LINES, cardError: cardError, excerpt: excerpt, toBytes: toBytes, sealPost: sealPost, openPost: openPost, sealSignal: sealSignal, sealReaction: sealReaction, sealChat: sealChat, chatOf: chatOf, chatCard: chatCard, REACTIONS: REACTIONS.slice(), openAny: openAny, viewEnvelope: viewEnvelope };
 });

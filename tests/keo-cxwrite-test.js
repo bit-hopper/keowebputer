@@ -645,7 +645,7 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     ok('a person who is not a member is refused as before, not as too fast', /Only a member/.test(await rejected(go(x, 0))));
   });
 
-  await section('speak: a line of chat, the card made by the shell from words (the question is the caller\'s)', async () => {
+  await section('speak: a line of chat, sealed by the shell from words and never a card (the question is the caller\'s)', async () => {
     const zero = (b) => !!b && b.length > 0 && b.every((x) => x === 0);
     const ADDR = HOST + '/c/chat';
     const confirmOf = (a) => async (what) => { a.asked.push(what); return a.answer; };
@@ -658,13 +658,14 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     const ev = w.H.entries[w.H.entries.length - 1];
     ok('one post event is sent, a sealed body and nothing else, for this constellation', eq(kinds(o).slice(n0), ['post']) && Object.keys(o.sent[n0].body).sort().join() === 'kind,sealed' && o.sent[n0].cx === w.H.cx && eq(ev.msg.hello.body, o.sent[n0].body));
     ok('the answer is the address, the id and the number, and nothing else', eq(Object.keys(out).sort(), ['address', 'id', 'seq']) && out.address === ADDR && out.seq === w.H.entries.length && /^[A-Za-z0-9_-]{43}$/.test(out.id), out);
-    const opened = await PX.openPost(ev.msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 });
-    ok('it opens, as the author, to a card with no title and a paragraph for each line (an empty line an empty paragraph), the ends of the words trimmed, and no other member',
-      eq(opened, { v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Hello,' }] }, { type: 'paragraph' }, { type: 'paragraph', content: [{ type: 'text', text: 'room' }] }] } }), opened);
-    ok('the question was asked once, after the checks, with the first words and no reply', o.asked.length === 1 && eq(o.asked[0], { address: ADDR, title: '', excerpt: 'Hello, room', reply: false }), o.asked);
+    const opened = await PX.openAny(ev.msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 });
+    ok('it opens, as the author, to a LINE OF CHAT and not a card: the words with the line breaks kept and the ends trimmed, and no other member',
+      eq(opened, { chat: { text: 'Hello,\n\nroom' } }) && opened.card === undefined, opened);
+    ok('...which is not a card at all: openPost, which gives cards only, refuses it', /line of chat/.test(await rejected(PX.openPost(ev.msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 }))));
+    ok('the question was asked once, after the checks, with the first words and no reply (and no word about the post being public: there is no such line)', o.asked.length === 1 && eq(o.asked[0], { address: ADDR, host: HOST, name: 'chat', excerpt: 'Hello, room', reply: false }), o.asked);
     ok('the key copy read was overwritten and nothing was kept', o.gotBytes.length === 2 && o.gotBytes.every(zero) && o.putBytes.length === 1, [o.gotBytes.length, o.putBytes.length]);
     const rep = await o.w.speak({ address: ADDR, text: 'an answer', replyTo: out.id, confirm: confirmOf(o) });
-    const op2 = await PX.openPost(w.H.entries[w.H.entries.length - 1].msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 });
+    const op2 = (await PX.openAny(w.H.entries[w.H.entries.length - 1].msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 })).chat;
     ok('an answer names the post it answers by its id, and the question says it answers one', eq(op2.replyTo, { id: out.id }) && rep.seq === out.seq + 1 && o.asked[o.asked.length - 1].reply === true, [op2.replyTo, o.asked[o.asked.length - 1]]);
     const r = await w.read();
     ok('the real reader applies both, disputes nothing and the room can still be posted to', r.info().disputed.length === 0 && r.canPost() === true && r.posts().length === 2);
@@ -674,7 +675,7 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
       ['no words', { text: '' }, /Write something/], ['only spaces and line breaks', { text: ' \n\r\n \t ' }, /Write something/], ['words that are not text', { text: 12 }, /Write something/], ['no words given', {}, /Write something/],
       ['2,001 characters', { text: 'x'.repeat(2001) }, /at most 2000 characters, and this one has 2001/], ['41 lines', { text: Array.from({ length: 41 }, (_, i) => 'l' + i).join('\n') }, /at most 40 lines, and this one has 41/],
       ['an answer that is not the id of a message', { text: 'hi', replyTo: 'abc' }, /not the id of a message/], ['an answer given as a number', { text: 'hi', replyTo: 5 }, /not the id of a message/],
-      ['a control character in the words', { text: 'a\u0000b' }, /./], ['an address that is not one', { address: 'nowhere', text: 'hi' }, /./]
+      ['a control character in the words', { text: 'a\u0000b' }, /^Those words cannot be sent as a message\.$/], ['an address that is not one', { address: 'nowhere', text: 'hi' }, /./]
     ];
     for (const [what, args, re] of bad) { const m = await rejected(o.w.speak(Object.assign({ address: ADDR, confirm: confirmOf(o) }, args))); ok('refused in words before the question: ' + what, !!m && re.test(m), m); }
     ok('2,000 characters and 40 lines are taken (the edge is in)', await (async () => { await o.w.speak({ address: ADDR, text: 'y'.repeat(2000), confirm: confirmOf(o) }); await o.w.speak({ address: ADDR, text: Array.from({ length: 40 }, () => 'z').join('\n'), confirm: confirmOf(o) }); return true; })());
@@ -689,11 +690,23 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     await a.w.join({ address: ADDR });
     const ma = await rejected(a.w.speak({ address: ADDR, text: 'hi', confirm: confirmOf(a) }));
     ok('a new member before the key is renewed is refused in post\'s words about people having come or left', /come or left|key/i.test(ma) && a.asked.length === 0, ma);
-    const pw = world('open'), po = pw.actor(O);
-    await po.w.create({ name: 'open', host: HOST, join: 'open' });
-    const pc = await po.w.speak({ address: HOST + '/c/open', text: 'in the clear', confirm: confirmOf(po) });
-    const pev = pw.H.entries[pw.H.entries.length - 1].msg.hello;
-    ok('in a constellation that is not private the line goes in the clear as a card and the question says so', pev.body.kind === 'card' && pev.body.card.doc.content[0].content[0].text === 'in the clear' && po.asked[0].public === true && /^[A-Za-z0-9_-]{43}$/.test(pc.id), [pev.body.kind, po.asked[0]]);
+    // A CONSTELLATION THAT IS NOT PRIVATE HAS NO CHAT: its log is readable by anybody who can reach the host, so a line put there would be public however the cluster is described.
+    // This is the fault that was found on a real host: lines sent in "a cluster by invitation" were readable by anyone, and drawn as postcards.
+    for (const [what, join] of [['open', 'open'], ['by invitation', 'invite']]) {
+      const pw = world('pub' + join), po = pw.actor(O);
+      await po.w.create({ name: 'pub' + join, host: HOST, join });
+      const n0 = pw.H.entries.length, s0 = po.sent.length, g0 = po.keyAsks || 0;
+      const m = await rejected(po.w.speak({ address: HOST + '/c/pub' + join, text: 'in the clear', confirm: confirmOf(po) }));
+      ok('a constellation that is ' + what + ' but not private refuses a line in words that say why and what to do', /^Messages are only kept in a private cluster\. pub\w+ is not private, so a message sent in it could be read by anybody who can reach tinylil\.world, whoever the cluster is for\. Make a private cluster to talk with its members\.$/.test(m), m);
+      ok('...with no question, nothing sent, nothing added to the host\'s log and no key asked of the store', po.asked.length === 0 && po.sent.length === s0 && pw.H.entries.length === n0 && (po.keyAsks || 0) === g0, [po.asked.length, po.sent.length - s0, pw.H.entries.length - n0]);
+      // and the place is given back: thirty refusals do not use up the thirty lines a minute this person may send
+      for (let i = 0; i < 31; i++) await rejected(po.w.speak({ address: HOST + '/c/pub' + join, text: 'again ' + i, confirm: confirmOf(po) }));
+      ok('...and a refused line is not counted: after thirty-one of them the answer is still the same sentence, not "faster than this device sends"', /^Messages are only kept in a private cluster\./.test(await rejected(po.w.speak({ address: HOST + '/c/pub' + join, text: 'once more', confirm: confirmOf(po) }))));
+    }
+    // a member is told that first, before the cluster's own kind: somebody who is not in it is refused as a non-member
+    const gw = world('gate'), go_ = gw.actor(O), gx = gw.actor(X);
+    await go_.w.create({ name: 'gate', host: HOST, join: 'invite' });
+    ok('somebody who is not in a cluster that is not private is told that they are not a member, as before', /Only a member of/.test(await rejected(gx.w.speak({ address: HOST + '/c/gate', text: 'hi', confirm: confirmOf(gx) }))));
   });
 
   await section('speak: how fast one person may send lines of chat (30 in a minute, 1,000 in a day, per person and room)', async () => {

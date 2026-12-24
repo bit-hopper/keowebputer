@@ -1,6 +1,7 @@
 // THE ROOM WINDOW (the kernel's RoomView in its LOCAL mode: a cluster's chat read and written on this device through the shell's cx.chat, cx.say, cx.react and cx.room), opened by
 // the green "Open chat" button on a cluster's page in the lounge, by REAL clicks and keys, against a REAL keo-server started by this test (the host's own code, from the sibling
 // repository) and a virtual authenticator. The shell's side is tests/keo-cxsay-wire-test.js (and the no-browser tests keo-cxwrite-test.js and keo-cxfeed-test.js).
+// A line of chat is written ONLY in a private cluster (the shell refuses one that is not private, and the window offers no box there): the writing phases use the private clusters hush and den; every plain cluster here is read-only.
 // Usage: [KEO_HEADLESS=1] node tests/keo-room-ui-test.js <repo root> <package folder, built with the kernel changes> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
 // Use a FRESH work dir for every run. The run waits the shell's ten seconds out once, after a "No".
 const fs = require('fs');
@@ -22,6 +23,7 @@ const note = (s) => console.log('NOTE ' + s);
 const errors = [];
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const GREEN = 'rgb(46, 160, 90)', SAVE_GREEN = 'rgb(47, 158, 91)', WHITE = 'rgb(255, 255, 255)', LIGHT_GREEN = 'rgb(227, 246, 232)', WARN = 'rgb(138, 86, 10)';
+const NOT_PRIVATE = 'This cluster is not private, so nothing can be written in it: anything written here could be read by anybody who can reach the host, even if joining is by invitation. Make a private cluster to talk with its members.';
 
 const worldFrame = (page) => page.frames().find((f) => /world\.html$/.test(f.url()));
 async function waitForWorld(page, kind) {
@@ -95,6 +97,7 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
   }
   const K = (f) => fs.readFileSync(path.join(EXT, 'core', 'lively', 'identity', f), 'utf8');
   check('the package\'s kernel files hold the room window\'s local mode, the lounge button that opens it and the wrappers of the shell\'s ops', /openLocal/.test(K('RoomView.js')) && /data-cluster-chat/.test(K('ConstellationLounge.js')) && /cxChat/.test(K('LocalIdentity.js')) && /cxSay/.test(K('LocalIdentity.js')));
+  check('the package\'s RoomView.js offers no box in a cluster that is not private (only a private cluster is writable, and the reason is in words)', /_room\.sealed === true/.test(K('RoomView.js')) && /This cluster is not private, so nothing can be written in it/.test(K('RoomView.js')));
 
   phase = 'B';
   const ctx = await chromium.launchPersistentContext(path.join(WORK, 'room-profile-' + process.pid), Object.assign({ headless, viewport: { width: 1500, height: 1150 },
@@ -197,8 +200,10 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     note('attic archived by its owner: ' + JSON.stringify((await summary('attic')).archived));
     p1 = keoCall(frame, 'cx.create', { name: 'ownland', host: H.host, join: 'open' }); await ask(true); r = await p1;
     check('(setup) the page makes its own constellation ownland', r.ok, r);
-    p1 = keoCall(frame, 'cx.makeroom', { parent: addr('ownland'), name: 'den', join: 'invite' }); await ask(true); r = await p1;
-    check('(setup) the page makes the cluster den in it (its owner)', r.ok, r);
+    p1 = keoCall(frame, 'cx.makeroom', { parent: addr('ownland'), name: 'den', join: 'invite', sealed: true }); await ask(true); r = await p1;
+    check('(setup) the page makes the private cluster den in it (its owner)', r.ok && r.r.sealed === true && r.r.keyed === true, r);
+    p1 = keoCall(frame, 'cx.makeroom', { parent: addr('ownland'), name: 'plainden', join: 'invite' }); await ask(true); r = await p1;
+    check('(setup) the page makes the cluster plainden in it, one that is not private (its owner)', r.ok && !r.r.sealed, r);
     p1 = keoCall(frame, 'cx.makeroom', { parent: addr('ownland'), name: 'mist', join: 'invite', ephemeral: true }); await ask(true); r = await p1;
     check('(setup) the page makes the cluster mist in it, one that keeps no chat (its owner)', r.ok, r);
     p1 = keoCall(frame, 'cx.create', { name: 'vault', host: H.host, join: 'invite', sealed: true }); await ask(true); r = await p1;
@@ -308,27 +313,40 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
       const link = await worldFrame(page).evaluate(() => { const a = Array.from(document.querySelectorAll('.Window.room-view-accent-chrome a[href]')).find((x) => /example\.com/.test(x.href)); return a ? { href: a.href, target: a.target, rel: a.rel, text: a.textContent } : null; });
       check('a web address in a line is a link that opens a new tab and passes nothing on', !!link && link.target === '_blank' && /noopener/.test(link.rel) && /noreferrer/.test(link.rel) && /^https:\/\/example\.com\/news/.test(link.href), link);
       check('nothing is drawn in the note place or the info place while all is well', !(await worldFrame(page).evaluate(() => document.querySelector('[data-room-note]') || document.querySelector('[data-room-info]'))), null);
-      check('the composer is a box that says "Message #studio" and is the width of the chat', !!W.input && !!W.placeholder && W.placeholder.text === 'Message #studio' && W.input.r.w > 600, [W.input, W.placeholder]);
+      check('studio is a plain cluster: the window offers no box, hides it and puts the reason in its place (the person is in it, so it is not the membership reason)', W.writable === false && !!W.input && W.input.vis === false && !!W.placeholder && W.placeholder.vis === true && W.placeholder.text === NOT_PRIVATE, [W.member, W.room, W.writable, W.input, W.placeholder]);
     }
     check('opening the window made no request but the shell\'s own (the world frame asked no host)', worldSide.length === reqs0.world && hostShaped.length === 0, [worldSide.slice(reqs0.world), hostShaped.slice(0, 3)]);
+    {
+      const hr = await hover('Welcome to the studio');
+      check('hovering a row of studio (plain, the person is in it) brings no strip: no reply, star or goose, because nothing may be written there', !(await rectOfSel(worldFrame(page), '[data-room-tool]')), hr);
+    }
 
-    // ---------------------------------------------------------------- writing: the shell's question once per cluster, a No, a Yes
+    // ---------------------------------------------------------------- writing: a line of chat goes only into a private cluster (hush, which the page owns): the shell's question once per cluster, a No, a Yes
     phase = 'G';
+    const openChatOf = async (name) => {
+      await frame.evaluate((a) => new Promise((res) => { lively.require('lively.identity.RoomView').toRun(function () { lively.identity.RoomView.openLocal(a, { rooms: [] }); res(); }); }), addr(name));
+      return until(async () => { const x = await live(); return x && x.name === addr(name) && x.header && x.chat ? x : null; }, 60000);
+    };
     const typeIn = async (text) => { const r = await morphRect('(c) => c._inputM'); if (!r) throw new Error('no composer'); await page.mouse.click(r.x + 20, r.y + r.h / 2); await sleep(200); await page.keyboard.press('End'); if (text) await page.keyboard.type(text, { delay: 15 }); await sleep(150); };
     const noteText = () => worldFrame(page).evaluate(() => { const n = document.querySelector('[data-room-note]'); return n ? n.innerText.trim() : null; });
-    const seq0 = (await summary('studio')).seq, ev0 = hostEvents('studio');
+    const logEntries = async (n) => (await logOf(n)).entries;
+    const bodyOf = (e) => e && e.msg && e.msg.hello && e.msg.hello.body;
+    W = await openChatOf('hush');
+    check('(setup) the window opens for hush, a private cluster the page owns: gear in the header, an empty chat saying so, a box to write in', !!W && /settings/.test(W.header.t) && W.room.sealed === true && W.writable === true && /No messages yet\./.test((await winText()) || ''), W && [W.header.t, W.room]);
+    frame = worldFrame(page);
+    const seq0 = (await logEntries('hush')).length, ev0 = hostEvents('hush');
     await typeIn('Hello from the page');
     const typed = await live();
     check('typing hides the placeholder and puts the words in the box', !!typed && typed.placeholder && typed.placeholder.vis === false, typed && typed.placeholder);
     await page.keyboard.press('Enter');
     const q1 = await ask(false);
-    const gaddr = addr('studio');
-    check('the first message in a cluster raises the shell\'s question, naming the cluster, saying a public message is NOT sealed, how it begins and the limit', q1.title === 'Let this world send messages in ' + gaddr + '?' && /NOT sealed/.test(q1.text) && /This first message begins: "Hello from the page"\./.test(q1.text) && /At most 30 messages a minute/.test(q1.text) && /until you sign out/.test(q1.text), q1);
+    const gaddr = addr('hush');
+    check('the first message in a cluster raises the shell\'s question, naming the cluster, saying the message is sealed with the members\' key and the host sees only that it was posted, how it begins and the limit', q1.title === 'Let this world send messages in ' + gaddr + '?' && !/NOT sealed/.test(q1.text) && /seals each message with the key only the members of hush hold/.test(q1.text) && /and not what it says/.test(q1.text) && /This first message begins: "Hello from the page"\./.test(q1.text) && /At most 30 messages a minute/.test(q1.text) && /until you sign out/.test(q1.text), q1);
     const t1 = Date.now();
     W = await until(async () => { const x = await live(); return x && x.note ? x : null; }, 20000);
     check('a "No" says so above the box in the shell\'s words', !!W && W.note === 'Not posted: it was not confirmed.' && (await noteText()) === 'Not posted: it was not confirmed.', W && W.note);
     const afterNo = await live();
-    check('...and the words stay in the box, nothing was sent, and the cluster is as it was', !!afterNo && afterNo.sending === false && (await worldFrame(page).evaluate(() => lively.identity.RoomView._shown._inputM.textString)) === 'Hello from the page' && hostEvents('studio') === ev0 && (await summary('studio')).seq === seq0, [afterNo && afterNo.sending, hostEvents('studio'), ev0]);
+    check('...and the words stay in the box, nothing was sent, and the cluster is as it was', !!afterNo && afterNo.sending === false && (await worldFrame(page).evaluate(() => lively.identity.RoomView._shown._inputM.textString)) === 'Hello from the page' && hostEvents('hush') === ev0 && (await logEntries('hush')).length === seq0, [afterNo && afterNo.sending, hostEvents('hush'), ev0]);
     await page.screenshot({ path: path.join(WORK, 'room-3-declined.png') });
     await typeIn('!');
     check('typing again takes the sentence away', (await noteText()) === null && (await live()).note === null, await noteText());
@@ -343,25 +361,24 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     check('after the shell\'s ten seconds the question comes again, now with the edited words', q2.title === q1.title && /This first message begins: "Hello from the page!"\./.test(q2.text), q2.text.slice(0, 400));
     W = await until(async () => { const x = await live(); return x && x.msgs.some((m) => m.text === 'Hello from the page!') ? x : null; }, 30000);
     check('a "Yes" sends the message: it is in the window, marked as the person\'s own, the box is empty again', !!W && W.msgs[W.msgs.length - 1].text === 'Hello from the page!' && W.msgs[W.msgs.length - 1].mine === true && W.placeholder.vis === true && W.note === null, W && W.msgs[W.msgs.length - 1]);
-    check('the host holds ONE new card, in the clear (a plain constellation), written as the page\'s identity', (await summary('studio')).seq === seq0 + 1 && hostEvents('studio') === ev0 + 1 && cardText((await cardsOf('studio')).pop()) === 'Hello from the page!', [hostEvents('studio'), ev0]);
-    const last = (await cardsOf('studio')).pop();
-    check('the card is a plain line: no title, one paragraph, no reply', !!last && last.card.title === '' && last.card.doc.content.length === 1 && !last.card.replyTo, last && last.card);
+    const hl = await logEntries('hush'), lastBody = bodyOf(hl[hl.length - 1]);
+    check('the host holds ONE new entry, a sealed body and not a card, and not one word of the message', hl.length === seq0 + 1 && hostEvents('hush') === ev0 + 1 && !!lastBody && eq(Object.keys(lastBody).sort(), ['kind', 'sealed']) && lastBody.kind === 'sealed' && !JSON.stringify(hl).includes('Hello from the page'), [hl.length, seq0, lastBody && Object.keys(lastBody)]);
     await page.screenshot({ path: path.join(WORK, 'room-4-sent.png') });
     await typeIn('Second line');
     await page.keyboard.press('Enter');
     W = await until(async () => { const x = await live(); return x && x.msgs.some((m) => m.text === 'Second line') ? x : null; }, 30000);
-    check('the next line in the same cluster goes with no question', !!W && !(await questionUp()) && hostEvents('studio') === ev0 + 2, [hostEvents('studio'), ev0]);
-    check('an empty box sends nothing (Enter on an empty box)', await (async () => { const n = hostEvents('studio'); await page.keyboard.press('Enter'); await sleep(1200); return hostEvents('studio') === n && !(await questionUp()); })());
+    check('the next line in the same cluster goes with no question', !!W && !(await questionUp()) && hostEvents('hush') === ev0 + 2, [hostEvents('hush'), ev0]);
+    check('an empty box sends nothing (Enter on an empty box)', await (async () => { const n = hostEvents('hush'); await page.keyboard.press('Enter'); await sleep(1200); return hostEvents('hush') === n && !(await questionUp()); })());
 
     // ---------------------------------------------------------------- a reply from the toolbar
     phase = 'H';
-    await hover('Anyone seen the café menu?');
+    await hover('Hello from the page!');
     const tbReply = await rectOfSel(worldFrame(page), '[data-room-tool="reply"]');
     check('hovering a row brings the strip with the reply button', !!tbReply, tbReply);
     await click(page, tbReply, 'Reply');
     W = await until(async () => { const x = await live(); return x && (await worldFrame(page).evaluate(() => !!lively.identity.RoomView._shown._replyingTo)) ? x : null; }, 10000);
     const strip = await winText();
-    check('the Reply button puts a strip above the box naming who and what is answered', !!W && /Replying to olive@[^\n]*/.test(strip) && /Anyone seen the café menu\?/.test(strip), strip && strip.slice(-300));
+    check('the Reply button puts a strip above the box naming who and what is answered', !!W && /Replying to [^\n]+/.test(strip) && /Hello from the page!/.test(strip), strip && strip.slice(-300));
     await page.screenshot({ path: path.join(WORK, 'room-5-replying.png') });
     const lastRowBox = await rowRect('Second line'), listBox = await morphRect('(c) => c._msgListBox');
     check('the strip shrinks the list but the newest line stays whole above it (the list keeps its bottom)', !!lastRowBox && !!listBox && lastRowBox.y + lastRowBox.h <= listBox.y + listBox.h + 2, [lastRowBox, listBox]);
@@ -370,47 +387,31 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     W = await until(async () => { const x = await live(); return x && x.msgs.some((m) => m.text === 'It is on the wall by the door') ? x : null; }, 30000);
     const mine = W && W.msgs.find((m) => m.text === 'It is on the wall by the door');
     check('the reply goes out with no question and shows the message it answers', !!mine && !!mine.replyTo && mine.mine === true && !(await questionUp()), mine);
-    const cafeId = W && W.msgs.find((m) => m.text === 'Anyone seen the café menu?').id;
-    const lastCard = (await cardsOf('studio')).pop();
-    check('the host\'s card names the message it answers', !!lastCard && JSON.stringify(lastCard.card.replyTo).indexOf(cafeId) >= 0 && cardText(lastCard) === 'It is on the wall by the door', lastCard && lastCard.card.replyTo);
+    const firstId = W && W.msgs.find((m) => m.text === 'Hello from the page!').id;
+    const hl2 = await logEntries('hush'), lb2 = bodyOf(hl2[hl2.length - 1]);
+    check('the reply is one more sealed body on the host with none of its words, and the window shows it answering the first message', hl2.length === seq0 + 3 && !!lb2 && lb2.kind === 'sealed' && !JSON.stringify(hl2).includes('on the wall by the door') && !!mine && !!mine.replyTo && mine.replyTo.objId === firstId, [hl2.length, seq0, mine && mine.replyTo, firstId]);
     check('the strip is gone after sending', !(await worldFrame(page).evaluate(() => !!lively.identity.RoomView._shown._replyingTo)));
 
-    // ---------------------------------------------------------------- a plain cluster keeps no stars; a private one does
+    // ---------------------------------------------------------------- stars and geese are only kept in a private cluster, which hush is (the window is still hush's)
     phase = 'I';
-    await hover('Welcome to the studio');
-    check('in a plain cluster the strip offers the reply alone (stars and geese are only kept in a private cluster)', !!(await rectOfSel(worldFrame(page), '[data-room-tool="reply"]')) && !(await rectOfSel(worldFrame(page), '[data-room-tool="star"]')) && !(await rectOfSel(worldFrame(page), '[data-room-tool="goose"]')), null);
-    const openChatOf = async (name) => {
-      await frame.evaluate((a) => new Promise((res) => { lively.require('lively.identity.RoomView').toRun(function () { lively.identity.RoomView.openLocal(a, { rooms: [] }); res(); }); }), addr(name));
-      return until(async () => { const x = await live(); return x && x.name === addr(name) && x.header && x.chat ? x : null; }, 60000);
-    };
-    // the page's own private constellation and cluster (made in the setup, below): its lines are sealed
-    W = await openChatOf('hush');
-    check('(setup) the window opens for hush, a private cluster the page owns: gear in the header, an empty chat saying so', !!W && /settings/.test(W.header.t) && W.room.sealed === true && W.writable === true && /No messages yet\./.test((await winText()) || ''), W && [W.header.t, W.room]);
-    frame = worldFrame(page);
-    await typeIn('A sealed hello');
-    await page.keyboard.press('Enter');
-    const qh = await ask(true);
-    check('in a private cluster the question says the message is sealed with the members\' key and that the host sees only that it was posted', /Let this world send messages in .*\/c\/hush\?/.test(qh.title) && !/NOT sealed/.test(qh.text) && /seals each message with the key only the members of hush hold/.test(qh.text) && /and not what it says/.test(qh.text), qh);
-    W = await until(async () => { const x = await live(); return x && x.msgs.some((m) => m.text === 'A sealed hello') ? x : null; }, 40000);
-    check('the sealed line is sent and shown, and the host\'s log holds not one word of it', !!W && !JSON.stringify(await logOf('hush')).includes('sealed hello'), W && W.msgs.map((m) => m.text));
-    await hover('A sealed hello');
+    await hover('Hello from the page!');
     check('in the private cluster the strip offers a star, a goose and a reply', !!(await rectOfSel(worldFrame(page), '[data-room-tool="star"]')) && !!(await rectOfSel(worldFrame(page), '[data-room-tool="goose"]')) && !!(await rectOfSel(worldFrame(page), '[data-room-tool="reply"]')), null);
     const evh = hostEvents('hush');
     await click(page, await rectOfSel(worldFrame(page), '[data-room-tool="star"]'), 'the star');
     const qs = await ask(true);
     note('the first star asked: ' + JSON.stringify(qs.title));
-    check('the first star in the cluster raises the shell\'s own question about reactions (not the chat question)', !!qs && /star/i.test(qs.title + ' ' + qs.text) && qs.title !== qh.title, qs);
-    W = await until(async () => { const x = await live(); const m = x && x.msgs.find((y) => y.text === 'A sealed hello'); return m && m.reactions && m.reactions.star === 1 ? x : null; }, 40000);
-    check('a "Yes" puts one star on the message, the person\'s own, as one more event on the host', !!W && hostEvents('hush') === evh + 1 && W.msgs.find((m) => m.text === 'A sealed hello').reactions.mine.star === true, W && W.msgs.find((m) => m.text === 'A sealed hello').reactions);
+    check('the first star in the cluster raises the shell\'s own question about reactions (not the chat question)', !!qs && /star/i.test(qs.title + ' ' + qs.text) && qs.title !== q1.title, qs);
+    W = await until(async () => { const x = await live(); const m = x && x.msgs.find((y) => y.text === 'Hello from the page!'); return m && m.reactions && m.reactions.star === 1 ? x : null; }, 40000);
+    check('a "Yes" puts one star on the message, the person\'s own, as one more event on the host', !!W && hostEvents('hush') === evh + 1 && W.msgs.find((m) => m.text === 'Hello from the page!').reactions.mine.star === true, W && W.msgs.find((m) => m.text === 'Hello from the page!').reactions);
     const pill = await rectOfSel(worldFrame(page), '[data-room-reaction="star"]');
     check('the star shows as a pill under the message with its count', !!pill && /1/.test(await worldFrame(page).evaluate(() => document.querySelector('[data-room-reaction="star"]').innerText)), pill);
     await page.screenshot({ path: path.join(WORK, 'room-6-star.png') });
     await click(page, pill, 'the star pill');
-    W = await until(async () => { const x = await live(); const m = x && x.msgs.find((y) => y.text === 'A sealed hello'); return m && m.reactions && m.reactions.star === 0 ? x : null; }, 40000);
+    W = await until(async () => { const x = await live(); const m = x && x.msgs.find((y) => y.text === 'Hello from the page!'); return m && m.reactions && m.reactions.star === 0 ? x : null; }, 40000);
     check('pressing the pill again takes the star back, with no question', !!W && !(await questionUp()) && hostEvents('hush') === evh + 2 && !(await rectOfSel(worldFrame(page), '[data-room-reaction="star"]')), [hostEvents('hush'), evh]);
-    await hover('A sealed hello');
+    await hover('Hello from the page!');
     await click(page, await rectOfSel(worldFrame(page), '[data-room-tool="goose"]'), 'the goose');
-    W = await until(async () => { const x = await live(); const m = x && x.msgs.find((y) => y.text === 'A sealed hello'); return m && m.reactions && m.reactions.goose === 1 ? x : null; }, 40000);
+    W = await until(async () => { const x = await live(); const m = x && x.msgs.find((y) => y.text === 'Hello from the page!'); return m && m.reactions && m.reactions.goose === 1 ? x : null; }, 40000);
     check('a goose goes the same way (no new question) and shows as its own pill', !!W && !(await questionUp()) && !!(await rectOfSel(worldFrame(page), '[data-room-reaction="goose"]')), null);
     await click(page, await morphRect('(c) => c._headerBox.submorphs.find(function (m) { return (m.submorphs || []).some(function (s) { return s.textString === "Drift"; }); })'), 'Drift');
     await until(async () => !(await live()), 10000);
@@ -448,7 +449,7 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     await click(page, await railRow('gallery'), 'the gallery row');
     W = await until(async () => { const x = await live(); return x && x.name === addr('gallery') && x.msgs.length ? x : null; }, 40000);
     check('a press on a rail row swaps the window to that cluster, and there is still just one window', !!W && W.winCount === 1 && W.title === 'gallery' && /^gallery\n/.test(W.header.t) && /1 person/.test(W.header.t), W && [W.winCount, W.title, W.header.t]);
-    check('the gallery shows its one line and is read-only for a person who is not in it: no box, the reason in its place', !!W && eq(W.msgs.map((m) => m.text), ['A line in the gallery']) && W.writable === false && W.input && W.input.vis === false && W.placeholder.vis === true && W.placeholder.text === 'You are not a member of this cluster: you can read its chat but not write in it.', W && [W.msgs.length, W.placeholder]);
+    check('the gallery (plain, the person is not in it) shows its one line and is read-only: no box, the not-private reason in its place', !!W && eq(W.msgs.map((m) => m.text), ['A line in the gallery']) && W.writable === false && W.input && W.input.vis === false && W.placeholder.vis === true && W.placeholder.text === NOT_PRIVATE, W && [W.msgs.length, W.placeholder]);
     const gm = await rowRect('A line in the gallery');
     await page.mouse.move(gm.x + gm.w * 0.6, gm.y + gm.h / 2); await sleep(300); await page.mouse.move(gm.x + gm.w * 0.6 + 4, gm.y + gm.h / 2 + 2); await sleep(300);
     check('hovering a row there brings no strip (no star, goose or reply for a person who cannot write)', !(await rectOfSel(worldFrame(page), '[data-room-tool]')), null);
@@ -477,10 +478,15 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
 
     // ---------------------------------------------------------------- the owner's gear
     phase = 'M';
+    W = await openChatOf('plainden');
+    await sleep(1500);
+    W = await live();
+    check('in a plain cluster the person owns the header has the gear but there is no box: the not-private reason stands in its place', !!W && /settings/.test(W.header.t) && W.writable === false && !!W.input && W.input.vis === false && W.placeholder.vis === true && W.placeholder.text === NOT_PRIVATE, W && [W.header.t, W.writable, W.input, W.placeholder]);
+    await page.screenshot({ path: path.join(WORK, 'room-12-plain-owner.png') });
     W = await openChatOf('den');
     await sleep(1500);
     W = await live();
-    check('in a cluster the person owns the header has the gear, and the empty chat says so', !!W && /settings/.test(W.header.t) && /No messages yet\./.test((await winText()) || '') && W.writable === true, W && W.header.t);
+    check('in a private cluster the person owns the header has the gear, and the empty chat says so', !!W && /settings/.test(W.header.t) && /No messages yet\./.test((await winText()) || '') && W.writable === true, W && W.header.t);
     const gear = () => morphRect('(c) => c._headerBox.submorphs.find(function (m) { return m.textString === "settings"; })');
     await click(page, await gear(), 'the gear');
     const dlg = await until(async () => worldFrame(page).evaluate(() => { const d = document.querySelector('.cluster-settings-dialog'); return d ? d.innerText : null; }), 20000);
@@ -490,9 +496,9 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     await typeIn('Opening day');
     await page.keyboard.press('Enter');
     const qd = await ask(true);
-    check('the first line in den asks its own question (a grant is per cluster) and says a public message is not sealed', qd.title === 'Let this world send messages in ' + addr('den') + '?' && /NOT sealed/.test(qd.text), qd.title);
+    check('the first line in den asks its own question (a grant is per cluster) and says the line is sealed, not public', qd.title === 'Let this world send messages in ' + addr('den') + '?' && !/NOT sealed/.test(qd.text) && /seals each message with the key only the members of den hold/.test(qd.text), qd.title);
     W = await until(async () => { const x = await live(); return x && x.msgs.some((m) => m.text === 'Opening day') ? x : null; }, 30000);
-    check('the line is sent: it is in the window and the host holds the card', !!W && cardText((await cardsOf('den')).pop()) === 'Opening day', null);
+    check('the line is sent: it is in the window and the host holds a sealed body with none of its words', !!W && !JSON.stringify(await logOf('den')).includes('Opening day') && ((bodyOf((await logEntries('den')).pop()) || {}).kind === 'sealed'), null);
 
     // ---------------------------------------------------------------- Drift
     phase = 'N';
