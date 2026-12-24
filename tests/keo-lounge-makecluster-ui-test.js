@@ -5,13 +5,13 @@
 //
 // What it shows: the package holds the code. WHO IS OFFERED THE BUTTON: the owner of a plain constellation, an owner of a private one, an admin who was made one by somebody else; not
 // an ordinary member, not a visitor to a public constellation they are not in, not anybody in a cluster's own lounge (a cluster cannot hold clusters). THE FORM: opened by a real
-// click, it names the constellation, starts with the safe choices (by invitation, chat only, chat kept, not private), asks the person nothing of its own; video is one choice with
-// voice; "Private" ticks open "New people can read what came before"; in a private constellation Private is on and cannot be changed. REFUSED IN WORDS BEFORE ANY QUESTION: no name
+// click, it names the constellation, starts with the safe choices (by invitation, chat only, chat kept, PRIVATE: it starts on, so a cluster made with the form left alone is private), asks the person nothing of its own; video is one choice with
+// voice; Private is on and holds open "New people can read what came before", and unticking it takes that away; in a private constellation Private is on and cannot be changed. REFUSED IN WORDS BEFORE ANY QUESTION: no name
 // and a name the host already holds, each said under the buttons, with no question and no request to the host; typing clears the sentence. MAKING: the button reads "Making…" while
 // the shell's question is open, the question names what the form chose, a "No" shows the shell's sentence and keeps what was typed and chosen and sends nothing, a "Yes" makes it
 // (after the shell's ten seconds): the host holds one genesis, the shell reads back the settings that were chosen, the name typed in capitals is made lower case, the grid comes back
 // with "Made studio." and the new card. A private cluster of a plain constellation: two events (the genesis and the first key), the card with its lock, found with no question.
-// Enter in the name field makes it. A narrow window keeps the header buttons and the whole form inside the panel. No request outside the package and the hosts, none from the world
+// A cluster made by typing a name and pressing Make, touching nothing else, is private. Enter in the name field makes it. A narrow window keeps the header buttons and the whole form inside the panel. No request outside the package and the hosts, none from the world
 // frame, no page error.
 // Usage: [KEO_HEADLESS=1] node tests/keo-lounge-makecluster-ui-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
 // Use a FRESH work dir for every run. The run waits the shell's ten seconds out once, after a "No".
@@ -216,8 +216,8 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     check('the name box has no browser outline; focused (it is when the window opens) its own border is the green', !!Fm && Fm.outline === 'none' && /rgb\(46, 160, 90\)/.test(Fm.ring || ''), Fm && [Fm.outline, Fm.ring]);
     check('the window is a morphic Window in the green of the Clusters pill, with soft corners (14 px)', !!Fm && Fm.frameBg === GREEN && parseFloat(Fm.frameRadius) >= 12, Fm && [Fm.frameBg, Fm.frameRadius]);
     const k = Fm ? Fm.keys : {};
-    check('it starts on the safe choices: by invitation, chat only, chat kept, not private', k['join-invite'] && k['join-invite'].checked === 'true' && k['join-open'].checked === 'false' && k['media-chat'].checked === 'true' && k['media-voice'].checked === 'false' && k['media-video'].checked === 'false' && k.ephemeral.checked === 'false' && k.private.checked === 'false', Fm && Object.entries(Fm.keys).map(([n, v]) => [n, v.checked]));
-    check('"New people can read what came before" is not there while the cluster is not private', !k.history, Object.keys(k));
+    check('it starts on the safe choices: by invitation, chat only, chat kept, and PRIVATE (a cluster that looks member-only must not be made readable by everybody by leaving a box alone)', k['join-invite'] && k['join-invite'].checked === 'true' && k['join-open'].checked === 'false' && k['media-chat'].checked === 'true' && k['media-voice'].checked === 'false' && k['media-video'].checked === 'false' && k.ephemeral.checked === 'false' && k.private.checked === 'true', Fm && Object.entries(Fm.keys).map(([n, v]) => [n, v.checked]));
+    check('"New people can read what came before" is there while Private is on, and off by itself', !!k.history && k.history.checked === 'false', Object.keys(k));
     check('the words: the name hint, "Make cluster", "Cancel" and that the person will be asked once before anything is sent; the form asks nothing of its own', !!Fm && /3 to 32 letters, digits and hyphens\./.test(Fm.text) && k.make.text === 'Make cluster' && k.cancel.text === 'Cancel' && /You will be asked once before anything is sent\./.test(Fm.text) && !(await questionUp()), Fm && Fm.text);
     check('Make cluster is green with white words; the chosen pills are green and the others white', !!Fm && k.make.bg === GREEN && k.make.ink === WHITE && k['join-invite'].bg === GREEN && k['join-open'].bg === 'rgb(255, 255, 255)', Fm && [k.make, k['join-invite'], k['join-open']]);
     check('every pill is as wide as its words plus 28 px (hugging, not stretched)', !!Fm && Fm.pillWidths.length === 5 && Fm.pillWidths.every((q) => Math.abs(q.w - (q.text + 28)) <= 2), Fm && Fm.pillWidths);
@@ -228,9 +228,8 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     await click(page, await rectOfSel(frame, '[data-make=media-video]'), 'Voice and video');
     Fm = await until(async () => { const x = await readForm(frame); return x && x.keys['media-video'] && x.keys['media-video'].checked === 'true' ? x : null; }, 10000);
     check('"Voice and video" is one choice with voice: choosing it turns Chat only and Voice off', !!Fm && Fm.keys['media-chat'].checked === 'false' && Fm.keys['media-voice'].checked === 'false' && Fm.keys['media-video'].checked === 'true', Fm && Object.entries(Fm.keys).map(([n, v]) => [n, v.checked]));
-    await click(page, await rectOfSel(frame, '[data-make=private]'), 'Private');
     Fm = await until(async () => { const x = await readForm(frame); return x && x.keys.history ? x : null; }, 10000);
-    check('ticking Private turns on the sub-choice "New people can read what came before", off by itself', !!Fm && Fm.keys.private.checked === 'true' && Fm.keys.history.checked === 'false' && /Each person added later is given the earlier keys too\./.test(Fm.text), Fm && Fm.text);
+    check('Private is on from the start and holds open the sub-choice "New people can read what came before", off by itself', !!Fm && Fm.keys.private.checked === 'true' && Fm.keys.history.checked === 'false' && /Each person added later is given the earlier keys too\./.test(Fm.text), Fm && Fm.text);
     check('and the choice made before it is still on (the redraw keeps what was chosen)', !!Fm && Fm.keys['media-video'].checked === 'true');
     await click(page, await rectOfSel(frame, '[data-make=history]'), 'history');
     Fm = await until(async () => { const x = await readForm(frame); return x && x.keys.history && x.keys.history.checked === 'true' ? x : null; }, 10000);
@@ -262,7 +261,7 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     check('Cancel closes the window, leaves the Clusters panel as it was (plaza has no clusters yet) and sends nothing', !!P && outside.filter((x) => /^POST /.test(x)).length === posts0, P && P.text);
     await click(page, await rectOfSel(frame, '[data-cluster-new]'), 'New cluster');
     Fm = await until(async () => { const x = await readForm(frame); return x && x.keys.name ? x : null; }, 15000);
-    check('opened again, the form is fresh: no name, no note, the safe choices', !!Fm && Fm.keys.name.text === '' && !Fm.keys.note && Fm.keys['join-invite'].checked === 'true', Fm && Fm.keys.name);
+    check('opened again, the form is fresh: no name, no note, the safe choices, Private on again', !!Fm && Fm.keys.name.text === '' && !Fm.keys.note && Fm.keys['join-invite'].checked === 'true' && Fm.keys.private.checked === 'true', Fm && Fm.keys.name);
 
     // ---------------------------------------------------------------- making one, with a "No" first
     phase = 'G';
@@ -270,24 +269,25 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     await page.keyboard.type('Studio', { delay: 40 });
     await click(page, await rectOfSel(frame, '[data-make=join-open]'), 'Anyone in c/plaza');
     await click(page, await rectOfSel(frame, '[data-make=media-video]'), 'Voice and video');
-    Fm = await until(async () => { const x = await readForm(frame); return x && x.keys['media-video'].checked === 'true' && x.keys['join-open'].checked === 'true' ? x : null; }, 10000);
+    await click(page, await rectOfSel(frame, '[data-make=private]'), 'Private off (studio is meant to be a plain cluster)');
+    Fm = await until(async () => { const x = await readForm(frame); return x && x.keys['media-video'].checked === 'true' && x.keys['join-open'].checked === 'true' && x.keys.private.checked === 'false' ? x : null; }, 10000);
     check('the name typed before the choices is still in the field after they redrew the form', !!Fm && /Studio/.test(Fm.keys.name.text), Fm && Fm.keys.name);
     await page.screenshot({ path: path.join(WORK, 'lmk-3-filled.png') });
     // a taller window shows the lower half of the form (for the eye); a resize draws the form again, and what was typed and chosen must survive it
     await page.setViewportSize({ width: 1500, height: 1500 });
     await sleep(2500);
-    Fm = await until(async () => { const x = await readForm(frame); return x && /Studio/.test(x.keys.name.text) && x.keys['media-video'].checked === 'true' && x.keys['join-open'].checked === 'true' ? x : null; }, 20000);
+    Fm = await until(async () => { const x = await readForm(frame); return x && /Studio/.test(x.keys.name.text) && x.keys['media-video'].checked === 'true' && x.keys['join-open'].checked === 'true' && x.keys.private.checked === 'false' ? x : null; }, 20000);
     check('a resize of the browser window leaves the New cluster window with its name and choices', !!Fm, Fm && Fm.keys);
     await page.screenshot({ path: path.join(WORK, 'lmk-3b-filled-tall.png') });
     await page.setViewportSize({ width: 1500, height: 900 });
     await sleep(2500);
-    Fm = await until(async () => { const x = await readForm(frame); return x && /Studio/.test(x.keys.name.text) && x.keys['media-video'].checked === 'true' ? x : null; }, 20000);
+    Fm = await until(async () => { const x = await readForm(frame); return x && /Studio/.test(x.keys.name.text) && x.keys['media-video'].checked === 'true' && x.keys.private.checked === 'false' ? x : null; }, 20000);
     check('and back at the first size they are still there', !!Fm, Fm && Fm.keys);
     await click(page, await rectOfSel(frame, '[data-make=make]'), 'Make cluster');
     const q1 = await ask(false);
     check('the shell\'s question names the cluster and its parent and says who may join, voice and video, and that it is not private', /Make the room .*\/c\/studio in .*\/c\/plaza\?/.test(q1.title) && /Anyone in plaza who has its address may join/.test(q1.text) && /voice and video/.test(q1.text) && /It is not private/.test(q1.text), q1);
     Fm = await until(async () => { const x = await readForm(frame); return x && x.keys.note && /Not made: it was not confirmed\./.test(x.keys.note.text) ? x : null; }, 20000);
-    check('a "No" shows the shell\'s sentence, keeps what was typed and chosen, and sends nothing: the host holds no studio', !!Fm && /Studio/.test(Fm.keys.name.text) && Fm.keys['media-video'].checked === 'true' && Fm.keys['join-open'].checked === 'true' && POSTS('studio') === 0 && !(await exists('studio')), Fm && Fm.keys);
+    check('a "No" shows the shell\'s sentence, keeps what was typed and chosen, and sends nothing: the host holds no studio', !!Fm && /Studio/.test(Fm.keys.name.text) && Fm.keys['media-video'].checked === 'true' && Fm.keys['join-open'].checked === 'true' && Fm.keys.private.checked === 'false' && POSTS('studio') === 0 && !(await exists('studio')), Fm && Fm.keys);
     check('the button is back to "Make cluster" after the answer', !!Fm && Fm.keys.make.text === 'Make cluster', Fm && Fm.keys.make);
     await sleep(10500);        // the shell does not ask again for ten seconds after a "No"
     { const r = await rectOfSel(frame, '[data-make=make]'); await page.mouse.click(r.x + r.w / 2, r.y + r.h / 2, { clickCount: 2 }); }        // two presses in a row: the second reaches the form before the shell's question is up
@@ -318,7 +318,6 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     check('the line "Made studio." is gone from the panel while the window is open, and the window is fresh', !!Fm && !/Made studio/.test((await readPanel(frame)).text) && Fm.keys.name.text === '');
     await click(page, await rectOfSel(frame, '[data-make=name]'), 'the name field');
     await page.keyboard.type('hush', { delay: 40 });
-    await click(page, await rectOfSel(frame, '[data-make=private]'), 'Private');
     await until(async () => { const x = await readForm(frame); return x && x.keys.history ? x : null; }, 10000);
     await click(page, await rectOfSel(frame, '[data-make=history]'), 'history');
     await until(async () => { const x = await readForm(frame); return x && x.keys.history.checked === 'true' ? x : null; }, 10000);
@@ -343,6 +342,20 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     check('the shell reads it back: private, chat not kept, a room of plaza, by invitation', rh.ok && rh.r.sealed === true && rh.r.ephemeral === true && rh.r.parent === 'plaza' && rh.r.join === 'invite' && rh.r.voice === false, rh);
     check('what went out to the host was plain GETs, the two events of the new cluster and the one signed read of the list (asked as oneself); no other write', outside.slice(before).every((x) => /^GET /.test(x) || (/^POST /.test(x) && /\/c\/hush\/events$/.test(x)) || (/^POST /.test(x) && /\/c\/plaza\/rooms\?/.test(x))) && outside.slice(before).filter((x) => /\/c\/plaza\/rooms\?/.test(x) && /^POST /.test(x)).length === 1, outside.slice(before).filter((x) => !/^GET /.test(x)));
     await page.screenshot({ path: path.join(WORK, 'lmk-5-private.png') });
+
+    // ---------------------------------------------------------------- a cluster made with the form left alone is private
+    await click(page, await rectOfSel(frame, '[data-cluster-new]'), 'New cluster');
+    Fm = await until(async () => { const x = await readForm(frame); return x && x.keys.name ? x : null; }, 15000);
+    await click(page, await rectOfSel(frame, '[data-make=name]'), 'the name field');
+    await page.keyboard.type('quiet', { delay: 40 });
+    await click(page, await rectOfSel(frame, '[data-make=make]'), 'Make cluster');
+    const q5 = await ask(true);
+    check('a cluster made by typing a name and pressing Make, touching nothing else, is private: the question says so and that its first key is made now', /Make the room .*\/c\/quiet in .*\/c\/plaza\?/.test(q5.title) && /It is private/.test(q5.text) && /first key/.test(q5.text) && !/It is not private/.test(q5.text), q5);
+    P = await until(async () => { const x = await readPanel(frame); return x && !(await readForm(frame)) && x.cards.some((c) => c.name === 'quiet') ? x : null; }, 60000);
+    const quiet = P && P.cards.find((c) => c.name === 'quiet');
+    const rq = await keoCall(frame, 'cx.room', { address: addr('quiet') });
+    check('the shell reads it back: private, by invitation, chat only, chat kept, a room of plaza', rq.ok && rq.r.sealed === true && rq.r.join === 'invite' && rq.r.voice === false && rq.r.video === false && rq.r.ephemeral === false && rq.r.parent === 'plaza', rq);
+    check('the host took two events for it (the cluster and its first key) and its card shows the lock', POSTS('quiet') === 2 && !!quiet && quiet.glyphs.indexOf('lock') >= 0, [POSTS('quiet'), quiet]);
 
     // ---------------------------------------------------------------- a cluster has no New cluster button of its own
     phase = 'I';
@@ -383,7 +396,6 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     await page.screenshot({ path: path.join(WORK, 'lmk-6-narrow-grid.png') });
     await click(page, await rectOfSel(frame, '[data-cluster-new]'), 'New cluster');
     Fm = await until(async () => { const x = await readForm(frame); return x && x.keys.name ? x : null; }, 15000);
-    await click(page, await rectOfSel(frame, '[data-make=private]'), 'Private');
     await click(page, await rectOfSel(frame, '[data-make=media-video]'), 'Voice and video');
     Fm = await until(async () => { const x = await readForm(frame); return x && x.keys.history && x.keys['media-video'].checked === 'true' ? x : null; }, 10000);
     P = await readPanel(frame);
