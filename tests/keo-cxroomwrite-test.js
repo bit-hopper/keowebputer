@@ -44,7 +44,7 @@ const allZero = (list) => list.length > 0 && list.every((b) => b.every((x) => x 
     const get = (name) => hosts[name] || null;
     const actor = (P) => {
       const store = EK.create({ backend: EK.memoryBackend(), key: aesKey, did: P.did });
-      const a = { P, store, sent: [], listed: [], changed: 0, failOn: null, gotBytes: [], asked: [], answer: true, order: [] };
+      const a = { P, store, sent: [], listed: [], changed: 0, failOn: null, gotBytes: [], asked: [], answer: true, order: [], friends: {} };
       const d = {
         self: async () => ({ did: P.did, label: 'test' }),
         parse: (t) => V.parseAddress(t, rules),
@@ -70,7 +70,7 @@ const allZero = (list) => list.length > 0 && list.every((b) => b.every((x) => x 
         ownLog: async () => P.log,
         prepare: async () => {},
         bookLog: async () => null,
-        friend: () => null,
+        friend: (did) => a.friends[did] || null,
         canPublishOwn: async () => false,
         keys: { put: (s, e, b) => store.put(s, e, b), get: async (s, e) => { const r = await store.get(s, e); if (r) a.gotBytes.push(r); return r; } },
         list: { add: async (g) => { a.listed.push(g); } },
@@ -356,6 +356,66 @@ const allZero = (list) => list.length > 0 && list.every((b) => b.every((x) => x 
     ok('a sealed body with no epoch is broken without asking for a key', await (async () => { const n0 = seen.length; const v = await tamper((e2) => { delete e2.body.sealed.epoch; }); return v.lookState === 'broken' && seen.length === n0; })());
     ok('every key read in all of this was overwritten', seen.length >= 3 && allZero(seen), seen.length);
     ok('the Node reader of a private room holds nothing but the sealed entry for the look', r2.lookEntry().seq === r2.info().room.look && eq(Object.keys(r2.lookEntry().body).sort(), ['ephemeral', 'sealed']));
+  });
+
+  await section('archive: a room taken off the lists and made read-only, and brought back', async () => {
+    const w = world(), o = w.actor(O), a = w.actor(A), n = w.actor(N);
+    await o.w.create({ name: 'garden', host: HOST, join: 'open' });
+    await o.w.makeRoom(room(o, { parent: HOST + '/c/garden', name: 'chat', join: 'open', voice: true }));
+    await w.add('chat', O, A, 'member');
+    o.sent.length = 0; o.order.length = 0; o.asked.length = 0;
+    ok('a room that is not archived cannot be restored: said before the question, nothing sent', /is not archived/.test(await rejected(o.w.archive(room(o, { address: HOST + '/c/chat', archived: false })))) && o.asked.length === 0 && o.sent.length === 0);
+    const out = await o.w.archive(room(o, { address: HOST + '/c/chat', archived: true }));
+    ok('one room-archive is sent, saying only that it is archived', eq(kinds(o), ['room-archive']) && eq(o.sent[0].body, { archived: true }) && o.sent[0].cx === w.get('chat').cx, o.sent);
+    ok('the person was asked first and told what is to be done', eq(o.order, ['ask', 'send:room-archive']) && eq(o.asked[0], { address: HOST + '/c/chat', parent: 'garden', archived: true, sealed: false }), o.asked);
+    ok('the answer is the address, what was done, the id and the number of the entry', out.address === HOST + '/c/chat' && out.archived === true && out.seq === w.get('chat').entries.length && typeof out.id === 'string', out);
+    const info = (await w.read('chat')).info();
+    const vA = await FEED.roomView({ reader: await w.read('chat'), keys: { get: async () => null }, room: CR, epoch: ep });
+    ok('the room as the world is shown it says `archived: true` while it is archived', vA && vA.archived === true && vA.state !== 'error', vA);
+    ok('the log read back says archived and nothing was disputed', info.archived === true && info.disputed.length === 0, info);
+    a.sent.length = 0; a.asked.length = 0; o.sent.length = 0; o.asked.length = 0;
+    const cases = [
+      ['archiving it again', o, { address: HOST + '/c/chat', archived: true }, /already archived/],
+      ['a plain member', a, { address: HOST + '/c/chat', archived: false }, /Only an owner or an admin/],
+      ['a constellation that is not a room', o, { address: HOST + '/c/garden', archived: true }, /is not a room/],
+      ['a constellation the host does not hold', o, { address: HOST + '/c/nowhere', archived: true }, /has no constellation named nowhere/],
+      ['an address that is not one', o, { address: 'nope', archived: true }, /address|name/i],
+      ['no word on which of the two', o, { address: HOST + '/c/chat' }, /archive the room or to restore/],
+      ['a word that is not yes or no', o, { address: HOST + '/c/chat', archived: 'yes' }, /archive the room or to restore/]
+    ];
+    for (const [what, who, args, re] of cases) { const m = await rejected(who.w.archive(room(who, args))); ok('refused: ' + what, !!m && re.test(m), m); }
+    ok('no question was asked and nothing was sent for any of these', o.asked.length === 0 && o.sent.length === 0 && a.asked.length === 0 && a.sent.length === 0, [o.asked.length, o.sent.length, a.asked.length, a.sent.length]);
+    ok('a call with no question to put is refused', /without asking/.test(await rejected(o.w.archive({ address: HOST + '/c/chat', archived: false }))) && o.sent.length === 0);
+    ok('the room\'s settings cannot be changed while it is archived: said before the question', /archived/.test(await rejected(o.w.roomSet(room(o, { address: HOST + '/c/chat', voice: true })))) && o.asked.length === 0 && o.sent.length === 0);
+    ok('nobody can join it', /archived/.test(await rejected(n.w.join({ address: HOST + '/c/chat' }))) && n.sent.length === 0);
+    o.friends[N.did] = { did: N.did, name: 'Nia' };
+    ok('nobody can be added to it, said before the question', /archived/.test(await rejected(o.w.invite(room(o, { address: HOST + '/c/chat', did: N.did })))) && o.asked.length === 0 && o.sent.length === 0);
+    const hi = { v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hi' }] }] } };
+    ok('nothing can be posted to it, said before the question', /archived/.test(await rejected(o.w.post(room(o, { address: HOST + '/c/chat', card: hi })))) && o.asked.length === 0 && o.sent.length === 0);
+    o.answer = false;
+    const before = w.get('chat').entries.length;
+    ok('a "no" to a restore is said in words and nothing is sent', /^Not restored: it was not confirmed\.$/.test(await rejected(o.w.archive(room(o, { address: HOST + '/c/chat', archived: false })))) && o.sent.length === 0 && w.get('chat').entries.length === before);
+    o.answer = true;
+    const back = await o.w.archive(room(o, { address: HOST + '/c/chat', archived: false }));
+    ok('a restore sends one room-archive saying it is not archived', back.archived === false && eq(o.sent[0].body, { archived: false }) && eq(o.asked[o.asked.length - 1], { address: HOST + '/c/chat', parent: 'garden', archived: false, sealed: false }));
+    const vB = await FEED.roomView({ reader: await w.read('chat'), keys: { get: async () => null }, room: CR, epoch: ep });
+    ok('...and says nothing about it once restored (the field is absent, as for a room that was never archived)', vB && !('archived' in vB), vB);
+    ok('the log read back has no `archived` and nothing disputed', (await w.read('chat')).info().archived === undefined && (await w.read('chat')).info().disputed.length === 0);
+    ok('the settings can be changed again', (await o.w.roomSet(room(o, { address: HOST + '/c/chat', voice: true }))).seq === w.get('chat').entries.length);
+    o.answer = false;
+    ok('a "no" to an archive is said in words', /^Not archived: it was not confirmed\.$/.test(await rejected(o.w.archive(room(o, { address: HOST + '/c/chat', archived: true })))));
+  });
+
+  await section('archive: a private room is archived with no key read, and the reader still says it is a room read-only', async () => {
+    const w = world(), o = w.actor(O);
+    await o.w.create({ name: 'vault', host: HOST, join: 'invite', sealed: true });
+    await o.w.makeRoom(room(o, { parent: HOST + '/c/vault', name: 'vault-chat', join: 'invite', sealed: true }));
+    o.gotBytes.length = 0;
+    await o.w.archive(room(o, { address: HOST + '/c/vault-chat', archived: true }));
+    ok('the room is archived, and no key was read to do it', (await w.read('vault-chat')).info().archived === true && o.gotBytes.length === 0, o.gotBytes.length);
+    ok('...and the shell says nothing can be posted, in its own words, before any question', /archived/.test(await rejected(o.w.signal({ address: HOST + '/c/vault-chat', what: 'started' }))));
+    o.asked.length = 0; o.sent.length = 0;
+    ok('...and a reaction cannot be kept in it, said before the question', /archived/.test(await rejected(o.w.react(room(o, { address: HOST + '/c/vault-chat', post: 'q'.repeat(43), what: 'star', on: true })))) && o.asked.length === 0 && o.sent.length === 0);
   });
 
   console.log((failed ? 'FAILED ' : 'ok ') + passed + ' passed, ' + failed + ' failed');

@@ -23,6 +23,8 @@
 //             mechanics (voice, video, whether its chat is kept) and, if private, its first key. The question is part of the act, as for `post`.
 //   roomSet   a room's settings and look, all at once, in one `room-set` event: in the clear in a room that is not private, sealed under the room's key in a
 //             private one. The question is part of the act.
+//   archive   a room taken off every list and made read-only, or brought back (`room-archive`): by the room's owner or an admin, nothing deleted, nothing sealed (no
+//             key is asked). The question is part of the act.
 // A person who is not registered with the host (has no name there) CAN be added or can join: the host asks for a verified identity log and a device certificate,
 // not for a name. Who may do what, a private constellation's mail-key rule and the cap of 300 are the host's, copied in keo-cxstate.js.
 //
@@ -189,6 +191,7 @@
       var got = await mustRead(p), info = got.reader.info();
       if (info.parent === undefined) throw say(p.address + ' is not a room.');
       if (!mayChangeKey(info.members[me.did])) throw say('Only an owner or an admin may change the room.');
+      if (info.archived) throw say('This room is archived, so its settings cannot be changed. Restore it first.');
       var sealed = !!(info.policy && info.policy.sealed), n = 0, noKey = 'This device does not hold the room\'s current key yet. Open the keys that wait for you first (Approve), then try again.';
       if (sealed) {
         n = info.epoch.n;
@@ -218,12 +221,32 @@
       return { address: p.address, id: sent.id, seq: sent.seq };
     }
 
+    // Archives a room, or restores it. args: { address, archived (true to archive, false to restore), confirm, via? } -> { address, archived, id, seq }. Read from the log
+    // first, so a room that is already in the state asked for, a constellation that is not a room and a person who may not are said in words BEFORE the question; the host
+    // and the reducer say the same afterwards (keo-server lib/clog.js, keo-cxstate.js). Nothing is deleted and nothing is sealed, so no key is read.
+    async function archive(args) {
+      var me = await d.self(), a = args || {}, p = d.parse(a.address);
+      if (!p.ok) throw say(p.error);
+      if (typeof a.confirm !== 'function') throw say('A room is not archived or restored without asking the person first.');
+      if (a.archived !== true && a.archived !== false) throw say('Say whether to archive the room or to restore it.');
+      var got = await mustRead(p), info = got.reader.info();
+      if (info.parent === undefined) throw say(p.address + ' is not a room.');
+      if (!mayChangeKey(info.members[me.did])) throw say('Only an owner or an admin may archive or restore the room.');
+      if (a.archived && info.archived === true) throw say('This room is already archived.');
+      if (!a.archived && info.archived !== true) throw say('This room is not archived.');
+      var yes = await a.confirm({ address: p.address, parent: info.parent, archived: a.archived, sealed: !!(info.policy && info.policy.sealed) });
+      if (yes !== true) throw say(a.archived ? 'Not archived: it was not confirmed.' : 'Not restored: it was not confirmed.');
+      var sent = await d.send({ host: p.host, name: p.name, type: 'room-archive', cx: info.cx, body: { archived: a.archived }, via: a.via });
+      return { address: p.address, archived: a.archived, id: sent.id, seq: sent.seq };
+    }
+
     // args: { address, via? } -> { address, cx, sealed, already, problem }
     async function join(args) {
       var me = await d.self(), p = d.parse(args && args.address);
       if (!p.ok) throw say(p.error);
       var got = await mustRead(p), info = got.reader.info();
       if (info.members[me.did]) return { address: p.address, cx: info.cx, sealed: !!info.policy.sealed, already: true, problem: await kept(p) };
+      if (info.archived) throw say('This room is archived, so nobody can join it. An owner or an admin can restore it.');
       if (info.policy.join !== 'open') throw say('This constellation is joined by invitation. Ask its owner or an admin to add you.');
       var sealed = !!info.policy.sealed;
       if (sealed) await ownKey(me);
@@ -242,6 +265,7 @@
       if (!friend) throw say('Only a friend you have added can be added to a constellation from here.');
       var got = await mustRead(p), info = got.reader.info();
       if (!mayChangeKey(info.members[me.did])) throw say('Only an owner or an admin may add somebody.');
+      if (info.archived) throw say('This room is archived, so nobody can be added to it. Restore it first.');
       var who = friend.name || 'That friend';
       if (info.members[did]) throw say(who + ' is already in.');
       var sealed = !!info.policy.sealed;
@@ -392,6 +416,7 @@
       try { d.post.toBytes(a.card).fill(0); } catch (e) { throw say(sentenceOf(e, 'That card cannot be sent.')); }
       var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan();
       if (!info.members[me.did]) throw say('Only a member of ' + p.address + ' may post in it. Join it first, or ask an owner or an admin to add you.');
+      if (info.archived) throw say('This room is archived, so nothing can be posted to it. An owner or an admin can restore it.');
       if (info.room && info.room.ephemeral) throw say('This room does not keep its chat, so nothing can be posted to it.');
       if (!plan.sealed) {
         var clear;
@@ -434,6 +459,7 @@
       var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan();
       if (!info.members[me.did]) throw say('Only a member of ' + p.address + ' may announce a call in it.');
       if (!plan.sealed) throw say('Only a private constellation announces its calls.');
+      if (info.archived) throw say('This room is archived, so a call here cannot be announced.');
       if (info.room && info.room.ephemeral) throw say('This room does not keep its chat, so a call here cannot be announced.');
       if (!reader.canPost()) throw say(info.epoch.n === 0 ? 'This constellation has no key yet, so nothing can be announced in it.' : 'People have come or left since the last key was made, so nothing can be announced until it is renewed.');
       var n = info.epoch.n, key = await d.keys.get(info.cx, n), body;
@@ -506,6 +532,7 @@
       var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan();
       if (!info.members[me.did]) throw say('Only a member of ' + p.address + ' may react in it. Join it first, or ask an owner or an admin to add you.');
       if (!plan.sealed) throw say('Reactions are only kept in a private constellation.');
+      if (info.archived) throw say('This room is archived, so a reaction cannot be kept in it.');
       if (info.room && info.room.ephemeral) throw say('This room does not keep its chat, so a reaction cannot be kept in it.');
       var target = reader.posts().filter(function (x) { return x.id === a.post; })[0];
       if (!target) throw say('That post is not in ' + p.address + ', or this device no longer holds it.');
@@ -537,7 +564,7 @@
       try { await ownKey(me); return null; } catch (e) { return sentenceOf(e, 'This identity cannot be given a private constellation\'s key.'); }
     }
 
-    return { create: create, join: join, invite: invite, keychange: keychange, dropLeft: dropLeft, makeOwner: makeOwner, takeOver: takeOver, post: post, signal: signal, react: react, makeRoom: makeRoom, roomSet: roomSet, sealProblem: sealProblem };
+    return { create: create, join: join, invite: invite, keychange: keychange, dropLeft: dropLeft, makeOwner: makeOwner, takeOver: takeOver, post: post, signal: signal, react: react, makeRoom: makeRoom, roomSet: roomSet, archive: archive, sealProblem: sealProblem };
   }
 
   // The page's pieces, looked up when they are used (a file that loads later is found then).

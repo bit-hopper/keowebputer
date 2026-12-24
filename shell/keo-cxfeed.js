@@ -108,7 +108,7 @@
 
   // A ROOM's settings and look, as they stand in its log (keo-cxroom.js; the reader keeps the latest `room-set` unopened, keo-cxlog.js `lookEntry`). o: { reader, keys:
   // { get(space, epoch) }, room: keo-cxroom.js, epoch: keo-epoch.js }. -> null when the constellation is not a room, else
-  //   { parent (a name on the same host), join ('open' | 'invite'), sealed (is the room private), voice, video, ephemeral (each true or false), look, lookState, why? }
+  //   { parent (a name on the same host), join ('open' | 'invite'), sealed (is the room private), voice, video, ephemeral (each true or false), archived (only when true), look, lookState, why? }
   //   lookState 'none' (nobody has set a look: look is null), 'open' (look is { title?, activity?, pinned? }, rebuilt field by field through keo-cxroom.js and never what was
   //   parsed), 'wait' (a private room's look under a key this device does not hold: not a fault, `why` says so), 'broken' (under a held key that does not open, or opens to
   //   something that is not a look: counted by nobody, never thrown, `why` says so).
@@ -119,6 +119,7 @@
     if (info.parent === undefined) return null;
     var flags = info.room || {}, sealed = !!(info.policy && info.policy.sealed);
     var view = { parent: info.parent, join: info.policy && info.policy.join === 'open' ? 'open' : 'invite', sealed: sealed, voice: flags.voice === true, video: flags.video === true, ephemeral: flags.ephemeral === true, look: null, lookState: 'none' };
+    if (info.archived === true) view.archived = true;      // only when it is so, as the host's summary does: a room that was never archived reads exactly as before
     var entry = reader.lookEntry();
     // the look is only the entry the state says it is: a state with no look (no `room-set` yet, or a log with none taken) shows none, whatever else is held
     if (!entry || flags.look !== entry.seq) return view;

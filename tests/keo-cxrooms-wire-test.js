@@ -261,6 +261,7 @@ const SENTENCE = 'That host did not answer a request for rooms as a keo host doe
       noentries:   () => ({ status: 200, body: list([], { entries: 'a list' }) }),
       toomany:     () => ({ status: 200, body: list(many('toomany', 51)) }),
       extrakey:    () => ({ status: 200, body: one({}, entry('extrakey-a', { did: 'did:keo:x' })) }),
+      archivedplain: () => ({ status: 200, body: one({}, entry('archivedplain-a', { archived: true })) }),
       missingkey:  () => { const e = entry('missingkey-a'); delete e.ephemeral; return { status: 200, body: one({}, e) }; },
       badname:     () => ({ status: 200, body: list(['badname--a']) }),
       selfname:    () => ({ status: 200, body: list(['selfname']) }),
@@ -308,7 +309,7 @@ const SENTENCE = 'That host did not answer a request for rooms as a keo host doe
       const gr = await keoCall(frame, 'cx.rooms', { address: FH + '/c/goodrich' });
       check('...a private room with its past shared, voice, video, a chat not kept and seven people is read as it is', gr.ok && eq(gr.r.entries, [{ address: FH + '/c/goodrich-a', name: 'goodrich-a', members: 7, join: 'invite', sealed: true, history: true, voice: true, video: true, ephemeral: true }]), gr);
       const names = [['otherhost', 'another host\'s name in the answer'], ['othername', 'another constellation\'s name in the answer'], ['notok', 'ok: false'], ['noentries', 'entries that are not a list'], ['toomany', 'fifty-one entries'],
-        ['extrakey', 'an entry with an extra field (a DID)'], ['missingkey', 'an entry missing a field'], ['badname', 'a name that could not be one'], ['selfname', 'a room with the parent\'s own name'], ['badjoin', 'a way to join that is not one'],
+        ['extrakey', 'an entry with an extra field (a DID)'], ['archivedplain', 'an entry marked `archived` in a plain list (only a signed list may carry it)'], ['missingkey', 'an entry missing a field'], ['badname', 'a name that could not be one'], ['selfname', 'a room with the parent\'s own name'], ['badjoin', 'a way to join that is not one'],
         ['histnoseal', 'the past shared without being private'], ['videonovoice', 'video without voice'], ['sealedtext', 'a "private" that is text, not true or false'], ['voicetext', 'a "voice" that is a number'],
         ['fraction', 'a fraction of a person'], ['negative', 'a negative number of people'], ['enormous', 'an enormous number of people'], ['textmembers', 'a number of people sent as text'],
         ['unordered', 'entries out of order'], ['repeated', 'an entry twice'], ['nextwrong', 'a next place that is not the last name'], ['nextnoentry', 'a next place with no entries'], ['nextnumber', 'a next place that is a number'],

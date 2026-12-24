@@ -332,6 +332,16 @@ const whyOf = (r) => { const s = r.logic.state(); return s && s.why; };
   r = rig(); await r.logic.start({ address: 'x' }); await r.logic.act('join');
   check('with no timer dependency the call has no watcher and still works', stateOf(r) === 'active' && !r.every);
 
+  // an archived room has no calls: refused in words before any microphone, ticket or key, whatever else is true of it; an archived constellation that is not a room is not a thing
+  phase = 'R';
+  const roomRig = (extra) => rig({ read: async () => ({ reader: { info: () => Object.assign({ cx: 'cx1', parent: 'plaza', room: { voice: true }, members: { 'did:keo:me': { role: 'member' } }, policy: { sealed: true }, epoch: { n: 2 } }, extra), plan: () => ({ due: false }) }, names: null }) });
+  r = roomRig({ archived: true });
+  let said = null; try { await r.logic.start({ address: 'x' }); } catch (e) { said = e && e.message; }
+  check('a call in an archived room is refused in words with no microphone, ticket or key asked for', /This room is archived, so it has no calls\. An owner or an admin can restore it\./.test(said || '') && r.mics === 0 && r.tickets === 0 && r.handed.length === 0 && !r.logic.state(), [said, r.mics, r.tickets, r.handed.length]);
+  r = roomRig({});
+  s = await r.logic.start({ address: 'x' });
+  check('the same room, not archived, is asked for the call as before (the refusal is the archive\'s)', s.state === 'asking', s);
+
   console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error('the test stopped: ' + (e && e.stack)); process.exit(1); });

@@ -5,7 +5,7 @@
 //
 // What it shows: the package holds the code. WHO HAS THE GEAR: the owner of a cluster, in a plain and in a private constellation; not a person who is only in the constellation of
 // a cluster somebody else owns. THE WINDOW: a real press on the gear opens a window of its own (the page stays the grid), titled with the cluster's name, in the green of the Clusters
-// pill, in the middle of the screen, two pill tabs (Looks, Rules); it reads what the cluster has and shows it (title, activity line, pin, voice/video/chat, who may join, whether chat
+// pill, in the middle of the screen, three pill tabs (Looks, Rules, Danger zone); it reads what the cluster has and shows it (title, activity line, pin, voice/video/chat, who may join, whether chat
 // is kept, whether it is private), asks nothing and sends nothing by opening. Rules: video carries voice, voice off turns video off, Chat turns both off. What was typed on Looks
 // is still there after a look at Rules. REFUSED IN WORDS BEFORE ANY QUESTION: a title of 81 characters (the counter turns to the warning colour), typing clears the sentence.
 // CHANGING: the question names the settings and the look, a "No" keeps the window and what was chosen and sends nothing, a "Yes" (after the shell's ten seconds) sends ONE event, closes
@@ -15,7 +15,7 @@
 // Usage: [KEO_HEADLESS=1] node tests/keo-lounge-settings-ui-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
 // Use a FRESH work dir for every run. The run waits the shell's ten seconds out once, after a "No".
 // NOT shown: a real authenticator, a headed run, a host refusing an event the shell sent, a private cluster whose key change is due (the shell's sentence for it is covered by
-// tests/keo-cxroomwrite-wire-test.js), a cluster beyond the twelve whose look the panel reads, the header picture and archive and delete (not built: the host has no operation for them).
+// tests/keo-cxroomwrite-wire-test.js), a cluster beyond the twelve whose look the panel reads, the header picture (not built), and archive and restore (see tests/keo-lounge-archive-ui-test.js; there is no delete).
 const fs = require('fs');
 const path = require('path');
 const { REPO, EXT, WORK } = require('./args.js')();
@@ -223,11 +223,11 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     check('a real press on the gear opens a WINDOW of its own, titled with the cluster\'s name; the page stays the grid (no "All clusters" page)', !!W && W.title === 'Cluster Settings — studio' && !!P0 && !/← All clusters/.test(P0.text) && P0.cards.length >= 1, W && [W.title, P0 && P0.text]);
     check('opening it asked no question and sent nothing to the host', !(await questionUp()) && outside.filter((x) => /^POST /.test(x)).length === posts0);
     check('the window opens in the middle of the screen, in the green of the Clusters pill with soft corners', !!W && Math.abs(W.card.x + W.card.w / 2 - W.vw / 2) <= 8 && Math.abs(W.card.y + W.card.h / 2 - W.vh / 2) <= 8 && W.frameBg === GREEN && parseFloat(W.frameRadius) >= 12, W && [W.card, W.frameBg, W.frameRadius]);
-    check('two pill tabs, Looks and Rules; Looks is the one shown, green with white words, the other white', !!W && W.keys['tab-looks'].selected === 'true' && W.keys['tab-looks'].bg === GREEN && W.keys['tab-rules'].selected === 'false' && W.keys['tab-rules'].bg === WHITE && !W.keys['tab-danger'], W && [W.keys['tab-looks'], W.keys['tab-rules']]);
+    check('three pill tabs, Looks, Rules and Danger zone; Looks is the one shown, green with white words, the other two white', !!W && W.keys['tab-looks'].selected === 'true' && W.keys['tab-looks'].bg === GREEN && W.keys['tab-rules'].selected === 'false' && W.keys['tab-rules'].bg === WHITE && !!W.keys['tab-danger'] && W.keys['tab-danger'].bg === WHITE, W && [W.keys['tab-looks'], W.keys['tab-rules']]);
     check('the tabs are as wide as the profile card\'s (124) and sit side by side on one row', !!W && Math.abs(W.keys['tab-looks'].w - 124) <= 1 && Math.abs(W.keys['tab-rules'].w - 124) <= 1 && Math.abs(W.keys['tab-looks'].y - W.keys['tab-rules'].y) <= 1 && W.keys['tab-rules'].x > W.keys['tab-looks'].right, W && [W.keys['tab-looks'], W.keys['tab-rules']]);
     check('Looks holds what the cluster has: its title and its line in the fields, the pin off, with their counters', !!W && W.keys.title.text === 'The Studio' && W.keys.activity.text === 'Painting' && W.keys.pinned.checked === 'false' && eq(W.counters.map((c) => c.text), ['10 / 80', '8 / 40']), W && [W.keys.title.text, W.keys.activity.text, W.counters]);
     check('the words: the address does not change, the line is shown on the card, the pin\'s sentence, and that the look of a cluster that is not private is in the clear', !!W && /Its address does not change\./.test(W.text) && /A short line on its card\./.test(W.text) && /Pinned clusters show first for everyone in this constellation\./.test(W.text) && /written in the clear/.test(W.text) && !/c\/plaza, a cluster of/.test(W.text), W && W.text);
-    check('no header picture and no danger zone: the host has no operation for them', !!W && !/Header image|Nameplate|Archive|delete/i.test(W.text), W && W.text);
+    check('no header picture or nameplate, and nothing about archiving on Looks (it is on the Danger zone tab: tests/keo-lounge-archive-ui-test.js)', !!W && !/Header image|Nameplate|Archive|delete/i.test(W.text), W && W.text);
     check('the footer: the one-question sentence, a green "Save changes" with white words, and Cancel', !!W && /You will be asked once before anything is sent\./.test(W.text) && W.keys.save.text === 'Save changes' && W.keys.save.bg === SAVE_GREEN && W.keys.save.ink === WHITE && W.keys.cancel.text === 'Cancel', W && [W.keys.save, W.keys.cancel]);
     check('the title field has no browser outline', !!W && W.outline === 'none', W && W.outline);
     const looksH = W && W.card.h;

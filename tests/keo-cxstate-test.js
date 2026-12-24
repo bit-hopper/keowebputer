@@ -379,6 +379,53 @@ const genesis = (o) => ({ name: 'garden', host: HOST, policy: Object.assign({ jo
     ok('and a sealed post to it is refused by the log too', !r.applied && /does not keep its chat/.test(r.error), JSON.stringify(r));
   });
 
+  await section('rooms: archive and restore', async () => {
+    const gen = (o) => Object.assign({ name: 'lounge', host: HOST, policy: { join: 'open' }, parent: 'garden' }, o);
+    const L = newLog();
+    await push(L, 'genesis', OWN, gen({ room: { voice: true } }));
+    await push(L, 'member-add', OWN, { did: A });
+    const arch = (who, on) => push(L, 'room-archive', who, { archived: on });
+    let r = await arch(A, true);
+    ok('a plain member may not archive', r.ok && !r.applied && /owner or an admin/.test(r.error), JSON.stringify(r));
+    r = await push(L, 'room-archive', OWN, { archived: 'yes' });
+    ok('a body that says yes in words is refused', !r.applied && /not an archive/.test(r.error));
+    r = await push(L, 'room-archive', OWN, {});
+    ok('an empty body is refused', !r.applied && /not an archive/.test(r.error));
+    r = await push(L, 'room-archive', OWN, { archived: true, why: 'x' });
+    ok('a body with another field is refused', !r.applied && /not an archive/.test(r.error));
+    r = await arch(OWN, false);
+    ok('restoring a room that is not archived is refused', !r.applied && /not archived/.test(r.error));
+    ok('...and the state has no `archived`', L.s.archived === undefined);
+    r = await arch(OWN, true);
+    ok('the owner archives it', r.applied && L.s.archived === true, JSON.stringify(r));
+    r = await arch(OWN, true);
+    ok('archiving it again is refused', !r.applied && /already archived/.test(r.error));
+    for (const [what, type, who, body] of [['a post', 'post', A, { kind: 'text', text: 'hi' }], ['an addition', 'member-add', OWN, { did: B }], ['a change of settings', 'room-set', OWN, { voice: true }]]) {
+      r = await push(L, type, who, body);
+      ok(what + ' is refused in an archived room', r.ok && !r.applied && /archived/.test(r.error), JSON.stringify(r));
+    }
+    r = await push(L, 'member-join', B, {});
+    ok('a join is refused in an archived room', !r.applied && /archived/.test(r.error), JSON.stringify(r));
+    r = await push(L, 'owner-add', OWN, { did: A });
+    ok('an owner may still be made', r.applied && L.s.members[A].role === 'owner');
+    r = await push(L, 'member-remove', A, { did: A });
+    ok('a person may still leave', r.applied && L.s.members[A] === undefined);
+    r = await arch(OWN, false);
+    ok('the owner restores it', r.applied && L.s.archived === undefined && Object.prototype.hasOwnProperty.call(L.s, 'archived') === false, JSON.stringify(r));
+    r = await push(L, 'room-set', OWN, { voice: true });
+    ok('a change of settings is taken again', r.applied);
+    const N = newLog();
+    await push(N, 'genesis', OWN, { name: 'garden', host: HOST, policy: { join: 'open' } });
+    r = await push(N, 'room-archive', OWN, { archived: true });
+    ok('a constellation that is not a room cannot be archived', !r.applied && /Only a room/.test(r.error));
+    const S = newLog();
+    await push(S, 'genesis', OWN, gen({ policy: { join: 'invite', sealed: true } }));
+    r = await push(S, 'room-archive', OWN, { archived: true });
+    ok('a private room is archived with no key at all', r.applied && S.s.archived === true);
+    await push(S, 'epoch', OWN, await rawEpoch(S, 'create', [OWN]));
+    ok('...a key change is still taken while archived, and nobody can post', S.s.epoch.n === 1 && cx.canPost(S.s) === false);
+  });
+
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) process.exitCode = 1;
 })().catch((e) => { console.error('CRASH', e); process.exit(2); });

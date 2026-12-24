@@ -28,7 +28,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (kd, ke, cp, cr) {
   'use strict';
 
-  var TYPES = ['genesis', 'member-add', 'member-join', 'member-remove', 'owner-add', 'post', 'epoch', 'room-set'];
+  var TYPES = ['genesis', 'member-add', 'member-join', 'member-remove', 'owner-add', 'post', 'epoch', 'room-set', 'room-archive'];
   var JOIN_POLICIES = ['open', 'invite'];
   var ROLES = ['member', 'admin'];
   // The most owners one constellation may have: the host's figure (lib/clog.js). Whether an owner of a ROOM may be taken off, and an admin of one may make herself an owner, depends on who
@@ -105,6 +105,8 @@
     } else {
       if (state.cx === null) return fail('There is no constellation yet.');
       if (ev.cx !== state.cx) return fail('That event is for another constellation.');
+      // Copied from the host: an ARCHIVED room is read-only until it is restored. Leaving, taking somebody off, making an owner and a key change are still taken.
+      if (state.archived && (ev.type === 'post' || ev.type === 'member-add' || ev.type === 'member-join' || ev.type === 'room-set')) return fail('This room is archived. Restore it first.');
       if (ev.type === 'member-add') {
         if (!exactKeys(b, ['did', 'role']) || !kd.parseDid(b.did)) return fail('That does not say who to add.');
         var role = b.role === undefined ? 'member' : b.role;
@@ -159,6 +161,13 @@
         try { theirs = expected.length ? await ke.membersHash(expected) : null; } catch (e) { theirs = null; }
         if (theirs === null || b.members.count !== expected.length || b.members.hash !== theirs) return fail(wrong);
         effect = function (s) { s.epoch = { n: b.epoch, id: id }; s.epochPending = []; s.epochFresh = false; };
+      } else if (ev.type === 'room-archive') {
+        // Copied from the host: archiving takes a room off every list and makes it read-only, restoring undoes it; by the room's owner or an admin; only a change.
+        if (state.parent === undefined) return fail('Only a room can be archived.');
+        if (!me || (me.role !== 'owner' && me.role !== 'admin')) return fail('Only an owner or an admin may archive or restore the room.');
+        if (!exactKeys(b, ['archived']) || typeof b.archived !== 'boolean') return fail('That is not an archive or a restore.');
+        if (b.archived === !!state.archived) return fail(b.archived ? 'This room is already archived.' : 'This room is not archived.');
+        effect = function (s) { if (b.archived) s.archived = true; else delete s.archived; };
       } else if (ev.type === 'room-set') {
         // Copied from the host (keo-server lib/clog.js): the settings of a room, all at once, by its owner or an admin; the look in the clear in a room that is
         // not private, a sealed body checked for shape and key as a post is in a private one.
@@ -253,7 +262,7 @@
   // Whether a sealed post may be made now (the host's rule for taking one in): a key exists and nothing has changed in who is in since it was made, and the
   // constellation is not a room that keeps no chat.
   function canPost(state) {
-    return !!state && !!state.policy && !!state.policy.sealed && state.epoch.n > 0 && !state.epochFresh && state.epochPending.length === 0 && !(state.room && state.room.ephemeral);
+    return !!state && !!state.policy && !!state.policy.sealed && state.epoch.n > 0 && !state.epochFresh && state.epochPending.length === 0 && !(state.room && state.room.ephemeral) && !state.archived;
   }
 
   return { MAX_OWNERS: MAX_OWNERS, MAX_SEALED_MEMBERS: MAX_SEALED_MEMBERS, nameError: nameError, emptyState: emptyState, apply: apply, replay: replay, plan: plan, canPost: canPost };

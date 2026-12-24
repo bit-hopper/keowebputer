@@ -1017,7 +1017,8 @@
     // THE ROOMS OF A CONSTELLATION (keo-hostclient.js rooms): a list for a person to choose from, read from the host. `mine` false or left out asks for the rooms anybody may see
     // (one plain GET: no question, no passkey); `mine: true` asks, in the person's name, for the ones THEY may see too (a signed request: the shell asks first, as for the
     // admin reads, only when no certificate for that host is held yet, and the passkey follows that). What a room really is comes from reading its own log (cx.room).
-    //   cx.rooms { address, mine?, after?, limit? } -> { address, signed, entries: [{ address, name, members, join, sealed, history, voice, video, ephemeral }], next }
+    //   cx.rooms { address, mine?, after?, limit? } -> { address, signed, entries: [{ address, name, members, join, sealed, history, voice, video, ephemeral, archived? }], next }
+    //   (`archived: true` is on an entry only in a `mine` answer, for an archived room that the person manages)
     'cx.rooms': function (a) {
       a = a || {};
       var hc = window.keoHostClient, p = window.keoCxView.parse(a.address);
@@ -1036,6 +1037,28 @@
       }).then(function (yes) {
         if (!yes) throw new Error('Not done: it was not confirmed.');
         return hc.rooms({ host: p.host, name: p.name, after: a.after, limit: a.limit, signed: mine }).then(function (r) { return { address: r.address, signed: r.signed, entries: r.entries, next: r.next }; });
+      });
+    },
+    //   cx.archive { address, archived: true | false } -> { address, archived, id, seq }   (the shell asks first; nothing is deleted, nothing is sealed)
+    'cx.archive': function (a) {
+      var p = window.keoCxView.parse(a && a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        var done = function () { if (window.keoCxFeed) window.keoCxFeed.forget(); };
+        return window.keoCxWrite.archive({
+          address: p.address, archived: a.archived,
+          confirm: function (w) {
+            return window.keoConfirm.ask({
+              title: (w.archived ? 'Archive the room ' : 'Restore the room ') + p.address + '?', did: s.did, label: s.label, yes: w.archived ? 'Archive it' : 'Restore it', no: 'Cancel', safe: true,
+              text: 'Your webputer asked for this. If you did not just press ' + (w.archived ? 'Archive it' : 'Restore it') + ', press Cancel. keo sends the host ' + p.host + ' a signed request that ' +
+                (w.archived ? 'archives the room ' + p.name + ': it leaves the list of rooms of ' + w.parent + ' for everybody and becomes read-only, so nobody can post, join or call in it. Nothing is deleted, and an owner or an admin can restore it. '
+                  : 'restores the room ' + p.name + ': it comes back on the list of rooms of ' + w.parent + ', and people can post, join and call in it again. ') +
+                'This is written into the room\'s own log, which its members and the hosts that copy it can read. ' +
+                'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
+            });
+          }
+        }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
       });
     },
     'cx.roomset': function (a) {

@@ -117,6 +117,7 @@
       var reader = got.reader, info = reader.info();
       if (!info.members[me.did]) throw say('Only a member of ' + p.address + ' may join its call. Join it first, or ask an owner or an admin to add you.');
       if (!(info.policy && info.policy.sealed)) throw say('This constellation is not private, so its sound could not be sealed with a key only its members hold. Calls are only made in private ones for now.');
+      if (info.parent !== undefined && info.archived) throw say('This room is archived, so it has no calls. An owner or an admin can restore it.');
       if (info.parent !== undefined && !(info.room && info.room.voice)) throw say('This room has no calls.');
       var n = info.epoch.n;
       if (!(n > 0)) throw say('This constellation has no key yet, so it has no call. ' + (info.members[me.did].role === 'owner' || info.members[me.did].role === 'admin' ? 'Give the key from the Constellations window.' : 'An owner or an admin has to give the key first.'));

@@ -303,7 +303,7 @@
   // signature, that it is for THIS event and this host, its number, and the constellation's id) before anything is believed. A host that answered with a receipt that
   // does not check out may still have taken the event: the sentence says so. The host is pinned after the first receipt that verifies, as after a claim.
   // Resolves { id (the event's id), seq, cx }. Rejects with the host's own words (`e.status` its HTTP status) or a sentence.
-  var EVENT_PURPOSE = 'keo-cx-event', RECEIPT_PURPOSE = 'cx-receipt', EVENT_TYPES = ['genesis', 'member-join', 'member-add', 'member-remove', 'owner-add', 'epoch', 'post', 'room-set'];
+  var EVENT_PURPOSE = 'keo-cx-event', RECEIPT_PURPOSE = 'cx-receipt', EVENT_TYPES = ['genesis', 'member-join', 'member-add', 'member-remove', 'owner-add', 'epoch', 'post', 'room-set', 'room-archive'];
 
   // The name this person lets the constellation's readers see when they hold no name on the constellation's own host (a name there the host itself gives,
   // keo-cxlog.js fetchNames, so nothing is carried then): ONE record, the newest active one this device keeps (the host's time on it; a re-claim makes a newer
@@ -725,7 +725,7 @@
   // args: { host, name, after? (the `next` of the page before), limit? (1 to 50), signed?, via? (for code in this page only, as for claim) }
   //   -> { address, host, name, signed, entries: [{ address, name, members, join, sealed, history, voice, video, ephemeral }], next (a name to pass as `after`, or null) }, or rejects
   //   with a sentence (`notFound` when the host has no constellation of that name).
-  var ROOMS_PURPOSE = 'keo-cx-rooms', ROOM_KEYS = 'ephemeral,history,join,members,name,sealed,video,voice';
+  var ROOMS_PURPOSE = 'keo-cx-rooms', ROOM_KEYS = 'ephemeral,history,join,members,name,sealed,video,voice', ROOM_KEYS_ARCHIVED = 'archived,' + ROOM_KEYS;
   async function rooms(args) {
     var s = await signedIn();
     args = args || {};
@@ -753,12 +753,14 @@
     var out = [], last = after;
     for (var i = 0; i < b.entries.length; i++) {
       var x = b.entries[i];
-      if (!x || typeof x !== 'object' || Object.keys(x).sort().join() !== ROOM_KEYS || nameError(x.name) || x.name === name || (x.join !== 'open' && x.join !== 'invite') ||
+      if (!x || typeof x !== 'object' || (Object.keys(x).sort().join() !== ROOM_KEYS && !(args.signed === true && x.archived === true && Object.keys(x).sort().join() === ROOM_KEYS_ARCHIVED)) || nameError(x.name) || x.name === name || (x.join !== 'open' && x.join !== 'invite') ||
           typeof x.sealed !== 'boolean' || typeof x.history !== 'boolean' || typeof x.voice !== 'boolean' || typeof x.video !== 'boolean' || typeof x.ephemeral !== 'boolean' ||
           (x.history && !x.sealed) || (x.video && !x.voice) || !(x.members >= 0) || x.members !== Math.floor(x.members) || x.members > 1e9) throw bad;
       if (!(x.name > last)) throw bad;      // in name order, after the place asked for
       last = x.name;
-      out.push({ address: host + '/c/' + x.name, name: x.name, members: x.members, join: x.join, sealed: x.sealed, history: x.history, voice: x.voice, video: x.video, ephemeral: x.ephemeral });
+      var entry = { address: host + '/c/' + x.name, name: x.name, members: x.members, join: x.join, sealed: x.sealed, history: x.history, voice: x.voice, video: x.video, ephemeral: x.ephemeral };
+      if (x.archived === true) entry.archived = true;      // only in a signed answer, and only for a room the person manages: the host's own word, checked when the room is opened
+      out.push(entry);
     }
     var next = b.next;
     if (next !== null && !(typeof next === 'string' && out.length > 0 && next === last)) throw bad;

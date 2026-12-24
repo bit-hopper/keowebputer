@@ -359,6 +359,7 @@
         var s = R.state, out = { host: s.host, cx: s.cx, name: s.name, policy: clone(s.policy), seq: s.seq, head: R.head, members: clone(s.members), disputed: clone(s.disputed), created: R.created };
         if (s.parent !== undefined) out.parent = s.parent;      // a room: the constellation it belongs to, and its settings that are on (voice, video, ephemeral, look)
         if (s.room) out.room = clone(s.room);
+        if (s.archived) out.archived = true;                    // a room that was archived and not restored (`room-archive`)
         if (s.policy && s.policy.sealed) { out.epoch = clone(s.epoch); out.epochPending = s.epochPending.slice(); out.epochFresh = s.epochFresh; }
         return out;
       },
