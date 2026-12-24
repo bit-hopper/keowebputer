@@ -244,7 +244,7 @@ const readPanel = (frame) => frame.evaluate((GL) => {
     if (!P) { P = await readPanel(frame); note('panel: ' + JSON.stringify(P).slice(0, 1500)); }
     const D = (P && P.detail || []).join('|');
     check('a real click on the studio card replaces the grid with its page: title, "c/studio · a cluster of c/plaza", its line', !!P && P.cards.length === 0 && /^Open studio\|c\/studio · a cluster of c\/plaza\|Sketching, anyone welcome\|/.test(D), P && P.detail);
-    check('the page says in words: 1 person, anyone in c/plaza may join, not private, voice on, video on, chat kept, and that voice, video and chat are not here yet', /People\|1 person\|Who can join\|Anyone in c\/plaza\|Private\|No\./.test(D) && /What it has\|Voice on, video on, chat kept/.test(D) && /Voice, video and chat are not available on this screen yet\./.test(D), D);
+    check('the page says in words: 1 person, anyone in c/plaza may join, not private, voice on, video on, chat kept, and that video is not here yet (voice is on, chat has its own button)', /People\|1 person\|Who can join\|Anyone in c\/plaza\|Private\|No\./.test(D) && /What it has\|Voice on, video on, chat kept/.test(D) && /Video is not available on this screen yet\./.test(D), D);
     await page.screenshot({ path: path.join(WORK, 'lcl-2-detail.png') });
     const back = await rectOfSel(frame, '[data-cluster-back]');
     await click(page, back, 'All clusters');

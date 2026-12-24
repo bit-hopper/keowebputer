@@ -147,14 +147,14 @@ const COUNTERS = `(() => { if (window.__cc) return; window.__cc = { gum: [], str
     await click(page, await rectOfSel(frame, '.lounge-cluster-card[data-cluster=hush]'), 'the hush card');
     await until(async () => /What it has/.test(await detailWords()), 20000);
     let words = await detailWords();
-    check('a cluster with no voice has no Join call button, and says voice, video and chat are not available here', !(await rectOfButton(frame, 'Join call', '.lounge-cluster-detail')) && /Voice, video and chat are not available on this screen yet/.test(words), words);
+    check('a cluster with no voice has no Join call button, and says voice and video are not available here (chat has its own button)', !(await rectOfButton(frame, 'Join call', '.lounge-cluster-detail')) && /Voice and video are not available on this screen yet/.test(words), words);
     await click(page, await rectOfSel(frame, '[data-cluster-back]'), 'All clusters');
     await until(async () => !!(await rectOfSel(frame, '.lounge-cluster-card[data-cluster=talk]')), 15000);
     await click(page, await rectOfSel(frame, '.lounge-cluster-card[data-cluster=talk]'), 'the talk card');
     await until(async () => /What it has/.test(await detailWords()), 20000);
     const jb = await until(() => rectOfButton(frame, 'Join call', '.lounge-cluster-detail'), 20000);
     words = await detailWords();
-    check('a private cluster with voice, for a member, offers a Join call button, and now says only video and chat are not available', !!jb && /Video and chat are not available on this screen yet/.test(words) && !/Voice, video and chat/.test(words), words);
+    check('a private cluster with voice, for a member, offers a Join call button, and now says only video is not available', !!jb && /Video is not available on this screen yet/.test(words) && !/Voice, video and chat/.test(words), words);
     await page.screenshot({ path: path.join(WORK, 'cu-1-detail.png') });
 
     // ---- the button asks the shell; the shell's panel takes the click that starts the sound --------------------------------------------------------
