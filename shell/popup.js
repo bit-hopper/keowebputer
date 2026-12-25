@@ -161,6 +161,12 @@
     b.addEventListener('click', function () { b.disabled = true; onClick().catch(function (e) { b.disabled = false; console.error('keo popup:', e); }); });
     return b;
   }
+  // A link drawn like the others that does nothing yet (the wallet is not built): it takes no click, says so in its tooltip and to screen
+  // readers, and must not be given a handler until there is something real behind it.
+  function stub(text, hint) {
+    var b = el('button', 'link', text); b.type = 'button'; b.title = hint; b.setAttribute('aria-disabled', 'true');
+    return b;
+  }
   // act: { reconnect(did), cancel(did), chat(did), show() } for the buttons.
   function friendRow(f, now, act) {
     var img = el('img'); img.src = window.keoIdenticon.dataUrl(f.did, 32); img.alt = '';
@@ -219,7 +225,8 @@
         signOut: function () { return open({ what: 'signout' }).then(function () { return refresh(); }); }
       };
       function open(m) { return tell(st.tabId, Object.assign({ keo: 'popup.open' }, m)).then(function (r) { if (!r.ok) throw new Error(r.error); }); }
-      add(body, go('Switch to keo'), friendsSection(st.friends, now, act), link('Connect a new device…', act.connect));
+      // Wallet sits on the right of the same row, and is drawn only here, in the signed-in view: a wallet belongs to an identity.
+      add(body, go('Switch to keo'), friendsSection(st.friends, now, act), add(el('div', 'links'), link('Connect a new device…', act.connect), stub('Wallet', 'Coming soon')));
       var foot = add(el('div', 'foot'), span(null, left > 0 ? 'Session ends in ' + dur(left) : 'Session ended'), link('Sign out', act.signOut));
       return [head(ending ? 'Ends soon' : 'Signed in', ending ? 'warn' : 'good'), body, foot];
     }

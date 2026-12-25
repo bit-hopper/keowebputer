@@ -163,7 +163,7 @@ const until = (P, pred, ms) => waitFor(async () => { const s = await seen(P); re
     check('the other device sees Maya as a connected friend too', !!bs && bs.rows[0].name === 'Maya', bs);
 
     // ---- 3b. the chat icon, and the Connect a new device link
-    check('a connected friend has a Chat icon (named for screen readers) and the popup has the Connect and Sign out links', !!s && s.rows[0].buttons.join() === 'Chat' && s.links.join() === 'Connect a new device…,Sign out', s && { b: s.rows[0].buttons, l: s.links });
+    check('a connected friend has a Chat icon (named for screen readers) and the popup has the Connect, Wallet and Sign out links', !!s && s.rows[0].buttons.join() === 'Chat' && s.links.join() === 'Connect a new device…,Wallet,Sign out', s && { b: s.rows[0].buttons, l: s.links });
     await A.pop.locator('.dev button[aria-label="Chat"]').click();
     const chatOpen = await waitFor(() => A.frame.evaluate((did) => { const w = lively.identity.DMChat && lively.identity.DMChat._windows[did]; return !!(w && w.world()); }, B.did), 20000);
     check('the Chat icon opens the Messages window for that friend in keo', !!chatOpen);
