@@ -190,6 +190,25 @@ const START = Date.now() - HOUR;
     ok('a store that cannot be read: said for that group, nothing is opened', boom.groups[0].state === 'unreachable' && /disk would not open/.test(boom.groups[0].error));
   });
 
+  // A ROOM (a cluster) is a constellation whose genesis names the constellation it belongs to. The report carries that name (read from the log the reader checked)
+  // so the screens can say what each row is; a constellation, and a group that could not be read, carry none.
+  await section('a room says which constellation it belongs to', async () => {
+    const studio = newHost('studio'), den = newHost('den');
+    await take(studio, O, 'genesis', { name: 'studio', host: HOST, policy: { join: 'open' }, parent: 'garden' });
+    await take(studio, A, 'member-join', {});
+    await take(den, O, 'genesis', { name: 'den', host: HOST, policy: { join: 'invite', sealed: true }, parent: 'garden' });
+    await take(den, O, 'member-add', { did: A.did });
+    const md = await ep.makeEpoch({ space: den.cx, epoch: 1, prev: null, reason: 'create', history: false, recipients: sealTo([O.did, A.did]) });
+    await take(den, O, 'epoch', md.body, { copies: md.copies });
+    const dev = await device(A, { hosts: { garden: S.h, studio, den } });
+    const rep = await go(dev, { groups: [{ host: HOST, name: 'garden' }, { host: HOST, name: 'studio' }, { host: HOST, name: 'den' }, { host: HOST, name: 'nothere' }] });
+    ok('a constellation\'s group carries no parent', rep.groups[0].state === 'ok' && !('parent' in rep.groups[0]), rep.groups[0]);
+    ok('a room that is not private says the constellation it is in, and is still "plain"', rep.groups[1].state === 'plain' && rep.groups[1].parent === 'garden', rep.groups[1]);
+    ok('a private room says it too, and its key is opened as any other\'s', rep.groups[2].state === 'ok' && rep.groups[2].parent === 'garden' && eq(rep.groups[2].epochs.map((e) => e.state), ['opened']), rep.groups[2]);
+    ok('a group the host does not hold says no parent (nothing is known of it)', rep.groups[3].state === 'unreachable' && !('parent' in rep.groups[3]), rep.groups[3]);
+    ok('the parent is a plain name and nothing else was added to the group', typeof rep.groups[1].parent === 'string' && eq(Object.keys(rep.groups[1]).sort(), ['epochs', 'host', 'name', 'parent', 'role', 'space', 'state']), Object.keys(rep.groups[1]));
+  });
+
   await section('stopping', async () => {
     let dev = await device(A), n = 0;
     let rep = await go(dev, { live: () => false });

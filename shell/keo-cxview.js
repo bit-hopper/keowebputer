@@ -43,10 +43,11 @@
     give: 'The key is due'
   };
 
-  // What an owner or an admin sees when the log needs a key change (keo-cxwrite.js keychange makes it): why, in words, and for how many.
-  function giveText(due) {
+  // What an owner or an admin sees when the log needs a key change (keo-cxwrite.js keychange makes it): why, in words, and for how many. `thing` is what the row
+  // is, 'constellation' or 'cluster' (see rowFor).
+  function giveText(due, thing) {
     var n = due.people, people = n === 1 ? '1 person' : n + ' people';
-    if (due.reason === 'create') return 'This private constellation has no key yet, so nobody can post. Giving the key makes the first one.';
+    if (due.reason === 'create') return 'This private ' + thing + ' has no key yet, so nobody can post. Giving the key makes the first one.';
     if (due.reason === 'remove') return 'Somebody left, so the key must be made again for the ' + people + ' still in. Nobody can post until it is.';
     return people + (n === 1 ? ' has' : ' have') + ' come in since the last key and cannot read yet. Giving the key lets them read; nobody can post until it is given.';
   }
@@ -54,9 +55,15 @@
 
   // One constellation's state from its group of the report of keo-cxopen.js (or none when it was not read). Order of weight: a copy that waits for the
   // person's passkey (they can act on it) comes before trouble, which comes before a wait on the host.
+  // A ROOM (a cluster) is a constellation of its own on the host with a parent, and the person's list holds both alike, so each row says which it is: `kind` is
+  // 'cluster' or 'constellation' once the log has been read (the log says it), and null for a row that could not be read, where nothing is known (the words
+  // then say constellation, as before). `parent` is the name of the constellation a cluster is in (the same host), or null.
   function rowFor(g, group) {
     var address = g.host + '/c/' + g.name;
-    var row = { address: address, host: g.host, name: g.name, added: g.added || null, state: 'unchecked', label: LABELS.unchecked, text: 'This constellation has not been read yet.', waiting: 0, held: 0, role: null, due: null };
+    var read = !!group && (group.state === 'ok' || group.state === 'plain');
+    var parent = read && typeof group.parent === 'string' ? group.parent : null;
+    var kind = read ? (parent ? 'cluster' : 'constellation') : null, thing = kind === 'cluster' ? 'cluster' : 'constellation';
+    var row = { address: address, host: g.host, name: g.name, added: g.added || null, kind: kind, parent: parent, state: 'unchecked', label: LABELS.unchecked, text: 'This constellation has not been read yet.', waiting: 0, held: 0, role: null, due: null };
     function set(state, text) { row.state = state; row.label = LABELS[state]; row.text = text; return row; }
     if (!group) return row;
     row.role = group.role || null;
@@ -64,7 +71,7 @@
       if (group.notFound) return set('missing', 'The host ' + g.host + ' has no constellation named ' + g.name + '. Check the address with the person who gave it to you.');
       return set('unreachable', typeof group.error === 'string' && group.error ? group.error : 'That host could not be reached.');
     }
-    if (group.state === 'plain') return set('plain', 'This constellation is not private: nothing in it is sealed, so anyone can read it and there is no key to open. Open shows its postcards.');
+    if (group.state === 'plain') return set('plain', 'This ' + thing + ' is not private: nothing in it is sealed, so anyone can read it and there is no key to open. Open shows its postcards.');
     var eps = group.epochs || [], by = {};
     eps.forEach(function (e) { by[e.state] = (by[e.state] || 0) + 1; });
     row.waiting = by.approve || 0;
@@ -72,14 +79,14 @@
     // only an owner or an admin can make the key change the log needs; a copy of one's own that waits for the passkey comes first (a step on needs the key held)
     var mayGive = !!(group.due && (row.role === 'owner' || row.role === 'admin'));
     if (mayGive) row.due = { reason: group.due.reason, people: group.due.people };
-    if (!eps.length) return mayGive ? set('give', giveText(group.due)) : set('nokeys', 'No key has been made for this constellation yet.');
+    if (!eps.length) return mayGive ? set('give', giveText(group.due, thing)) : set('nokeys', 'No key has been made for this ' + thing + ' yet.');
     if (row.waiting) return set('approve', row.waiting === 1 ? '1 key made for you waits here. Approve opens it.' : row.waiting + ' keys made for you wait here. Approve opens them.');
-    if (mayGive) return set('give', giveText(group.due));
+    if (mayGive) return set('give', giveText(group.due, thing));
     var bad = eps.filter(function (e) { return TROUBLE[e.state]; })[0];
-    if (bad) return set('trouble', bad.text || 'A key of this constellation could not be opened.');
+    if (bad) return set('trouble', bad.text || 'A key of this ' + thing + ' could not be opened.');
     var wait = eps.filter(function (e) { return e.state === 'wait' || e.state === 'blocked'; })[0];
-    if (wait) return set('wait', wait.text || 'A key of this constellation is not ready yet.');
-    if (!row.held) return set('notin', 'No key of this constellation was made for you, so what is posted in it cannot be read here.');
+    if (wait) return set('wait', wait.text || 'A key of this ' + thing + ' is not ready yet.');
+    if (!row.held) return set('notin', 'No key of this ' + thing + ' was made for you, so what is posted in it cannot be read here.');
     var notin = by['not-in'] || 0;
     return set('open', notin ? 'The keys made for you are open on this device. ' + notin + (notin === 1 ? ' change was' : ' changes were') + ' not made for you.' : 'The keys made for you are open on this device.');
   }
@@ -97,11 +104,14 @@
     };
   }
 
-  // The notice a person sees when keys wait: how many constellations and a sentence. null when nothing waits.
+  // The notice a person sees when keys wait: how many and a sentence. null when nothing waits. A cluster's key is said to be a cluster's: only constellations
+  // read "constellation key", only clusters "cluster key", and a mix "constellation and cluster key".
   function noticeFrom(rows) {
-    var n = (rows || []).filter(function (r) { return r.state === 'approve'; }).length;
+    var waiting = (rows || []).filter(function (r) { return r.state === 'approve'; }), n = waiting.length;
     if (!n) return null;
-    return { waiting: n, text: n === 1 ? '1 constellation key needs your approval' : n + ' constellation keys need your approval' };
+    var clusters = waiting.filter(function (r) { return r.kind === 'cluster'; }).length;
+    var noun = clusters === 0 ? 'constellation' : clusters === n ? 'cluster' : 'constellation and cluster';
+    return { waiting: n, text: n === 1 ? '1 ' + noun + ' key needs your approval' : n + ' ' + noun + ' keys need your approval' };
   }
 
   // What an approval did, from the report keo-cxopen.js made when it opened keys: counts and the sentences of what did not open (at most four, no

@@ -32,6 +32,9 @@
 //     by invitation, sealed; private, anyone may ask: open, sealed); Enter in the name field creates; the new row reads "Keys open" with "Add a friend" and no "Give the
 //     key"; "Add a friend" lists the friends the person added, in the window; choosing one asks the shell's question naming the friend, and adding makes the row read "The
 //     key is due" with "Give the key", which gives out the key (the friend's copy opens, in Node, to the key the page holds); Join of an open constellation Node made.
+//   - CLUSTERS (phase 9): a cluster of a plain constellation and a private one are made through the shell (cx.makeroom); the host's own summary names the parent of
+//     each; the list draws each as a cluster (a card mark, a line "Cluster in <constellation>" on the row of the name and the address, in no accent or state colour,
+//     sentences that say cluster), with the same states, groups and buttons as a constellation, and the constellations beside them as before; the search finds one.
 // NOT covered: a real authenticator (a virtual one shows no prompt timing), a host on a real network or over TLS, the desktop app, a headed run, a list long enough to
 // scroll, the toast's going away by itself after thirty seconds.
 // Needs a package whose kernel files hold the DOM LocalConstellations and the cx* methods (cxLookup too) of LocalIdentity, and the shell files with `cx.lookup`.
@@ -98,7 +101,9 @@ const readWin = (frame) => frame.evaluate((src) => {
   const cs = (n, k) => (n ? getComputedStyle(n)[k] : null);
   const txt = (n) => (n ? n.textContent.trim() : null);
   const content = q('.lcx-content');
-  const cards = qa('[data-lcx=row]').map((c) => { const st = c.querySelector('[data-lcx=state]'); return { address: c.getAttribute('data-address'), name: txt(c.querySelector('[data-lcx=name]')), state: txt(st).replace(/^[a-z_]+(?=[A-Z])/, ''), color: cs(st, 'color'), sentence: txt(c.querySelector('[data-lcx=sentence]')), actions: Array.from(c.querySelectorAll('.lcx-actions button')).map((b) => b.getAttribute('data-lcx')), box: box(c) }; });
+  const cards = qa('[data-lcx=row]').map((c) => { const st = c.querySelector('[data-lcx=state]'), kn = c.querySelector('[data-lcx=kind]'); return { address: c.getAttribute('data-address'), name: txt(c.querySelector('[data-lcx=name]')), state: txt(st).replace(/^[a-z_]+(?=[A-Z])/, ''), color: cs(st, 'color'), sentence: txt(c.querySelector('[data-lcx=sentence]')), actions: Array.from(c.querySelectorAll('.lcx-actions button')).map((b) => b.getAttribute('data-lcx')), box: box(c),
+    // what kind of thing the card says it is: the card's own mark, the line naming the constellation a cluster is in (none on a constellation), and where the head's three parts lie
+    kind: c.getAttribute('data-kind'), chip: kn ? txt(kn).replace(/^[a-z_]+(?=[A-Z])/, '') : null, chipBox: box(kn), nameBox: box(c.querySelector('[data-lcx=name]')), addrBox: box(c.querySelector('.lcx-card-addr')) }; });
   const sections = []; let cur = null;
   Array.from(content.children).forEach((k) => { if (k.classList.contains('lcx-sec')) { cur = { title: txt(k.querySelector('[data-lcx=section-title]')), count: txt(k.querySelector('[data-lcx=section-count]')), rows: [], box: box(k), hasApprove: !!k.querySelector('[data-lcx=approve]') }; sections.push(cur); } else if (k.getAttribute('data-lcx') === 'row' && cur) cur.rows.push(k.getAttribute('data-address')); });
   const tab = (n) => { const b = q(L(n)); return b ? { box: box(b), on: b.classList.contains('active'), disabled: b.getAttribute('aria-disabled') === 'true', bg: cs(b, 'backgroundImage'), opacity: cs(b, 'opacity'), color: cs(b, 'color'), text: txt(b) } : null; };
@@ -673,6 +678,76 @@ const purple = /rgb\(103, ?58, ?183\)/, pink = /rgb\(204, ?0, ?87\)/;
       check('the window is on the screen and nothing it drew is wider than it', w.winNodeBox.y >= 0 && w.winNodeBox.b <= 1000 && w.cards.every((c) => c.box.r <= w.contentBox.r + 0.5), [w.winNodeBox]);
       await page.screenshot({ path: path.join(WORK, 'cxs-16-after.png') });
       check('nothing in phase 8 went outside the package and the hosts', outside.length === 0, outside.slice(0, 5));
+    }
+
+    // A CLUSTER (a room of a constellation) is a constellation on the host with a parent, and the person's list holds it like any other. The list must say which it is:
+    // the host has always said so (its summary names the parent); this phase is about the window not dropping that on the way.
+    phase = '9 a cluster is listed as a cluster, and names the constellation it is in';
+    {
+      let before9 = { posts: pagePosts };
+      const mk1 = keoCall(frame, 'cx.makeroom', { parent: A('lawn'), name: 'studio', join: 'open' });
+      q = await answer(true); const m1r = await mk1;
+      check('(setup) a cluster "studio" is made in the plain constellation lawn, through the shell\'s question', m1r.ok && m1r.r.address === A('studio') && m1r.r.parent === A('lawn') && m1r.r.sealed === false && /^Make the room /.test(q.title), [m1r, q.title]);
+      const mk2 = keoCall(frame, 'cx.makeroom', { parent: A('club'), name: 'den', join: 'invite' });
+      q = await answer(true); const m2r = await mk2;
+      check('(setup) a private cluster "den" is made in the private constellation club, and its first key is made', m2r.ok && m2r.r.address === A('den') && m2r.r.sealed === true && m2r.r.keyed === true, m2r);
+      const sums = {};
+      for (const n of ['lawn', 'club', 'studio', 'den']) sums[n] = await (await fetch(origin + '/c/' + n)).json();
+      check('the HOST tells a cluster from a constellation: its summary of a cluster names the constellation it is in, and a constellation names none', sums.studio.parent === 'lawn' && sums.den.parent === 'club' && sums.lawn.parent === undefined && sums.club.parent === undefined, [sums.studio.parent, sums.den.parent, sums.lawn.parent, sums.club.parent]);
+      check('the page made the two clusters with its own events only (a genesis for the plain one; a genesis and a key for the private one)', pagePosts - before9.posts === 3, pagePosts - before9.posts);
+
+      await clickSel(page, frame, L('tab-list'));
+      w = await until(async () => { const r = await readWin(frame); return r && r.view === 'list' && ['studio', 'den', 'lawn', 'club'].every((n) => r.cards.some((x) => x.address === A(n) && x.state)) ? r : null; }, 45000);
+      const by = (n) => (w && w.cards.find((x) => x.address === A(n))) || {};
+      const sSt = by('studio'), sDn = by('den'), sLw = by('lawn'), sCb = by('club');
+      check('the two clusters are on the list, each drawn as a cluster, and the constellations beside them are not', !!w && sSt.kind === 'cluster' && sDn.kind === 'cluster' && sLw.kind === 'constellation' && sCb.kind === 'constellation', w && w.cards.map((r) => [r.address, r.kind]));
+      check('a cluster\'s card names the constellation it is in ("Cluster in lawn", "Cluster in club"); a constellation\'s card has no such line', sSt.chip === 'Cluster in lawn' && sDn.chip === 'Cluster in club' && sLw.chip === null && sCb.chip === null, [sSt.chip, sDn.chip, sLw.chip, sCb.chip]);
+      check('the sentences under a cluster speak of a cluster and never of a constellation (not private; private with its keys open); a constellation\'s still say constellation', /^This cluster is not private/.test(sSt.sentence || '') && !/constellation/i.test(sSt.sentence || '') && /^The keys made for you are open on this device/.test(sDn.sentence || '') && !/constellation/i.test(sDn.sentence || '') && /^This constellation is not private/.test(sLw.sentence || ''), [sSt.sentence, sDn.sentence, sLw.sentence]);
+      check('a cluster has the same state words and groups as any other row: "Not private" for the plain one and "Keys open" for the private one', sSt.state === 'Not private' && sDn.state === 'Keys open' && w.sections.some((s) => s.title === 'Not private' && s.rows.indexOf(A('studio')) >= 0) && w.sections.some((s) => s.title === 'Open' && s.rows.indexOf(A('den')) >= 0), w && [sSt.state, sDn.state, w.sections.map((s) => [s.title, s.rows])]);
+      check('a cluster of a constellation the person owns offers the same buttons as a constellation (Open, Listing, Add a friend, Remove)', ['lounge', 'listing', 'invite', 'remove'].every((a) => sSt.actions.indexOf(a) >= 0 && sDn.actions.indexOf(a) >= 0), [sSt.actions, sDn.actions]);
+      check('the line naming the constellation lies inside the card on the row of the name and the address, clear of both', [sSt, sDn].every((c) => !!c.chipBox && c.chipBox.x >= c.box.x && c.chipBox.r <= c.box.r + 0.5 && c.chipBox.w > 20 && c.chipBox.h > 8 && (c.chipBox.r <= c.nameBox.x + 0.5 || c.chipBox.x >= c.nameBox.r - 0.5 || c.chipBox.b <= c.nameBox.y + 0.5 || c.chipBox.y >= c.nameBox.b - 0.5) && (c.chipBox.r <= c.addrBox.x + 0.5 || c.chipBox.x >= c.addrBox.r - 0.5 || c.chipBox.b <= c.addrBox.y + 0.5 || c.chipBox.y >= c.addrBox.b - 0.5)), [sSt.chipBox, sSt.nameBox, sSt.addrBox]);
+      const kindColor = await frame.evaluate(([src, addr]) => { const w2 = (new Function('return ' + src))(); const c = w2.targetMorph.renderContext().shapeNode.querySelector('[data-lcx=row][data-address="' + addr + '"] [data-lcx=kind]'); return c ? getComputedStyle(c).color : null; }, [WIN, A('studio')]);
+      check('the line is not drawn in the accent (pink or purple) and is not one of the state colours: a kind is not a state', !!kindColor && !pink.test(kindColor) && !purple.test(kindColor) && w.cards.every((r) => r.color !== kindColor), [kindColor, w.cards.map((r) => r.color)]);
+      // one picture of each cluster's card with its neighbours, scrolled to the top of the pane so the presence panel does not lie over it
+      for (const n of ['den', 'studio']) {
+        await frame.evaluate(([src, addr]) => { const w2 = (new Function('return ' + src))(); const c = w2.targetMorph.renderContext().shapeNode.querySelector('[data-lcx=row][data-address="' + addr + '"]'); if (c) c.scrollIntoView({ block: 'start' }); }, [WIN, A(n)]);
+        await sleep(300);
+        await page.screenshot({ path: path.join(WORK, 'cxs-17-cluster-' + n + '.png') });
+      }
+
+      // the search of the list works on a cluster as on anything else
+      await typeInto(page, frame, L('search'), 'studio');
+      w = await until(async () => { const r = await readWin(frame); return r && r.cards.length === 1 ? r : null; }, 8000);
+      check('the search box still finds a cluster by its name (one card, the cluster)', !!w && w.cards.length === 1 && w.cards[0].address === A('studio') && w.cards[0].kind === 'cluster', w && w.cards.map((r) => r.address));
+      await typeInto(page, frame, L('search'), '');
+
+      // keys that WAIT in a cluster: a private cluster of the private constellation vault (the person is in vault) with the first key sealed to the person, made in Node;
+      // then the same for a private constellation of its own. Put on the page's list the way any code in a world could (the shell asks its question each time).
+      await post('vcl', O, 'genesis', { name: 'vcl', host: H.host, policy: { join: 'invite', sealed: true }, parent: 'vault' });
+      await post('vcl', O, 'member-add', { did: Q.did });
+      const mv = await ep.makeEpoch({ space: cxOf.vcl, epoch: 1, prev: null, reason: 'create', history: false, recipients: sealTo([O.did, Q.did]) });
+      await post('vcl', O, 'epoch', mv.body, mv.copies);
+      await post('wcx', O, 'genesis', { name: 'wcx', host: H.host, policy: { join: 'invite', sealed: true } });
+      await post('wcx', O, 'member-add', { did: Q.did });
+      const mw = await ep.makeEpoch({ space: cxOf.wcx, epoch: 1, prev: null, reason: 'create', history: false, recipients: sealTo([O.did, Q.did]) });
+      await post('wcx', O, 'epoch', mw.body, mw.copies);
+      const waitingNow = async () => { const r = await readWin(frame); return r && r.sections.some((s) => s.title === 'Needs your approval') ? r : null; };
+      await clickSel(page, frame, L('tab-list'));
+      let wc = await until(waitingNow, 1500);
+      check('(setup) nothing waits before the two are put on the list', !wc, wc && wc.sections.map((s) => s.title));
+      for (const n of ['vcl']) { const pending = keoCall(frame, 'cx.add', { address: A(n) }); await answer(true); const r = await pending; if (!r.ok) throw new Error('cx.add ' + n + ': ' + r.e); }
+      await clickSel(page, frame, L('tab-list'));
+      wc = await until(async () => { const r = await waitingNow(); return r && r.cards.find((x) => x.address === A('vcl') && x.state === 'Waiting for your approval') ? r : null; }, 40000);
+      const wsec = wc && wc.sections.find((s) => s.title === 'Needs your approval');
+      check('a cluster whose key waits reads "Waiting for your approval" and the group counts it as a cluster ("· 1 cluster"), and Approve says in how many', !!wc && wsec.rows.join() === A('vcl') && wsec.count === '· 1 cluster' && /^Approve opens 1 key made for you, in 1 cluster\. Your passkey is asked once\.$/.test(wc.approveWhat || ''), wc && [wsec, wc.approveWhat]);
+      for (const n of ['wcx']) { const pending = keoCall(frame, 'cx.add', { address: A(n) }); await answer(true); const r = await pending; if (!r.ok) throw new Error('cx.add ' + n + ': ' + r.e); }
+      await clickSel(page, frame, L('tab-list'));
+      wc = await until(async () => { const r = await waitingNow(); return r && r.cards.find((x) => x.address === A('wcx') && x.state === 'Waiting for your approval') ? r : null; }, 40000);
+      const wsec2 = wc && wc.sections.find((s) => s.title === 'Needs your approval');
+      check('with a constellation waiting too, the group and the line say both ("· 1 constellation and 1 cluster"), not one word for the two', !!wc && wsec2.rows.length === 2 && wsec2.count === '· 1 constellation and 1 cluster' && /^Approve opens 2 keys made for you, in 1 constellation and 1 cluster\./.test(wc.approveWhat || ''), wc && [wsec2, wc.approveWhat]);
+      check('the waiting cluster\'s own card still says cluster, in its sentence and in its mark', (() => { const c = wc && wc.cards.find((x) => x.address === A('vcl')); return !!c && c.kind === 'cluster' && c.chip === 'Cluster in vault'; })(), wc && wc.cards.map((x) => [x.address, x.kind, x.chip]));
+      await page.screenshot({ path: path.join(WORK, 'cxs-18-waiting.png') });
+      check('nothing in phase 9 went outside the package and the hosts', outside.length === 0, outside.slice(0, 5));
     }
 
     note((notRun ? notRun + ' check(s) NOT RUN because the package lacks the MenuBarEntry change; ' : 'every check ran (the package has the MenuBarEntry change); ') + 'screenshots are in ' + WORK);

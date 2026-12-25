@@ -39,9 +39,10 @@
   //                  comes out as state 'approve'. Still works out the keys that follow from one held (`reach`), which needs no secret.
   //   describe(err, o) the sentence for a copy that would not open; defaults to keo-cxready.js describeOpenFault.
   // }
-  // -> { groups: [{ host, name, state, space?, role?, due?, error?, epochs: [{ epoch, state, how?, kind?, text? }] }], stopped: boolean }
+  // -> { groups: [{ host, name, state, space?, role?, parent?, due?, error?, epochs: [{ epoch, state, how?, kind?, text? }] }], stopped: boolean }
   //    `role` is the person's own place in the group's log ('owner', 'admin', 'member' or null); `due` is { reason, people } when the log needs a key change
-  //    (it is for an owner or an admin to make: keo-cxwrite.js), with `people` how many it is for.
+  //    (it is for an owner or an admin to make: keo-cxwrite.js), with `people` how many it is for. `parent` is there only for a ROOM (a cluster): the name of the
+  //    constellation, on the same host, that it belongs to.
   // Group states: 'ok' (read), 'plain' (not sealed: no keys), 'unreachable' (could not be read, `error` says why; `notFound` when the host has no such group).
   // Epoch states: 'approve' (dry run only: a copy waits for the person's passkey), 'held' (this device had it), 'opened' (copy opened), 'reached' (worked out from the key before), 'not-in' (not made for this person),
   // 'blocked' (waits on an earlier key change that did not open), and for a copy that did not open the kinds of describeOpenFault: 'fault', 'wait',
@@ -58,6 +59,9 @@
       catch (e) { out.state = 'unreachable'; out.error = sentence(e, 'That group could not be read.'); if (e && e.notFound) out.notFound = true; continue; }
       var reader = got.reader, info = reader.info();
       out.space = info.cx;
+      // A ROOM (a cluster) names the constellation of the same host it belongs to. That is read from the log as keo-cxlog.js checked it, never from the host's own
+      // summary, and it is only handed on so the screens can say what each thing is: the list must not show a cluster as if it were a constellation.
+      if (typeof info.parent === 'string') out.parent = info.parent;
       // what the person is here, and whether a key change is due: the owner or an admin is the one who can make it (keo-cxwrite.js keychange); anybody else only waits
       var mine = info.members && info.members[o.did];
       out.role = mine ? mine.role : null;
