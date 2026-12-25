@@ -23,8 +23,8 @@
 // (a reader needs both to check the binding with no call to the host). The simplest thing that follows the other stores (keo-profile.js); not
 // a design for many hosts. A record has NO expiry (version 1 had one and stopped verifying a week after the claim; version 2, 2026-12-03, has
 // none): what the host says NOW is asked of the host, live, and a kept record is only what the host said at its `time`.
-// The same record also keeps, per address, the page last PUBLISHED there (`published`: number, time, the manifest's digest, whether the host went live and when).
-// It is written BEFORE anything is sent, so a send that was cut off can be carried on with the same manifest and number; it is dropped with the name (leave,
+// The same record also keeps, per address, the page last PUBLISHED there (`published`: version, time, the manifest's digest, whether the host went live and when).
+// It is written BEFORE anything is sent, so a send that was cut off can be carried on with the same manifest and version; it is dropped with the name (leave,
 // move, forget). It holds no value of the profile, only the digest.
 //
 // LEAVING a name is the same statement with another purpose (keo-host-release), sent to /handles/release; the host's answer must say
@@ -1031,17 +1031,17 @@
   }
 
   // ---- PUBLISHING THE PERSON'S PAGE to a host that holds their name (keo-server lib/publish.js; shell/keo-manifest.js decides what a manifest may hold).
-  //      `publishPlan` reads what this device keeps (the profile with its who-sees choices, the badges) and the number the host holds now, and builds the manifest: no
+  //      `publishPlan` reads what this device keeps (the profile with its who-sees choices, the badges) and the version the host holds now, and builds the manifest: no
   //      question, no passkey, nothing sent but two plain GETs. The shell shows the plan to the person (shell.js `host.publish`). `publish` then sends exactly THAT plan:
   //      ONE signed statement (hello keys exactly v, purpose, aud, nonce, time, did, bundle, name, manifest; this device's key and a certificate that names THIS host:
   //      one passkey prompt, none while the session holds one), then the bytes of the pictures the host does not hold, in chunks of at most 256 KiB under the upload
   //      ticket the host answers with, each at the offset the host says it has reached. The host signs nothing it says, so every answer is read strictly against what
   //      was asked, and when the host says the page is live a second plain GET must show the manifest that was sent (`confirmed`).
   //
-  //      THE NUMBER (`seq`) and the unfinished send are kept in the sealed record, `published[name@host] = { seq, time, digest, live, at }`: the number of the last
-  //      manifest this device sent, its time and digest, and whether the host said it was live. The next number is the larger of that and the host's own, plus one, so
+  //      THE VERSION (`seq`) and the unfinished send are kept in the sealed record, `published[name@host] = { seq, time, digest, live, at }`: the version of the last
+  //      manifest this device sent, its time and digest, and whether the host said it was live. The next version is the larger of that and the host's own, plus one, so
   //      a second device or a restored identity carries on from the host. A send that did not finish is carried on only when the profile is unchanged: the host
-  //      resumes only the SAME manifest (the same bytes, its time included), so the same seq and time are used again; a changed profile is a new number and the host
+  //      resumes only the SAME manifest (the same bytes, its time included), so the same seq and time are used again; a changed profile is a new version and the host
   //      drops what came for the old one.
   //      WHAT IT MUST NOT BE USED FOR: a plan is issued here and only here (the world is given words and counts, never a manifest, a key, a ticket or a statement), and a
   //      plan that this file did not issue is refused. It does not publish the home theme (no who-sees choice exists for it, so the manifest leaves it out).
@@ -1071,7 +1071,7 @@
   function hostWords(r) { return r && r.body && typeof r.body.error === 'string' && r.body.error ? r.body.error : null; }
 
   // args: { address (name@host as `records` lists it) } -> a plan (issued here; see above): { address, host, name, did, seq, time, digest, resume (a send left unfinished is
-  // carried on), replaces (the number the host serves now, or null), count (items), summary, privateCount, pieceBytes }.
+  // carried on), replaces (the version the host serves now, or null), count (items), summary, privateCount, pieceBytes }.
   async function publishPlan(args) {
     var s = await signedIn(), a = addressOf(args), M = root.keoManifest;
     if (!M || !root.keoProfile || !root.keoBadges) throw fail('Publishing is not available in this build.');
@@ -1093,7 +1093,7 @@
     }
     if (!built) {
       var next;
-      try { next = M.nextSeq(Math.max(held ? held.seq : 0, servedSeq)); } catch (e) { throw fail('The numbers of this page have run out.'); }
+      try { next = M.nextSeq(Math.max(held ? held.seq : 0, servedSeq)); } catch (e) { throw fail('The versions of this page have run out.'); }
       built = make(next);
     }
     var m = built.manifest, sum = { fields: [], links: 0, accounts: 0, orbit: false, picture: 0, banner: 0, badges: 0 };
@@ -1136,7 +1136,7 @@
   }
 
   // What this device keeps about the page at each name it holds, for the webIDs window (no network, no question, no passkey; signed in only):
-  //   [{ address, host, name, seq, live, at, confirmed, sending }]   one per name, in address order. `seq` is the number of the last page THIS DEVICE sent there (null when
+  //   [{ address, host, name, seq, live, at, confirmed, sending }]   one per name, in address order. `seq` is the version of the last page THIS DEVICE sent there (null when
   //   it never sent one), `live` whether the host said it went live (false: a send was cut short and pressing Publish carries on), `at` when it was sent, `confirmed` whether a second
   //   plain read showed the page that was sent (true or false; null for a record made before this was kept), `sending` the progress of a send going on now (see `sending`) or null.
   // WHAT IT MUST NOT BE USED FOR: saying what a host serves now. Another device may have sent a newer page since; only a read of the host says that.
@@ -1233,7 +1233,7 @@
     if (got !== undefined) {
       if (got && got.seq > plan.seq) confirmed = false;           // somebody (another device) published a newer one meanwhile
       else if (got && got.seq === plan.seq && kd.canonicalJson(got.statement.msg.hello.manifest) === kd.canonicalJson(built.manifest)) { confirmed = true; live = true; }
-      else if (live) throw fail('The host said it published number ' + plan.seq + ', but what it serves now is not that.');
+      else if (live) throw fail('The host said it published version ' + plan.seq + ', but what it serves now is not that.');
     }
     if (!live) throw fail('The host did not say that the page is live.' + again);
     await remember(true, confirmed);

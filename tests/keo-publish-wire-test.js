@@ -4,11 +4,11 @@
 //
 // What it shows: the files are in the package and load in order; with nobody signed in, with an address that is no good and for a name this device holds no record of, the op is
 // refused in words with no question and nothing sent; the question names the host and the page, lists what goes public by kind and never a value, says how many items are not set to
-// Anyone, which number this is and what it replaces, and a "No" sends nothing; a page with nothing public is sent as an empty page; a first publish with a picture and a banner
+// Anyone, which version this is and what it replaces, and a "No" sends nothing; a page with nothing public is sent as an empty page; a first publish with a picture and a banner
 // (the banner in two chunks) goes through as ONE signed statement whose hello has exactly the nine keys, then the pieces under the ticket at the offsets the host reports, and the host
 // serves the manifest and the bytes; a bio edit resends no picture; a chunk whose answer is lost and one that never arrives are asked again at the same offset; a lost answer to the
-// LAST chunk is settled by a plain read; a send cut off for good is carried on by the next press from where the host stopped, with the same number, while a changed profile is a new
-// number sent from the start; the quota refusal comes in the host's words with no chunk sent and the same page goes through after more room; the number is the host's own when this
+// LAST chunk is settled by a plain read; a send cut off for good is carried on by the next press from where the host stopped, with the same version, while a changed profile is a new
+// version sent from the start; the quota refusal comes in the host's words with no chunk sent and the same page goes through after more room; the version is the host's own when this
 // device lost its record; the host's wrong answers (the browser rewrites them: every kind a host may get wrong) are refused in words; the passkey is asked as the question says; a
 // leave drops what was kept; a host that now shows another key is refused with nothing sent; nothing the world is told holds a DID, a ticket or a key.
 // NOT shown: a real authenticator, TLS or a real host name, a real cut connection (the cuts are made by the test's request interception), a host that restarts in the middle of a
@@ -179,23 +179,23 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
     {
       m0 = mark(); const s0 = await signCount();
       const out = await pub(false);
-      check('the question names the page and the host, says it takes the place of nothing and that the page has nothing in it', out.q.title === 'Publish your page at ' + ADDR + '?' && out.q.yes === 'Publish' && /nothing in it/.test(out.q.text) && /number 1\./.test(out.q.text) && !/takes the place/.test(out.q.text) && /Your webputer asked for this/.test(out.q.text) && new RegExp(H.host.replace(/\./g, '\\.')).test(out.q.text), out.q);
+      check('the question names the page and the host, says it takes the place of nothing and that the page has nothing in it', out.q.title === 'Publish your page at ' + ADDR + '?' && out.q.yes === 'Publish' && /nothing in it/.test(out.q.text) && /version 1\./.test(out.q.text) && !/takes the place/.test(out.q.text) && /Your webputer asked for this/.test(out.q.text) && new RegExp(H.host.replace(/\./g, '\\.')).test(out.q.text), out.q);
       check('a "No" refuses in words and nothing was posted, the passkey was not asked and the host serves nothing', out.r.ok === false && /Not published: it was not confirmed/.test(out.r.e) && posts(m0).length === 0 && (await signCount()) === s0 && (await served()).status === 404, [out.r, posts(m0)]);
       check('...the plan wrote nothing to the kept record', (await keptRec(ADDR)).entry === null);
       check('...it read the host\'s page once (a plain GET) and nothing else', eq(since(m0).map((w) => w.method), ['GET']), since(m0));
       await sleep(noWait);
       m0 = mark();
       const yes = await pub(true);
-      check('a "Yes" publishes the empty page: the answer has exactly the agreed members and says live, confirmed, number 1, nothing sent', yes.r.ok && eq(Object.keys(yes.r.r).sort(), ANSWER_KEYS) && eq(yes.r.r, { address: ADDR, seq: 1, live: true, same: false, items: 0, left: 0, sent: { pieces: 0, bytes: 0 }, confirmed: true }), yes.r);
+      check('a "Yes" publishes the empty page: the answer has exactly the agreed members and says live, confirmed, version 1, nothing sent', yes.r.ok && eq(Object.keys(yes.r.r).sort(), ANSWER_KEYS) && eq(yes.r.r, { address: ADDR, seq: 1, live: true, same: false, items: 0, left: 0, sent: { pieces: 0, bytes: 0 }, confirmed: true }), yes.r);
       check('...the wire is a read, ONE signed POST of the manifest and a read to confirm', eq(since(m0).map((w) => w.method), ['GET', 'POST', 'GET']) && since(m0).every((w) => !w.cookie), since(m0));
       const g = await served();
       const hello = g.j && g.j.statement && g.j.statement.msg && g.j.statement.msg.hello;
-      check('the host serves number 1', g.status === 200 && g.j.seq === 1 && hello && hello.manifest.items.length === 0, g);
+      check('the host serves version 1', g.status === 200 && g.j.seq === 1 && hello && hello.manifest.items.length === 0, g);
       check('the statement\'s hello has EXACTLY the nine keys, the purpose, this host\'s origin, this name and this identity', hello && eq(Object.keys(hello).sort(), HELLO_KEYS) && hello.purpose === 'keo-publish-manifest' && hello.aud === origin && hello.name === 'maya' && hello.did === made.did, hello && Object.keys(hello));
       check('...and the manifest in it passes the manifest file\'s own check', (() => { try { return M.check(hello.manifest).seq === 1; } catch (e) { return false; } })());
       check('the passkey was not asked (the session already held this host\'s certificate from the claim)', (await signCount()) === s0, [s0, await signCount()]);
       const kept = await keptRec(ADDR);
-      check('the kept record says number 1, live, with the manifest\'s digest', kept.entry && kept.entry.seq === 1 && kept.entry.live === true && kept.entry.digest === M.digest(hello.manifest) && kept.entry.time === hello.manifest.time, kept);
+      check('the kept record says version 1, live, with the manifest\'s digest', kept.entry && kept.entry.seq === 1 && kept.entry.live === true && kept.entry.digest === M.digest(hello.manifest) && kept.entry.time === hello.manifest.time, kept);
     }
 
     // ---- a first page with a picture, a banner (two chunks) and a badge ------------------------------------------------------------------------
@@ -211,11 +211,11 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       const out = await pub(true);
       const t = out.q.text;
       check('the question lists what goes public by kind and size: your name, your bio, 1 link, your picture, your banner and 1 badge', /your name, your bio, 1 link, your picture, your banner and 1 badge\./.test(t), t);
-      check('...it names where it will be read, that it cannot be taken back, how many items are not set to Anyone (pronouns and one badge), which number this is and what it replaces', new RegExp(H.host.replace(/\./g, '\\.') + '/@maya').test(t) && /cannot be taken back/.test(t) && /2 other items are not set to Anyone, so they are not sent/.test(t) && /number 2 and takes the place of number 1/.test(t), t);
+      check('...it names where it will be read, that it cannot be taken back, how many items are not set to Anyone (pronouns and one badge), which version this is and what it replaces', new RegExp(H.host.replace(/\./g, '\\.') + '/@maya').test(t) && /cannot be taken back/.test(t) && /2 other items are not set to Anyone, so they are not sent/.test(t) && /version 2 and takes the place of version 1/.test(t), t);
       check('...it says the pictures follow in pieces, and how often the passkey is asked', new RegExp('picture and banner \\(' + Math.ceil((PIC_SIZE + BANNER_SIZE) / 1024) + ' KB\\) are sent after the page, in pieces').test(t) && /at most once \(twice if your identity has quantum-safe keys\)/.test(t), t);
       check('...and it holds NO value: not the name, the bio, the link or the pronouns', !/Maya R|First bio|example\.org\/maya|she\/her|Oakland Public|Warriors/.test(t), t);
       const a = out.r;
-      check('the answer: number 2, live, confirmed, 6 items, 2 not sent, both pieces sent in full', a.ok && eq(Object.keys(a.r).sort(), ANSWER_KEYS) && eq(a.r, { address: ADDR, seq: 2, live: true, same: false, items: 6, left: 2, sent: { pieces: 2, bytes: PIC_SIZE + BANNER_SIZE }, confirmed: true }), a);
+      check('the answer: version 2, live, confirmed, 6 items, 2 not sent, both pieces sent in full', a.ok && eq(Object.keys(a.r).sort(), ANSWER_KEYS) && eq(a.r, { address: ADDR, seq: 2, live: true, same: false, items: 6, left: 2, sent: { pieces: 2, bytes: PIC_SIZE + BANNER_SIZE }, confirmed: true }), a);
       const mine = since(m0);
       const ck = chunks(m0);
       check('the wire: a read, one POST of the manifest, three chunk POSTs (the picture, the banner in two), a read to confirm', eq(mine.map((w) => w.method + ':' + (/\/pieces\//.test(w.path) ? 'piece' : 'manifest')), ['GET:manifest', 'POST:manifest', 'POST:piece', 'POST:piece', 'POST:piece', 'GET:manifest']), mine);
@@ -226,7 +226,7 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       check('the passkey was asked as the question says (once, or twice with quantum-safe keys)', n1 >= 1 && n1 <= 2, n1);
       const g = await served();
       const items = g.j.statement.msg.hello.manifest.items;
-      check('the host serves number 2 with the six items in the manifest\'s order', g.j.seq === 2 && eq(items.map((i) => i.kind), ['field', 'field', 'field', 'picture', 'banner', 'badge']), items.map((i) => i.kind));
+      check('the host serves version 2 with the six items in the manifest\'s order', g.j.seq === 2 && eq(items.map((i) => i.kind), ['field', 'field', 'field', 'picture', 'banner', 'badge']), items.map((i) => i.kind));
       const pa = await pieceOf(crypto.createHash('sha256').update(PIC_A).digest('hex')), pb = await pieceOf(crypto.createHash('sha256').update(BANNER_A).digest('hex'));
       check('the host serves both pieces, byte for byte, as png', pa.status === 200 && pa.bytes.equals(PIC_A) && pb.status === 200 && pb.bytes.equals(BANNER_A) && /image\/png/.test(pa.type), [pa.status, pb.status, pa.type]);
       check('the private badge and the private pronouns are NOT in what the host serves', !JSON.stringify(g.j).includes('Warriors') && !JSON.stringify(g.j).includes('she/her'));
@@ -238,8 +238,8 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       r = await setProfile({ bio: 'Second bio of Maya' });
       m0 = mark();
       const out = await pub(true);
-      check('the question says number 3 and what it replaces', /number 3 and takes the place of number 2/.test(out.q.text), out.q.text);
-      check('the answer: number 3, nothing sent in pieces, confirmed', out.r.ok && out.r.r.seq === 3 && eq(out.r.r.sent, { pieces: 0, bytes: 0 }) && out.r.r.confirmed === true, out.r);
+      check('the question says version 3 and what it replaces', /version 3 and takes the place of version 2/.test(out.q.text), out.q.text);
+      check('the answer: version 3, nothing sent in pieces, confirmed', out.r.ok && out.r.r.seq === 3 && eq(out.r.r.sent, { pieces: 0, bytes: 0 }) && out.r.r.confirmed === true, out.r);
       check('the wire has NO chunk POST: one POST, the manifest', posts(m0).length === 1 && chunks(m0).length === 0, since(m0));
       const g = await served();
       check('the host serves the new bio and still holds both pictures', g.j.seq === 3 && JSON.stringify(g.j).includes('Second bio') && (await pieceOf(sha256hex(PIC_A))).status === 200 && (await pieceOf(sha256hex(BANNER_A))).status === 200);
@@ -260,8 +260,8 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
         out.seqs = [plan.seq, p2.seq];
         return out;
       }, ADDR);
-      check('the first send of a plan is number 4', res.first.seq === 4 && res.first.same === false && res.first.live === true, res.first);
-      check('sending the SAME plan again (same manifest, a newer statement) is taken by the host as the same page: same is true, the number is the same', res.again.seq === 4 && res.again.same === true && res.again.live === true && res.again.confirmed === true, res.again);
+      check('the first send of a plan is version 4', res.first.seq === 4 && res.first.same === false && res.first.live === true, res.first);
+      check('sending the SAME plan again (same manifest, a newer statement) is taken by the host as the same page: same is true, the version is the same', res.again.seq === 4 && res.again.same === true && res.again.live === true && res.again.confirmed === true, res.again);
       check('a plan the page did not issue is refused, and so is a call with none', /not a plan this device made/.test(res.fake.err || '') && /not a plan this device made/.test(res.none.err || ''), [res.fake, res.none]);
       check('two sends of one plan at once: one goes, the other is told a page is already being sent', res.two.filter((x) => x.ok).length === 1 && res.two.filter((x) => /already being sent/.test(x.err || '')).length === 1 && res.seqs[1] === 5, res);
     }
@@ -312,10 +312,10 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       m0 = mark();
       const sentSeq = rec4.entry.seq;
       out = await pub(true);
-      check('the next press says it carries on a send that was cut short, with the same number', /carrying on a send that was cut short/.test(out.q.text) && new RegExp('number ' + sentSeq + ',').test(out.q.text), out.q.text);
+      check('the next press says it carries on a send that was cut short, with the same version', /carrying on a send that was cut short/.test(out.q.text) && new RegExp('version ' + sentSeq + ',').test(out.q.text), out.q.text);
       check('...and sends only what the host lacks, from where it stopped: one chunk at 262144', out.r.ok && out.r.r.seq === sentSeq && out.r.r.sent.bytes === BANNER_SIZE - CH && eq(sizeOffsets(m0), [CH]) && out.r.r.confirmed === true, [out.r, sizeOffsets(m0)]);
 
-      // J5: cut again, then the profile changes: a new number, sent from the start
+      // J5: cut again, then the profile changes: a new version, sent from the start
       const b5 = await freshBanner();
       tamper = async (route, req) => { if (wasRequest(req, CH)) { await route.abort('connectionrefused'); return true; } return false; };
       out = await pub(true); tamper = null;
@@ -324,7 +324,7 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       await setProfile({ bio: 'Third bio of Maya' });
       m0 = mark();
       out = await pub(true);
-      check('the profile changed since: the question does NOT say it carries on, and the number is the next one', !/carrying on/.test(out.q.text) && new RegExp('number ' + (rec5.entry.seq + 1) + ' ').test(out.q.text), out.q.text);
+      check('the profile changed since: the question does NOT say it carries on, and the version is the next one', !/carrying on/.test(out.q.text) && new RegExp('version ' + (rec5.entry.seq + 1) + ' ').test(out.q.text), out.q.text);
       check('...and the banner goes again from the start (the host dropped what came for the old page)', out.r.ok && out.r.r.seq === rec5.entry.seq + 1 && out.r.r.sent.bytes === BANNER_SIZE && eq(sizeOffsets(m0), [0, CH]), [out.r, sizeOffsets(m0)]);
       check('...the host serves that banner', (await pieceOf(sha256hex(b5))).bytes.equals(b5));
     }
@@ -349,7 +349,7 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
     {
       const picHash = sha256hex(PIC_A), good = (extra) => Object.assign({ live: false, need: [{ hash: picHash, size: PIC_SIZE, received: 0 }], upload: { token: 'T'.repeat(32), expires: new Date(Date.now() + 3600000).toISOString(), chunk: CH } }, extra);
       const cases = [
-        ['a number that is not the one sent', (j) => Object.assign(j, { seq: j.seq + 1 })],
+        ['a version that is not the one sent', (j) => Object.assign(j, { seq: j.seq + 1 })],
         ['`live` that is not true or false', (j) => Object.assign(j, { live: 'yes' })],
         ['`need` that is not a list', (j) => Object.assign(j, { need: {} })],
         ['live with pieces still needed', (j) => Object.assign(j, { live: true, need: [{ hash: picHash, size: PIC_SIZE, received: 0 }] })],
@@ -397,9 +397,9 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       };
       const rewriteGet = (mutate) => async (route) => { const resp = await route.fetch(); const j = await resp.json(); await route.fulfill({ response: resp, body: JSON.stringify(mutate(j)) }); return true; };
       const lies = [
-        ['an older number', rewriteGet((j) => Object.assign(j, { seq: j.seq - 1 })), /not that/],
+        ['an older version', rewriteGet((j) => Object.assign(j, { seq: j.seq - 1 })), /not that/],
         ['nothing published', async (route) => { await route.fulfill({ status: 404, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ ok: false, error: 'Nothing is published at that name.' }) }); return true; }, /not that/],
-        ['another manifest under the same number', rewriteGet((j) => { j.statement.msg.hello.manifest = Object.assign({}, j.statement.msg.hello.manifest, { items: [] }); return j; }), /not that/]
+        ['another manifest under the same version', rewriteGet((j) => { j.statement.msg.hello.manifest = Object.assign({}, j.statement.msg.hello.manifest, { items: [] }); return j; }), /not that/]
       ];
       for (const [name, fn, re] of lies) {
         postSeen = false; tamper = lieAfter(fn);
@@ -411,7 +411,7 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       check('the confirming read cannot be made: the call still succeeds because the host said live, and `confirmed` says false', out.r.ok && out.r.r.live === true && out.r.r.confirmed === false, out.r);
       postSeen = false; tamper = lieAfter(rewriteGet((j) => Object.assign(j, { seq: j.seq + 5 })));
       out = await pub(true); tamper = null;
-      check('the confirming read shows a NEWER number (another device published meanwhile): the call succeeds with `confirmed` false', out.r.ok && out.r.r.confirmed === false, out.r);
+      check('the confirming read shows a NEWER version (another device published meanwhile): the call succeeds with `confirmed` false', out.r.ok && out.r.r.confirmed === false, out.r);
     }
 
     // ---- the host's wrong answers to a chunk ---------------------------------------------------------------------------------------------------------
@@ -446,7 +446,7 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       }
     }
 
-    // ---- what the host says about the last chunk, a chunk size it may not set, a refused number --------------------------------------------------------------
+    // ---- what the host says about the last chunk, a chunk size it may not set, a refused version --------------------------------------------------------------
     phase = 'X';
     {
       const lastChunkAnswer = (mutate) => async (route, req) => {
@@ -482,11 +482,11 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       const rec3 = await keptRec(ADDR);
       check('X3 the last chunk is answered "not live" and the confirming read fails: the call is refused in words (the page is not said to be live)', out.r.ok === false && /did not say that the page is live/.test(out.r.e), out.r);
       check('...and the kept record says the send is not live', rec3.entry && rec3.entry.live === false, rec3);
-      // X4: the host did in fact take it; the next press must not "carry on" with a number the host already serves
+      // X4: the host did in fact take it; the next press must not "carry on" with a version the host already serves
       const hostSeq = (await served()).j.seq;
-      check('X4 (setup) the host did go live with that number though the page was not told', hostSeq === rec3.entry.seq, [hostSeq, rec3.entry]);
+      check('X4 (setup) the host did go live with that version though the page was not told', hostSeq === rec3.entry.seq, [hostSeq, rec3.entry]);
       out = await pub(true);
-      check('...so the next press says it takes the place of that number and is the next one, not a send carried on', !/carrying on/.test(out.q.text) && new RegExp('number ' + (hostSeq + 1) + ' and takes the place of number ' + hostSeq).test(out.q.text) && out.r.ok && out.r.r.seq === hostSeq + 1, [out.q.text, out.r]);
+      check('...so the next press says it takes the place of that version and is the next one, not a send carried on', !/carrying on/.test(out.q.text) && new RegExp('version ' + (hostSeq + 1) + ' and takes the place of version ' + hostSeq).test(out.q.text) && out.r.ok && out.r.r.seq === hostSeq + 1, [out.q.text, out.r]);
 
       // X5: the last chunk is answered live and the confirming read cannot be made
       await freshBanner();
@@ -499,18 +499,18 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       out = await pub(true); tamper = null;
       check('X5 the last chunk is answered "live" and the confirming read fails: the call succeeds, live, with confirmed false', out.r.ok && out.r.r.live === true && out.r.r.confirmed === false, out.r);
 
-      // X6: the host refuses the number with a 409
+      // X6: the host refuses the version with a 409
       await freshBanner();
       tamper = async (route, req) => {
-        if (req.method() === 'POST' && /\/manifest$/.test(req.url())) { await route.fulfill({ status: 409, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ ok: false, error: 'Another page with this number is already held.' }) }); return true; }
+        if (req.method() === 'POST' && /\/manifest$/.test(req.url())) { await route.fulfill({ status: 409, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ ok: false, error: 'Another page with this version is already held.' }) }); return true; }
         return false;
       };
       m0 = mark();
       out = await pub(true); tamper = null;
-      check('X6 the host refuses the number (409): its words come back with "Press Publish again." and no chunk is sent', out.r.ok === false && /already held/.test(out.r.e) && /Press Publish again\./.test(out.r.e) && chunks(m0).length === 0, out.r);
+      check('X6 the host refuses the version (409): its words come back with "Press Publish again." and no chunk is sent', out.r.ok === false && /already held/.test(out.r.e) && /Press Publish again\./.test(out.r.e) && chunks(m0).length === 0, out.r);
     }
 
-    // ---- this device loses its record: the host's number is the floor ------------------------------------------------------------------------
+    // ---- this device loses its record: the host's version is the floor ------------------------------------------------------------------------
     phase = 'N';
     {
       const before = (await served()).j.seq;
@@ -524,7 +524,7 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       r = await claim('maya', H.host);
       check('(setup) the same identity claims maya again (the host refreshes the record)', r.ok && r.r.address === ADDR, r);
       const out = await pub(true);
-      check('this device has no number of its own now: it carries on from the host\'s (' + before + '): the question says so and the answer is the next number', new RegExp('number ' + (before + 1) + ' and takes the place of number ' + before + '\\.').test(out.q.text) && out.r.ok && out.r.r.seq === before + 1, [out.q.text, out.r]);
+      check('this device has no version of its own now: it carries on from the host\'s (' + before + '): the question says so and the answer is the next version', new RegExp('version ' + (before + 1) + ' and takes the place of version ' + before + '\\.').test(out.q.text) && out.r.ok && out.r.r.seq === before + 1, [out.q.text, out.r]);
     }
 
     // ---- the words of the question for every kind of item ---------------------------------------------------------------------------------
@@ -549,7 +549,7 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
     {
       m0 = mark();
       const out = await pub(true, ADDR2);
-      check('a second host (nothing published there yet) is sent number 1, with no "takes the place"', out.r.ok && out.r.r.seq === 1 && !/takes the place/.test(out.q.text) && out.q.title === 'Publish your page at ' + ADDR2 + '?', [out.q, out.r]);
+      check('a second host (nothing published there yet) is sent version 1, with no "takes the place"', out.r.ok && out.r.r.seq === 1 && !/takes the place/.test(out.q.text) && out.q.title === 'Publish your page at ' + ADDR2 + '?', [out.q, out.r]);
       check('...all three chunks went to it, to ITS port only', chunks(m0).length === 3 && since(m0).every((w) => w.port === String(H2.port)), since(m0).map((w) => w.port + ' ' + w.path));
       check('...and host one\'s page is as it was', (await served()).j.seq > 1);
     }
@@ -579,8 +579,8 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       check('host.published lists one row per held name, in address order, each with exactly the agreed members', r.ok && rows0.length >= 2 && rows0.every((x) => eq(Object.keys(x).sort(), PUBKEYS)) && eq(rows0.map((x) => x.address), rows0.map((x) => x.address).slice().sort()), r);
       const mr = rowFor(rows0, ADDR), mn = rowFor(rows0, ADDR3);
       const kept0 = await keptRec(ADDR);
-      check('...the first name carries the number, time and read-back the kept record holds, and nothing is sending', !!mr && mr.seq === kept0.entry.seq && mr.live === true && mr.confirmed === true && mr.at === kept0.entry.at && Number.isFinite(Date.parse(mr.at)) && mr.sending === null && mr.host === H.host && mr.name === 'maya', [mr, kept0.entry]);
-      check('...a name nothing was published at has no number, no time and nothing sending, and the address the name moved away from is not listed', !rowFor(rows0, ADDR2) && !!mn && mn.seq === null && mn.live === null && mn.at === null && mn.confirmed === null && mn.sending === null, mn);
+      check('...the first name carries the version, time and read-back the kept record holds, and nothing is sending', !!mr && mr.seq === kept0.entry.seq && mr.live === true && mr.confirmed === true && mr.at === kept0.entry.at && Number.isFinite(Date.parse(mr.at)) && mr.sending === null && mr.host === H.host && mr.name === 'maya', [mr, kept0.entry]);
+      check('...a name nothing was published at has no version, no time and nothing sending, and the address the name moved away from is not listed', !rowFor(rows0, ADDR2) && !!mn && mn.seq === null && mn.live === null && mn.at === null && mn.confirmed === null && mn.sending === null, mn);
       check('...asking sent nothing to any host, asked no question and no passkey', since(m0).length === 0 && seenByHost.length === n1 && !(await questionUp()) && (await signCount()) === s0, [since(m0), seenByHost.length - n1]);
       check('...and the answer holds no identity, hash, digest or ticket', !/did:keo|[0-9a-f]{64}|digest|ticket|Bearer/.test(JSON.stringify(rows0)), rows0);
 
@@ -599,7 +599,7 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       const inPieces = seen.filter((x) => x.step === 'pieces');
       check('...it counted the banner in pieces: one piece, its whole size, bytes done never going down and passing the first chunk', inPieces.length >= 2 && inPieces.every((x) => x.now === 'banner' && x.pieces === 1 && x.bytes === BANNER_SIZE) && inPieces.every((x, i) => i === 0 || x.bytesDone >= inPieces[i - 1].bytesDone) && inPieces[inPieces.length - 1].bytesDone >= CH, inPieces);
       const after = (await keoCall(frame, 'host.published')).r, ar = rowFor(after, ADDR), kept1 = await keptRec(ADDR);
-      check('...afterwards nothing is sending and the row holds the new number, live and read back', ar.sending === null && ar.seq === r.r.seq && ar.live === true && ar.confirmed === true && ar.seq === kept0.entry.seq + 1, ar);
+      check('...afterwards nothing is sending and the row holds the new version, live and read back', ar.sending === null && ar.seq === r.r.seq && ar.live === true && ar.confirmed === true && ar.seq === kept0.entry.seq + 1, ar);
       check('...the kept record holds that the second read showed the page', kept1.entry.confirmed === true && kept1.entry.seq === ar.seq, kept1.entry);
 
       // a send cut off for good: not live, not confirmed, nothing sending; carrying on makes it live and confirmed
@@ -608,10 +608,10 @@ const keoCall = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(
       let out = await pub(true);
       tamper = null;
       const cut = rowFor((await keoCall(frame, 'host.published')).r, ADDR), keptCut = await keptRec(ADDR);
-      check('a send cut off for good is refused in words and the row says not live and not read back, with the number, and nothing sending', out.r.ok === false && cut.live === false && cut.confirmed === false && cut.sending === null && cut.seq === ar.seq + 1 && keptCut.entry.confirmed === false, [out.r, cut]);
+      check('a send cut off for good is refused in words and the row says not live and not read back, with the version, and nothing sending', out.r.ok === false && cut.live === false && cut.confirmed === false && cut.sending === null && cut.seq === ar.seq + 1 && keptCut.entry.confirmed === false, [out.r, cut]);
       out = await pub(true);
       const fin = rowFor((await keoCall(frame, 'host.published')).r, ADDR);
-      check('carrying on makes the same number live and read back', out.r.ok && out.r.r.seq === cut.seq && fin.live === true && fin.confirmed === true && fin.seq === cut.seq && /carrying on/.test(out.q.text), [out.r, fin]);
+      check('carrying on makes the same version live and read back', out.r.ok && out.r.r.seq === cut.seq && fin.live === true && fin.confirmed === true && fin.seq === cut.seq && /carrying on/.test(out.q.text), [out.r, fin]);
       // a send that went live but could not be read back
       r = await setProfile({ bio: 'A bio for the read back' });
       let sawPost = false;

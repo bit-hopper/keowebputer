@@ -75,7 +75,7 @@
   }
   var APPROVAL_NOTE = ' This host asks the hosts who run it before it gives out a name, so your request waits for their answer.';
   // The words of the question before a page is published, from a plan THIS page built (keo-hostclient.js publishPlan): what goes public by kind and size (never the
-  // values: the person's own profile window shows those), how many items are not sent, which number this is and what it replaces. A plan with nothing public is
+  // values: the person's own profile window shows those), how many items are not sent, which version this is and what it replaces. A plan with nothing public is
   // said as it is: it takes down what was shown before.
   function publishWords(p) {
     var f = p.summary, FL = { displayName: 'your name', pronouns: 'your pronouns', bio: 'your bio', sunSign: 'your sun sign', moonSign: 'your moon sign', risingSign: 'your rising sign', ethAddress: 'your wallet address' };
@@ -92,7 +92,7 @@
       (labels.length ? 'a signed copy of what you chose to show to anyone: ' + list + '. Anyone who can reach that host can see it there: drawn as a page at ' + p.host + '/@' + p.name + ', and as plain data at ' + p.host + '/@' + p.name + '/manifest. Once published it cannot be taken back. '
         : 'a signed page with nothing in it, because you have set nothing to Anyone. ' + (p.replaces ? 'It takes the place of the page published now, so what you showed before is no longer shown. ' : '')) +
       (p.privateCount ? p.privateCount + (p.privateCount === 1 ? ' other item is' : ' other items are') + ' not set to Anyone, so ' + (p.privateCount === 1 ? 'it is' : 'they are') + ' not sent. ' : '') +
-      'This is number ' + p.seq + (p.resume ? ', carrying on a send that was cut short' : p.replaces ? ' and takes the place of number ' + p.replaces : '') + '. ' +
+      'This is version ' + p.seq + (p.resume ? ', carrying on a send that was cut short' : p.replaces ? ' and takes the place of version ' + p.replaces : '') + '. ' +
       (p.pieceBytes ? 'Your ' + (f.picture && f.banner ? 'picture and banner' : f.picture ? 'picture' : 'banner') + ' (' + kb + ' KB) ' + (f.picture && f.banner ? 'are' : 'is') + ' sent after the page, in pieces, unless the host already holds ' + (f.picture && f.banner ? 'them' : 'it') + '. ' : '') +
       'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.';
   }
@@ -673,7 +673,7 @@
         });
       });
     },
-    // What this device keeps about the page published at each name it holds (keo-hostclient.js `published`): the number of the last page it sent there, whether the host said
+    // What this device keeps about the page published at each name it holds (keo-hostclient.js `published`): the version of the last page it sent there, whether the host said
     // it went live, when, whether a second read showed it, and the progress of a send going on now. No network, no question, no passkey; numbers, times and words only. It says
     // what THIS DEVICE sent, not what the host serves now. Signed in only.
     'host.published': function () { return window.keoHostClient.published(); },

@@ -4,7 +4,7 @@
 // What it shows: every webID row says what this device last sent to that host as the page (a line under the name) and has a Publish pill; nothing is drawn over anything else
 // (text and pills measured), and the hint says that nothing is sent by itself; a press raises the SHELL's question (outside the world, naming the address and what goes public) and
 // a "No" sends nothing and says so in words; a "Yes" sends, and while the pieces go (the test slows each chunk) the line under the name shows the send's progress in kilobytes,
-// rising, from the shell's own read, while a second press on another row does nothing; the end says published, read back, with the number and the time; when the WORLD stops waiting
+// rising, from the shell's own read, while a second press on another row does nothing; the end says published, read back, with the version and the time; when the WORLD stops waiting
 // for the call (imitated: the call's promise is rejected with the bridge's own timeout words while the shell goes on) the window says so, keeps following the send and says how it
 // ended; a send cut off for good (the test refuses every chunk past the first) shows "Not finished" in amber and the shell's own sentence in the error colour, and the next press
 // carries on from where the host stopped (the question says so, the first chunk is sent at the host's offset and not at 0); a host that said live but whose page could not be read back
@@ -233,7 +233,7 @@ const inside = (a, b) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.
       w = await readWin(frame);
       check('while the question is open the window says it is waiting for the person and every pill is dead', w.busy && /Waiting for you/.test(w.note.text) && w.rows.every((x) => Object.values(x.pills).every((p) => !p.active)) && await questionUp(), w.note);
       const q = await answer(true);
-      check('the question for the first page says number 1 and that the picture and banner follow in pieces', /number 1\b/.test(q.text) && /picture and banner/.test(q.text) && /in pieces/.test(q.text), q.text);
+      check('the question for the first page says version 1 and that the picture and banner follow in pieces', /version 1\b/.test(q.text) && /picture and banner/.test(q.text) && /in pieces/.test(q.text), q.text);
       // watch the first row's line while the pieces go
       const seen = [], samples = []; let secondRowPressed = false, other = null;
       const t0 = Date.now();
@@ -264,9 +264,9 @@ const inside = (a, b) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.
       check('the shell\'s progress counted the pieces: both pieces announced, one done while the banner went, and the read back step with nothing current', samples.some((x) => x.step === 'pieces' && x.pieces === 2 && x.now === 'banner' && x.piecesDone === 1) && samples.some((x) => x.step === 'readback' && x.now === null) && samples.some((x) => x.step === 'pieces' && x.now === 'picture' && x.piecesDone === 0 && x.bytes === PIC + BANNER), samples.slice(0, 6));
       w = await until(async () => { const x = await readWin(frame); return x && !x.busy && rowOf(x, A1).page.text.startsWith('Published') ? x : null; }, 20000);
       const row = rowOf(w, A1);
-      check('the end says Published, the number and the time, in green', !!w && /^Published · number 1 · today, \d\d:\d\d$/.test(row.page.text) && GREEN.test(row.page.rgb), row && row.page);
-      check('...and the note says the host showed the same page when read back, in green', !!w.note && /^Published number 1 at /.test(w.note.text) && /showed the same page when keo read it back/.test(w.note.text) && GREEN.test(w.note.rgb), w.note);
-      check('the host serves number 1 and the pill is live again', (await served()).j.seq === 1 && Object.values(row.pills).every((p) => p.active), row.pills);
+      check('the end says Published, the version and the time, in green', !!w && /^Published · version 1 · today, \d\d:\d\d$/.test(row.page.text) && GREEN.test(row.page.rgb), row && row.page);
+      check('...and the note says the host showed the same page when read back, in green', !!w.note && /^Published version 1 at /.test(w.note.text) && /showed the same page when keo read it back/.test(w.note.text) && GREEN.test(w.note.rgb), w.note);
+      check('the host serves version 1 and the pill is live again', (await served()).j.seq === 1 && Object.values(row.pills).every((p) => p.active), row.pills);
       check('the second row still says no page', rowOf(w, A2).page.text === 'No page published');
       check('the poll stops when nothing is running', await until(async () => !(await readWin(frame)).pollRunning, 6000));
       await page.screenshot({ path: path.join(WORK, 'pubui-2-published.png') });
@@ -278,20 +278,20 @@ const inside = (a, b) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.
     phase = '5 the world stops waiting';
     {
       r = await setProfile({ bannerUrl: dataUrl(picBytes(BANNER, 9)) });
-      check('(setup) a new banner, so number 2 has to send it again', r.ok, r);
+      check('(setup) a new banner, so version 2 has to send it again', r.ok, r);
       await frame.evaluate(() => { window.__cut = true; });
       slowMs = 1500;
       await click(page, await pillRect(frame, A1, 'webidPublish'), 'Publish');
       const q = await answer(true);
-      check('(setup) the question names number 2 and says the pictures follow in pieces unless the host already holds them (it cannot know which it holds)', /number 2 and takes the place of number 1/.test(q.text) && /Your picture and banner \(\d+ KB\) are sent after the page, in pieces, unless the host already holds them/.test(q.text), q.text);
+      check('(setup) the question names version 2 and says the pictures follow in pieces unless the host already holds them (it cannot know which it holds)', /version 2 and takes the place of version 1/.test(q.text) && /Your picture and banner \(\d+ KB\) are sent after the page, in pieces, unless the host already holds them/.test(q.text), q.text);
       await sleep(700);
       await frame.evaluate(() => window.__cutNow && window.__cutNow());
       w = await until(async () => { const x = await readWin(frame); return x && x.note && /stopped waiting/.test(x.note.text) ? x : null; }, 8000);
       check('when the world stops waiting the window says so and says the page is still being sent', !!w && /keo stopped waiting for an answer, but the page is still being sent/.test(w.note.text), w && w.note);
-      check('...and the line under the name still follows the send (it is not "No page" and not yet "Published number 2")', !!w && /^(Sending|Checking|Published · number 1)/.test(rowOf(w, A1).page.text), w && rowOf(w, A1).page.text);
+      check('...and the line under the name still follows the send (it is not "No page" and not yet "Published version 2")', !!w && /^(Sending|Checking|Published · version 1)/.test(rowOf(w, A1).page.text), w && rowOf(w, A1).page.text);
       check('...the poll goes on and the pills are live again (nothing blocks a press on another row)', !!w && w.pollRunning && rowOf(w, A2).pills.webidPublish.active, w && [w.pollRunning, rowOf(w, A2).pills]);
-      w = await until(async () => { const x = await readWin(frame); return x && x.note && /^Published number 2 at/.test(x.note.text) ? x : null; }, 30000);
-      check('when the send ends the note says how it ended, from what the shell keeps, and the row says number 2', !!w && /^Published number 2 at /.test(w.note.text) && /^Published · number 2 · /.test(rowOf(w, A1).page.text) && (await served()).j.seq === 2, w && [w.note, rowOf(w, A1).page]);
+      w = await until(async () => { const x = await readWin(frame); return x && x.note && /^Published version 2 at/.test(x.note.text) ? x : null; }, 30000);
+      check('when the send ends the note says how it ended, from what the shell keeps, and the row says version 2', !!w && /^Published version 2 at /.test(w.note.text) && /^Published · version 2 · /.test(rowOf(w, A1).page.text) && (await served()).j.seq === 2, w && [w.note, rowOf(w, A1).page]);
       check('...the poll stops afterwards', await until(async () => !(await readWin(frame)).pollRunning, 6000));
       await frame.evaluate(() => { window.__cut = false; });
       slowMs = 0;
@@ -308,17 +308,17 @@ const inside = (a, b) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.
       w = await until(async () => { const x = await readWin(frame); return x && !x.busy && x.note && x.note.text && /carries on|carry on|kept for a day/.test(x.note.text) ? x : null; }, 40000);
       const row = w && rowOf(w, A1);
       check('the shell\'s own sentence is shown in the error colour: what came is kept and pressing Publish again carries on', !!w && /kept for a day, and pressing Publish again carries on/.test(w.note.text) && RED.test(w.note.rgb), w && w.note);
-      check('the row says Not finished with the number, in amber', !!row && /^Not finished · number 3 · today, \d\d:\d\d$/.test(row.page.text) && AMBER.test(row.page.rgb), row && row.page);
-      check('the host holds the first chunk of the banner and serves number 2 still', chunkLog.some((c) => c.off === 0 && !c.aborted) && chunkLog.some((c) => c.aborted) && (await served()).j.seq === 2, chunkLog);
+      check('the row says Not finished with the version, in amber', !!row && /^Not finished · version 3 · today, \d\d:\d\d$/.test(row.page.text) && AMBER.test(row.page.rgb), row && row.page);
+      check('the host holds the first chunk of the banner and serves version 2 still', chunkLog.some((c) => c.off === 0 && !c.aborted) && chunkLog.some((c) => c.aborted) && (await served()).j.seq === 2, chunkLog);
       await page.screenshot({ path: path.join(WORK, 'pubui-3-notfinished.png') });
       abortFrom = null; chunkLog.length = 0;
       await click(page, await pillRect(frame, A1, 'webidPublish'), 'Publish');
       const q = await answer(true);
-      check('the next question says it carries on a send that was cut short, with the same number', /number 3, carrying on a send that was cut short/.test(q.text), q.text);
-      w = await until(async () => { const x = await readWin(frame); return x && !x.busy && x.note && /^Published number 3/.test(x.note.text) ? x : null; }, 40000);
-      check('it went through: the row says Published, number 3', !!w && /^Published · number 3 · /.test(rowOf(w, A1).page.text) && GREEN.test(rowOf(w, A1).page.rgb), w && rowOf(w, A1).page);
+      check('the next question says it carries on a send that was cut short, with the same version', /version 3, carrying on a send that was cut short/.test(q.text), q.text);
+      w = await until(async () => { const x = await readWin(frame); return x && !x.busy && x.note && /^Published version 3/.test(x.note.text) ? x : null; }, 40000);
+      check('it went through: the row says Published, version 3', !!w && /^Published · version 3 · /.test(rowOf(w, A1).page.text) && GREEN.test(rowOf(w, A1).page.rgb), w && rowOf(w, A1).page);
       check('...and the banner was sent from where the host had stopped, not from the start', chunkLog.length >= 1 && chunkLog[0].off === CH && chunkLog.every((c) => c.off >= CH), chunkLog);
-      check('...the host serves number 3', (await served()).j.seq === 3);
+      check('...the host serves version 3', (await served()).j.seq === 3);
     }
 
     // ---- the host says live but the read back fails ---------------------------------------------------------------------------------------------------
@@ -331,9 +331,9 @@ const inside = (a, b) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.
       await answer(true);
       w = await until(async () => { const x = await readWin(frame); return x && !x.busy && x.note && /live, but reading it back/.test(x.note.text) ? x : null; }, 30000);
       const row = w && rowOf(w, A1);
-      check('the note says the host said it is live but reading it back did not show this page, so keo cannot say it is, in amber', !!w && /The host said number 4 at .* is live, but reading it back did not show this page, so keo cannot say that it is\./.test(w.note.text) && AMBER.test(w.note.rgb), w && w.note);
-      check('the row says Sent, not read back, with the number, in amber (and not "Published")', !!row && /^Sent, not read back · number 4 · /.test(row.page.text) && AMBER.test(row.page.rgb), row && row.page);
-      check('the host does serve number 4', (await served()).j.seq === 4);
+      check('the note says the host said it is live but reading it back did not show this page, so keo cannot say it is, in amber', !!w && /The host said version 4 at .* is live, but reading it back did not show this page, so keo cannot say that it is\./.test(w.note.text) && AMBER.test(w.note.rgb), w && w.note);
+      check('the row says Sent, not read back, with the version, in amber (and not "Published")', !!row && /^Sent, not read back · version 4 · /.test(row.page.text) && AMBER.test(row.page.rgb), row && row.page);
+      check('the host does serve version 4', (await served()).j.seq === 4);
       await page.screenshot({ path: path.join(WORK, 'pubui-4-notreadback.png') });
     }
 
@@ -346,7 +346,7 @@ const inside = (a, b) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.
       await answer(true);
       w = await until(async () => { const x = await readWin(frame); return x && !x.busy && x.note && /may keep/.test(x.note.text) ? x : null; }, 30000);
       check('the host\'s own refusal is shown in its words, naming the sizes, in the error colour', !!w && /may keep/.test(w.note.text) && /MB|KB/.test(w.note.text) && RED.test(w.note.rgb), w && w.note);
-      check('...and the row says Not finished (the page was not taken) and does not say Published', !!w && /^Not finished · number 5 · /.test(rowOf(w, A1).page.text) && (await served()).j.seq === 4, w && rowOf(w, A1).page);
+      check('...and the row says Not finished (the page was not taken) and does not say Published', !!w && /^Not finished · version 5 · /.test(rowOf(w, A1).page.text) && (await served()).j.seq === 4, w && rowOf(w, A1).page);
       H.store.dropMeta('quota:' + NAME);
     }
 
@@ -374,14 +374,14 @@ const inside = (a, b) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.
         const heldNow = H.store.received(NAME, sha256hex(picBytes(BANNER, 15)));
         note('after the reload: chunks seen ' + JSON.stringify(chunkLog) + '; banner held ' + heldNow + '; the host serves seq ' + JSON.stringify((await served()).j && (await served()).j.seq));
         w = await openWindow(frame);
-        check('the row says Not finished, with the number, and nothing is running', !!w && /^Not finished · number 5 · /.test(rowOf(w, A1).page.text) && !w.pollRunning, w && rowOf(w, A1).page);
+        check('the row says Not finished, with the version, and nothing is running', !!w && /^Not finished · version 5 · /.test(rowOf(w, A1).page.text) && !w.pollRunning, w && rowOf(w, A1).page);
         chunkLog.length = 0;
         await sleep(2000);
         await click(page, await pillRect(frame, A1, 'webidPublish'), 'Publish');
         const q = await answer(true);
         check('the question says it carries on a send that was cut short', /carrying on a send that was cut short/.test(q.text), q.text);
-        w = await until(async () => { const x = await readWin(frame); return x && !x.busy && x.note && /^Published number 5/.test(x.note.text) ? x : null; }, 60000);
-        check('it went through: Published, number 5, and the host serves it', !!w && /^Published · number 5 · /.test(rowOf(w, A1).page.text) && (await served()).j.seq === 5, w && [w.note, rowOf(w, A1).page]);
+        w = await until(async () => { const x = await readWin(frame); return x && !x.busy && x.note && /^Published version 5/.test(x.note.text) ? x : null; }, 60000);
+        check('it went through: Published, version 5, and the host serves it', !!w && /^Published · version 5 · /.test(rowOf(w, A1).page.text) && (await served()).j.seq === 5, w && [w.note, rowOf(w, A1).page]);
         check('the banner was not sent again from 0: the first chunk went at the offset the host held (' + heldNow + ')', heldNow === 0 ? chunkLog.length >= 1 : chunkLog.length >= 1 && chunkLog[0].off === heldNow, [heldNow, chunkLog]);
         await page.screenshot({ path: path.join(WORK, 'pubui-5-after-reload.png') });
       }
@@ -399,8 +399,8 @@ const inside = (a, b) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.
       await sleep(700);
       await frame.evaluate(() => window.__cutNow && window.__cutNow());
       w = await until(async () => { const x = await readWin(frame); return x && x.note && /reading it back did not show this page/.test(x.note.text) ? x : null; }, 40000);
-      check('when the send ends after the world stopped waiting and the read back did not show the page, the note says so in amber, not as a success', !!w && /^Published number \d+ at .*, but reading it back did not show this page, so keo cannot say that it is\.$/.test(w.note.text) && AMBER.test(w.note.rgb), w && w.note);
-      check('...and the row says Sent, not read back', !!w && /^Sent, not read back · number /.test(rowOf(w, A1).page.text), w && rowOf(w, A1).page);
+      check('when the send ends after the world stopped waiting and the read back did not show the page, the note says so in amber, not as a success', !!w && /^Published version \d+ at .*, but reading it back did not show this page, so keo cannot say that it is\.$/.test(w.note.text) && AMBER.test(w.note.rgb), w && w.note);
+      check('...and the row says Sent, not read back', !!w && /^Sent, not read back · version /.test(rowOf(w, A1).page.text), w && rowOf(w, A1).page);
       await frame.evaluate(() => { window.__cut = false; });
       slowMs = 0;
     }
@@ -433,7 +433,7 @@ const inside = (a, b) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.
       const pubCalls = calls.filter((c) => c.op === 'host.publish'), readCalls = calls.filter((c) => c.op === 'host.published' && c.t === 30000);
       check('the window gave host.publish the long ceremony wait (300 s) every time and asked host.published with the short one (30 s)', pubCalls.length >= 6 && pubCalls.every((c) => c.t === 300000) && readCalls.length >= 10, [pubCalls.map((c) => c.t), readCalls.length]);
       check('host.publish answered with exactly the agreed members each time', answers.length >= 4 && answers.every((a) => JSON.stringify(Object.keys(a).sort()) === JSON.stringify(['address', 'confirmed', 'items', 'left', 'live', 'same', 'sent', 'seq'])), answers[0]);
-      check('the kept entry of the page at the name is sealed: this page holds no other copy (the world was never given a number it could not have been)', rows.every((x) => x.seq === null || Number.isSafeInteger(x.seq)));
+      check('the kept entry of the page at the name is sealed: this page holds no other copy (the world was never given a version it could not have been)', rows.every((x) => x.seq === null || Number.isSafeInteger(x.seq)));
     }
     phase = '11 the end';
     check('no request left the package except to the test\'s two hosts', outside.length === 0, outside.slice(0, 5));
