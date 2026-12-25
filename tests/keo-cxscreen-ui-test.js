@@ -61,6 +61,7 @@ const note = (s) => console.log('NOTE ' + s);
 const errors = [];
 const headless = !!process.env.KEO_HEADLESS;
 const hex = (b) => Buffer.from(b).toString('hex');
+const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 const worldFrame = (page) => page.frames().find((f) => /world\.html$/.test(f.url()));
 async function waitForWorld(page, kind) {
@@ -182,6 +183,8 @@ const purple = /rgb\(103, ?58, ?183\)/, pink = /rgb\(204, ?0, ?87\)/;
   let pagePosts = 0;
   ctx.on('request', (r) => { try { if (r.method() === 'POST' && new URL(r.url()).host === H.host) pagePosts++; } catch (e) { /* not a url */ } });
   ctx.on('request', (r) => { const u = r.url(); if (/^(chrome-extension|data|blob|about|chrome):/.test(u) || /youtube\.com/.test(u)) return; try { if (new URL(u).host === H.host) return; if (regHost && new URL(u).host === regHost) { regReqs.push(r.method() + ' ' + u); return; } } catch (e) { /* not a url */ } outside.push(r.method() + ' ' + u); });
+  // counts what the page asks of the microphone and camera (and passes it on): phase 10 says opening a cluster turns neither on
+  await ctx.addInitScript("(() => { if (window.__cc) return; window.__cc = { gum: [] }; const md = navigator.mediaDevices, gum = md && md.getUserMedia && md.getUserMedia.bind(md); if (gum) md.getUserMedia = (c) => { window.__cc.gum.push(JSON.stringify(c)); return gum(c); }; })();");
   await sleep(2500);
   try {
     const page = await ctx.newPage();
@@ -704,7 +707,7 @@ const purple = /rgb\(103, ?58, ?183\)/, pink = /rgb\(204, ?0, ?87\)/;
       check('a cluster\'s card names the constellation it is in ("Cluster in lawn", "Cluster in club"); a constellation\'s card has no such line', sSt.chip === 'Cluster in lawn' && sDn.chip === 'Cluster in club' && sLw.chip === null && sCb.chip === null, [sSt.chip, sDn.chip, sLw.chip, sCb.chip]);
       check('the sentences under a cluster speak of a cluster and never of a constellation (not private; private with its keys open); a constellation\'s still say constellation', /^This cluster is not private/.test(sSt.sentence || '') && !/constellation/i.test(sSt.sentence || '') && /^The keys made for you are open on this device/.test(sDn.sentence || '') && !/constellation/i.test(sDn.sentence || '') && /^This constellation is not private/.test(sLw.sentence || ''), [sSt.sentence, sDn.sentence, sLw.sentence]);
       check('a cluster has the same state words and groups as any other row: "Not private" for the plain one and "Keys open" for the private one', sSt.state === 'Not private' && sDn.state === 'Keys open' && w.sections.some((s) => s.title === 'Not private' && s.rows.indexOf(A('studio')) >= 0) && w.sections.some((s) => s.title === 'Open' && s.rows.indexOf(A('den')) >= 0), w && [sSt.state, sDn.state, w.sections.map((s) => [s.title, s.rows])]);
-      check('a cluster of a constellation the person owns offers the same buttons as a constellation (Open, Listing, Add a friend, Remove)', ['lounge', 'listing', 'invite', 'remove'].every((a) => sSt.actions.indexOf(a) >= 0 && sDn.actions.indexOf(a) >= 0), [sSt.actions, sDn.actions]);
+      check('a cluster of a constellation the person owns offers the same buttons as a constellation (Open, Listing, Add a friend, Remove); its Open is its own button ("open-cluster", not the lounge\'s)', ['open-cluster', 'listing', 'invite', 'remove'].every((a) => sSt.actions.indexOf(a) >= 0 && sDn.actions.indexOf(a) >= 0) && sSt.actions.indexOf('lounge') < 0 && sDn.actions.indexOf('lounge') < 0 && sLw.actions.indexOf('lounge') >= 0 && sLw.actions.indexOf('open-cluster') < 0, [sSt.actions, sDn.actions, sLw.actions]);
       check('the line naming the constellation lies inside the card on the row of the name and the address, clear of both', [sSt, sDn].every((c) => !!c.chipBox && c.chipBox.x >= c.box.x && c.chipBox.r <= c.box.r + 0.5 && c.chipBox.w > 20 && c.chipBox.h > 8 && (c.chipBox.r <= c.nameBox.x + 0.5 || c.chipBox.x >= c.nameBox.r - 0.5 || c.chipBox.b <= c.nameBox.y + 0.5 || c.chipBox.y >= c.nameBox.b - 0.5) && (c.chipBox.r <= c.addrBox.x + 0.5 || c.chipBox.x >= c.addrBox.r - 0.5 || c.chipBox.b <= c.addrBox.y + 0.5 || c.chipBox.y >= c.addrBox.b - 0.5)), [sSt.chipBox, sSt.nameBox, sSt.addrBox]);
       const kindColor = await frame.evaluate(([src, addr]) => { const w2 = (new Function('return ' + src))(); const c = w2.targetMorph.renderContext().shapeNode.querySelector('[data-lcx=row][data-address="' + addr + '"] [data-lcx=kind]'); return c ? getComputedStyle(c).color : null; }, [WIN, A('studio')]);
       check('the line is not drawn in the accent (pink or purple) and is not one of the state colours: a kind is not a state', !!kindColor && !pink.test(kindColor) && !purple.test(kindColor) && w.cards.every((r) => r.color !== kindColor), [kindColor, w.cards.map((r) => r.color)]);
@@ -748,6 +751,169 @@ const purple = /rgb\(103, ?58, ?183\)/, pink = /rgb\(204, ?0, ?87\)/;
       check('the waiting cluster\'s own card still says cluster, in its sentence and in its mark', (() => { const c = wc && wc.cards.find((x) => x.address === A('vcl')); return !!c && c.kind === 'cluster' && c.chip === 'Cluster in vault'; })(), wc && wc.cards.map((x) => [x.address, x.kind, x.chip]));
       await page.screenshot({ path: path.join(WORK, 'cxs-18-waiting.png') });
       check('nothing in phase 9 went outside the package and the hosts', outside.length === 0, outside.slice(0, 5));
+    }
+
+    // ---- OPEN on a cluster's row: the shell's question first, then the cluster's own window (not the lounge, which is a constellation's page) ----------------------------------
+    phase = '10 Open on a cluster: the shell asks first, then the cluster\'s own window';
+    {
+      const kindNow = () => frame.evaluate(() => window.keo.init.startup.kind);
+      const roomNow = () => frame.evaluate(() => { const c = lively.identity.RoomView && lively.identity.RoomView._shown; return c ? { name: c._name, local: !!c._local, title: c._room && c._room.name, call: !!document.querySelector('[data-room-call]'), note: c._localNoteText || null } : null; });
+      const gumN = () => page.evaluate(() => (window.__cc ? window.__cc.gum.length : -1));
+      const questionShown = () => page.evaluate(() => { const e = document.querySelector('#keo-confirm'); return !!e && !e.hidden; });
+      const noteNow = async () => { const r = await readWin(frame); return r && r.note ? { text: r.note.text, cls: r.note.cls } : null; };
+      const scrollTo = (n) => frame.evaluate(([src, addr]) => { const w2 = (new Function('return ' + src))(); const c = w2.targetMorph.renderContext().shapeNode.querySelector('[data-lcx=row][data-address="' + addr + '"]'); if (c) c.scrollIntoView({ block: 'start' }); }, [WIN, A(n)]);
+      const pressOpen = async (n) => { await scrollTo(n); await sleep(250); await click(page, await selRect(frame, rowSel(A(n), 'open-cluster')), 'Open on ' + n); };
+      // the question as a person reads it, with what the world looked like while it was up (nothing is opened until it is answered)
+      const askRead = async (yes, shot) => {
+        await page.waitForSelector('#keo-confirm:not([hidden])', { timeout: 20000 });
+        const q = await page.evaluate(() => ({ title: document.querySelector('#keo-confirm .title').textContent, text: document.querySelector('#keo-confirm .text').textContent, yes: document.querySelector('#keo-confirm button[data-ans="yes"]').textContent, yesClass: document.querySelector('#keo-confirm button[data-ans="yes"]').className, no: document.querySelector('#keo-confirm button[data-ans="no"]').textContent }));
+        const during = { room: await roomNow(), kind: await kindNow(), gum: await gumN() };
+        if (shot) await page.screenshot({ path: path.join(WORK, shot) });
+        await page.click('#keo-confirm button[data-ans="' + (yes ? 'yes' : 'no') + '"]');
+        return { q, during };
+      };
+
+      const mkT = keoCall(frame, 'cx.makeroom', { parent: A('club'), name: 'talk', join: 'invite', voice: true });
+      await answer(true); const mkTr = await mkT;
+      check('(setup) a private cluster "talk" with voice is made in club, and its first key is made', mkTr.ok && mkTr.r.address === A('talk') && mkTr.r.sealed === true && mkTr.r.keyed === true, mkTr);
+      // a cluster that is not private but has voice (a call is never offered in it), and a private one with voice that is then archived (a call is never offered in it either)
+      const mkC = keoCall(frame, 'cx.makeroom', { parent: A('lawn'), name: 'chorus', join: 'open', voice: true });
+      await answer(true); const mkCr = await mkC;
+      check('(setup) a cluster "chorus" with voice that is NOT private is made in lawn', mkCr.ok && mkCr.r.address === A('chorus') && mkCr.r.sealed === false, mkCr);
+      const mkQ = keoCall(frame, 'cx.makeroom', { parent: A('club'), name: 'choir', join: 'invite', voice: true });
+      await answer(true); const mkQr = await mkQ;
+      check('(setup) a private cluster "choir" with voice is made in club', mkQr.ok && mkQr.r.address === A('choir') && mkQr.r.sealed === true && mkQr.r.keyed === true, mkQr);
+      const arC = keoCall(frame, 'cx.archive', { address: A('choir'), archived: true });
+      const arQ = await answer(true); const arCr = await arC;
+      check('(setup) "choir" is archived (the shell asked first)', arCr.ok && /Archive the room/.test(arQ.title) && arCr.r.archived === true, [arQ.title, arCr]);
+      await post('hid', O, 'genesis', { name: 'hid', host: H.host, policy: { join: 'invite', sealed: true }, parent: 'vault' });
+      await clickSel(page, frame, L('tab-list'));
+      w = await until(async () => { const r = await readWin(frame); return r && r.view === 'list' && ['studio', 'den', 'talk', 'chorus', 'lawn'].every((n) => r.cards.some((x) => x.address === A(n) && x.state)) ? r : null; }, 45000);
+      const by10 = (n) => (w && w.cards.find((x) => x.address === A(n))) || {};
+      check('(setup) "talk" is on the list as a cluster, and its Open is the cluster\'s own button like studio\'s and den\'s, and a constellation\'s is still the lounge\'s', !!w && by10('talk').kind === 'cluster' && ['studio', 'den', 'talk'].every((n) => by10(n).actions.indexOf('open-cluster') >= 0 && by10(n).actions.indexOf('lounge') < 0) && by10('lawn').actions.indexOf('lounge') >= 0 && by10('lawn').actions.indexOf('open-cluster') < 0, w && w.cards.map((x) => [x.name, x.kind, x.actions]));
+      const kind0 = await kindNow(), sign0 = await signCount(), posts0 = pagePosts, gets0 = gets;
+
+      // -- the cluster that is not private: the question, a No
+      await pressOpen('studio');
+      let a = await askRead(false, 'cxs-19-open-question.png');
+      check('Open on a cluster\'s row puts the shell\'s question, titled with the cluster\'s address, with Open it (the green, safe button) and Cancel', a.q.title === 'Open the cluster ' + A('studio') + '?' && a.q.yes === 'Open it' && a.q.no === 'Cancel' && /\bsafe\b/.test(a.q.yesClass), a.q);
+      check('the question names the cluster, its constellation and its host, and says what it has: no voice, a kept chat, not private, nothing can be written, that the person is in it', (() => { const t = a.q.text; return t.indexOf('Your webputer asked for this. If you did not just press Open, press Cancel. studio is a cluster of lawn on ' + H.host + '.') === 0 && /It has no voice or video\./.test(t) && /It keeps its chat\./.test(t) && /It is not private: anybody who can reach the host can read it, and nothing can be written in it from here\./.test(t) && /You are in it\./.test(t); })(), a.q.text);
+      check('the question says opening turns on no microphone or camera and writes nothing, that its reads carry no passkey, and offers no call (there is no voice); it never says constellation or that the passkey is asked', (() => { const t = a.q.text; return /Opening turns on no microphone or camera and writes nothing\./.test(t) && /carry no passkey and no signature/.test(t) && !/call/i.test(t) && !/constellation/i.test(t) && !/passkey is asked/i.test(t); })(), a.q.text);
+      check('while the question is up nothing is open: no cluster window, the world has not moved, no microphone asked for', a.during.room === null && a.during.kind === kind0 && a.during.gum === 0, a.during);
+      await sleep(600);
+      let nt = await until(async () => { const x = await noteNow(); return x && /Not opened/.test(x.text) ? x : null; }, 6000);
+      check('a No opens nothing and the window says so as information, in the shell\'s words ("Not opened: it was not confirmed." and the window\'s "Nothing was sent.")', !!nt && nt.text === 'Not opened: it was not confirmed. Nothing was sent.' && !/error/.test(nt.cls), nt);
+      check('...no cluster window is open, the world has not moved, and nothing was written or asked of the passkey', (await roomNow()) === null && (await kindNow()) === kind0 && pagePosts === posts0 && (await signCount()) === sign0, [await roomNow(), pagePosts - posts0]);
+
+      // -- straight after a No the shell does not ask again (its ten seconds), and says so
+      await pressOpen('studio');
+      await sleep(1500);
+      nt = await noteNow();
+      check('an Open straight after a No puts no second question and the window says the shell\'s words ("That was declined a moment ago.")', !(await questionShown()) && !!nt && nt.text === 'That was declined a moment ago.', [await questionShown(), nt]);
+      await sleep(10500);
+
+      // -- a Yes opens the cluster's window, beside this one, and the world stays where it is
+      await pressOpen('studio');
+      a = await askRead(true);
+      let rn = await until(roomNow, 30000);
+      check('a Yes opens the cluster\'s own window for studio (the room window in its local mode, named studio), and the Constellations window is still there', !!rn && rn.name === A('studio') && rn.local === true && rn.title === 'studio' && !!(await frame.evaluate((src) => !!(new Function('return ' + src))(), WIN)), rn);
+      check('the world did not move (it is not the lounge): the same start kind as before, and the sentence of the No is gone from the window', (await kindNow()) === kind0 && !(await noteNow()), [await kindNow(), await noteNow()]);
+      check('a cluster that is not private has no Join call (and no voice): nothing in its window offers a call', rn.call === false, rn);
+      await frame.evaluate(() => lively.identity.RoomView._shown.leave());
+      check('(the window is closed again by its own Drift)', await until(async () => (await roomNow()) === null, 8000));
+
+      // -- a private cluster that keeps its chat and has no voice
+      await pressOpen('den');
+      a = await askRead(true);
+      check('a private cluster\'s question says it is private, that its messages are sealed with the members\' key, that the person is in it, and says nothing about a call', (() => { const t = a.q.text; return t.indexOf('studio') < 0 && /den is a cluster of club on /.test(t) && /It is private: its messages are sealed with a key that only its members hold, and keo opens them with the keys this device holds\./.test(t) && /You are in it\./.test(t) && !/call/i.test(t); })(), a.q.text);
+      rn = await until(roomNow, 30000);
+      check('...its window opens (named den) with no Join call', !!rn && rn.name === A('den') && rn.call === false, rn);
+      await frame.evaluate(() => lively.identity.RoomView._shown.leave());
+      await until(async () => (await roomNow()) === null, 8000);
+
+      // -- a cluster that is not private but has voice: the question promises no call and the window offers none, though the person is in it and it has voice
+      const memberKnown = () => frame.evaluate(() => { const c = lively.identity.RoomView._shown; return !!c && c._localMember !== null && c._localMember !== undefined; });
+      await pressOpen('chorus');
+      a = await askRead(true);
+      check('the question for a cluster with voice that is not private says so, that nothing can be written in it, and that no call can be made from there (it promises none)', (() => { const t = a.q.text; return /chorus is a cluster of lawn on /.test(t) && /It has voice\./.test(t) && /It is not private: anybody who can reach the host can read it, and nothing can be written in it from here\./.test(t) && /You are in it\./.test(t) && /No call can be made from there: a call needs a private cluster that you are in and that is not archived\./.test(t) && !/Join call in that window/.test(t); })(), a.q.text);
+      rn = await until(async () => { const x = await roomNow(); return x && (await memberKnown()) ? x : null; }, 30000);
+      check('...its window opens (named chorus), the person is known to be in it, and it still has no Join call (it is not private)', !!rn && rn.name === A('chorus') && rn.call === false, rn);
+      await frame.evaluate(() => lively.identity.RoomView._shown.leave());
+      await until(async () => (await roomNow()) === null, 8000);
+
+      // -- a private cluster with voice: the call is promised only where the window offers it
+      await pressOpen('talk');
+      a = await askRead(true, 'cxs-20-open-question-voice.png');
+      check('the question for a private cluster with voice says it has voice and that a call starts only if the person presses Join call in that window, asked again', (() => { const t = a.q.text; return /talk is a cluster of club on /.test(t) && /It has voice\./.test(t) && !/video/i.test(t) && /A call starts only if you press Join call in that window, and keo asks you again then\./.test(t); })(), a.q.text);
+      rn = await until(async () => { const x = await roomNow(); return x && x.call ? x : null; }, 30000);
+      check('its window opens (named talk) with a Join call button', !!rn && rn.name === A('talk') && rn.call === true, rn);
+      const railText = await frame.evaluate(() => { const c = lively.identity.RoomView._shown; return c && c._roomsPanelBox ? c._roomsPanelBox.renderContext().shapeNode.innerText : null; });
+      check('the rail lists this cluster and claims no number of people for it (opened from here, its people are not known: it must not say "0 people")', typeof railText === 'string' && /talk/.test(railText) && !/people|person/.test(railText), railText);
+      const hdrNow = () => frame.evaluate(() => {
+        const c = lively.identity.RoomView._shown; if (!c || !c._headerBox) return null;
+        const box = (m) => { const b = m.renderContext().shapeNode.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height, r: b.right, b: b.bottom }; };
+        const kids = c._headerBox.submorphs.map((m) => ({ text: (m.textString || (m.submorphs[0] && m.submorphs[0].textString) || '').trim(), box: box(m) }));
+        const n = document.querySelector('[data-room-call]'), cb = n && n.getBoundingClientRect(), lab = n && n.querySelector('span');
+        return { hb: box(c._headerBox), kids, call: n ? { x: cb.x, y: cb.y, w: cb.width, h: cb.height, r: cb.right, b: cb.bottom, text: n.innerText.trim(), bg: getComputedStyle(n).backgroundColor, color: lab ? getComputedStyle(lab).color : null, tip: c._headerBox.submorphs.length } : null };
+      });
+      let hd = await hdrNow();
+      const ov = (p, q2) => p.x < q2.r - 0.5 && q2.x < p.r - 0.5 && p.y < q2.b - 0.5 && q2.y < p.b - 0.5;
+      const neighbours = hd ? hd.kids.filter((k) => ['search', 'settings', 'Drift'].indexOf(k.text) >= 0) : [];
+      check('the Join call pill is green with white words, inside the header, and lies clear of the search, the gear and Drift', !!hd && !!hd.call && /^Join call$/.test(hd.call.text) && hd.call.bg === 'rgb(47, 158, 91)' && /255, 255, 255/.test(hd.call.color || '') && hd.call.x >= hd.hb.x && hd.call.r <= hd.hb.r && hd.call.y >= hd.hb.y && hd.call.b <= hd.hb.b + 0.5 && neighbours.length === 3 && neighbours.every((k) => !ov(hd.call, k.box)), hd && [hd.call, neighbours.map((k) => [k.text, k.box.x, k.box.r])]);
+      await page.screenshot({ path: path.join(WORK, 'cxs-21-room-window-talk.png') });
+
+      // -- a real press on Join call: the shell's own panel, and nothing captured until Join is pressed in it
+      const callPanel = () => page.evaluate(() => { const e = document.querySelector('#keo-cxcall'); return e && !e.hidden ? { title: e.querySelector('.title').textContent, status: e.querySelector('.status').textContent, buttons: [...e.querySelectorAll('button')].map((b) => b.textContent) } : null; });
+      await click(page, await rectOf(frame, () => document.querySelector('[data-room-call]')), 'Join call');
+      const up = await until(callPanel, 20000);
+      check('a real click on Join call raises the SHELL\'s call panel, naming the cluster, with Join and Cancel', !!up && up.title === A('talk') && eq(up.buttons, ['Join', 'Cancel']), up);
+      check('nothing is captured and the passkey is not asked until Join is pressed in that panel', (await gumN()) === 0 && (await signCount()) === sign0, [await gumN(), (await signCount()) - sign0]);
+      await page.click('#keo-cxcall button.cancel');
+      const ended = await until(async () => { const x = await callPanel(); return x && eq(x.buttons, ['Close']) ? x : null; }, 10000);
+      check('Cancel in the shell\'s panel ends the ask in its own words ("You did not join.") and leaves only Close', !!ended && ended.status === 'You did not join.', ended);
+      await page.click('#keo-cxcall button.close');
+      const back = await until(async () => { const x = await hdrNow(); return x && x.call && x.call.text === 'Join call' && !(await callPanel()) ? x : null; }, 15000);
+      check('Closing the panel leaves the window as it was: the button is "Join call" again, no sentence of refusal, nothing captured, no passkey, nothing written', !!back && !(await callPanel()) && (await gumN()) === 0 && (await signCount()) === sign0 && pagePosts === posts0 && !(await roomNow()).note, [back && back.call, await gumN(), await roomNow()]);
+      // -- a second press while the shell's panel is up: the shell refuses in its words, and the window says them above the message box (nothing starts)
+      await click(page, await rectOf(frame, () => document.querySelector('[data-room-call]')), 'Join call (again)');
+      const up2 = await until(callPanel, 20000);
+      await click(page, await rectOf(frame, () => document.querySelector('[data-room-call]')), 'Join call (a second press while the panel is up)');
+      const refusedNote = await until(async () => { const x = await roomNow(); return x && x.note ? x : null; }, 15000);
+      check('a second press on Join call while the shell\'s panel is up is refused in the shell\'s words and the window says them above the box (nothing is started)', !!up2 && !!refusedNote && /call/i.test(refusedNote.note) && (await gumN()) === 0 && (await callPanel()) !== null, [up2, refusedNote]);
+      await page.click('#keo-cxcall button.cancel');
+      await until(async () => { const x = await callPanel(); return x && eq(x.buttons, ['Close']) ? x : null; }, 10000);
+      await page.click('#keo-cxcall button.close');
+      await until(async () => !(await callPanel()), 10000);
+      await frame.evaluate(() => lively.identity.RoomView._shown.leave());
+      await until(async () => (await roomNow()) === null, 8000);
+
+      // -- an archived private cluster with voice: the question says archived and promises no call, and the window offers none
+      const dArc = keoCall(frame, 'cx.roomopen', { address: A('choir') });
+      await page.waitForSelector('#keo-confirm:not([hidden])', { timeout: 20000 });
+      const arcText = await page.evaluate(() => document.querySelector('#keo-confirm .text').textContent);
+      await page.click('#keo-confirm button[data-ans="yes"]'); await dArc;
+      check('the question for an archived private cluster with voice says it is archived and read-only and that no call can be made from there', /choir is a cluster of club on /.test(arcText) && /It is archived, so it is read-only\./.test(arcText) && /No call can be made from there/.test(arcText) && !/Join call in that window/.test(arcText), arcText);
+      await frame.evaluate((addr) => { lively.identity.RoomView.openLocal(addr, {}); }, A('choir'));
+      rn = await until(async () => { const x = await roomNow(); return x && x.name === A('choir') && (await memberKnown()) ? x : null; }, 30000);
+      check('...its window (opened straight) has no Join call, though the person is in it and it is private with voice (it is archived)', !!rn && rn.call === false, rn);
+      await frame.evaluate(() => lively.identity.RoomView._shown.leave());
+      await until(async () => (await roomNow()) === null, 8000);
+
+      // -- what the shell refuses, in words, before any question
+      const refuse = async (args) => { const r = await keoCall(frame, 'cx.roomopen', args); return { r, up: await questionShown() }; };
+      let f1 = await refuse({ address: A('lawn') });
+      check('a constellation that is not a cluster is refused in the shell\'s words with no question', f1.r.ok === false && /is not a room\.$/.test(f1.r.e) && !f1.up, f1);
+      let f2 = await refuse({ address: A('hid') });
+      check('a private cluster that is not on the person\'s list is refused in words with no question (the shell does not read it)', f2.r.ok === false && /list/i.test(f2.r.e) && !f2.up, f2);
+      let f3 = await refuse({ address: 'someone@example.com' });
+      check('a webID, an empty address and no address at all are refused in words with no question', f3.r.ok === false && /webID/.test(f3.r.e) && !f3.up && (await refuse({ address: '' })).r.ok === false && (await refuse({})).r.ok === false && !(await questionShown()), f3);
+      check('what was refused wrote nothing and asked no passkey', pagePosts === posts0 && (await signCount()) === sign0, [pagePosts - posts0, (await signCount()) - sign0]);
+      const direct = keoCall(frame, 'cx.roomopen', { address: A('studio') });
+      await page.waitForSelector('#keo-confirm:not([hidden])', { timeout: 20000 }); await page.click('#keo-confirm button[data-ans="yes"]');
+      const dr = await direct;
+      check('a Yes gives back the address and nothing else (no key, id or identity), and still no passkey and no POST', dr.ok && eq(Object.keys(dr.r), ['address']) && dr.r.address === A('studio') && (await signCount()) === sign0 && pagePosts === posts0, dr);
+      check('through the whole of phase 10 the page made only plain reads of the host (no POST of its own) and asked for no microphone', pagePosts === posts0 && (await gumN()) === 0 && gets > gets0, [pagePosts - posts0, await gumN(), gets - gets0]);
+      check('nothing in phase 10 went outside the package and the hosts', outside.length === 0, outside.slice(0, 5));
     }
 
     note((notRun ? notRun + ' check(s) NOT RUN because the package lacks the MenuBarEntry change; ' : 'every check ran (the package has the MenuBarEntry change); ') + 'screenshots are in ' + WORK);

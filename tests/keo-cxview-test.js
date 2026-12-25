@@ -137,6 +137,32 @@ const nrows = (list) => list.map((k) => ({ state: 'approve', kind: k }));
 ok('the notice names what waits: constellations as before, clusters as clusters, and a mix as both', v.noticeFrom(nrows(['constellation'])).text === '1 constellation key needs your approval' && v.noticeFrom(nrows(['cluster'])).text === '1 cluster key needs your approval' && v.noticeFrom(nrows(['cluster', 'cluster'])).text === '2 cluster keys need your approval' && v.noticeFrom(nrows(['cluster', 'constellation'])).text === '2 constellation and cluster keys need your approval' && v.noticeFrom(nrows([null, 'constellation'])).text === '2 constellation keys need your approval');
 ok('the notice counts every row that waits, whatever it is, and its number is the same as before', v.noticeFrom(nrows(['cluster', 'constellation', 'cluster'])).waiting === 3 && v.noticeFrom([{ state: 'approve', kind: 'cluster' }, { state: 'open', kind: 'cluster' }]).waiting === 1);
 
+// ---- the question before a cluster's window is opened (keo-cxview.js roomOpenText, asked by the shell's op cx.roomopen): what the cluster is and has, what opening does and does not do
+const who = { name: 'studio', host: 'h.example.com' };
+const rm = (more) => Object.assign({ parent: 'plaza', join: 'open', sealed: true, voice: true, video: false, ephemeral: false }, more || {});
+const ot = (room, member) => v.roomOpenText(who, room, member);
+ok('the question begins as the shell\'s other questions do, and names the cluster, its constellation and its host', /^Your webputer asked for this\. If you did not just press Open, press Cancel\. studio is a cluster of plaza on h\.example\.com\. /.test(ot(rm(), true)), ot(rm(), true).slice(0, 200));
+ok('a private cluster with voice that the person is in: says what it has, that it is sealed, that the person is in it, and that a call starts only on Join call, asked again', (() => { const t = ot(rm(), true); return /It has voice\./.test(t) && /It keeps its chat\./.test(t) && /It is private: its messages are sealed/.test(t) && /You are in it\./.test(t) && /A call starts only if you press Join call in that window, and keo asks you again then\./.test(t); })(), ot(rm(), true));
+ok('opening is said to turn on no microphone or camera and to write nothing, and the reads are said to carry no passkey and no signature', (() => { const t = ot(rm(), true); return /Opening turns on no microphone or camera and writes nothing\./.test(t) && /plain requests that carry no passkey and no signature, and again every ten seconds/.test(t); })());
+ok('the question never says the passkey is asked (opening asks none), and never says constellation (this is a cluster)', [rm(), rm({ video: true }), rm({ sealed: false }), rm({ ephemeral: true }), rm({ archived: true })].every((r) => [true, false, undefined].every((m) => !/asked once|asked twice|passkey is asked/i.test(ot(r, m)) && !/constellation/i.test(ot(r, m)))));
+ok('a video cluster says that video is not available on this screen yet and only sound can be used; one without video does not say it', /It has voice and video\. Video is not available on this screen yet, so only sound can be used\./.test(ot(rm({ video: true }), true)) && !/Video is not available/.test(ot(rm(), true)));
+ok('a cluster with no voice says so and says nothing about a call', (() => { const t = ot(rm({ voice: false }), true); return /It has no voice or video\./.test(t) && !/call/i.test(t); })());
+ok('a cluster that keeps no chat says there is no chat to read; one that keeps it says it keeps it', /does not keep its chat, so there is no chat to read in it\./.test(ot(rm({ ephemeral: true }), true)) && /It keeps its chat\./.test(ot(rm(), true)) && !/does not keep/.test(ot(rm(), true)));
+ok('a cluster that is not private says anybody who can reach the host can read it and nothing can be written from here, and not that it is sealed', (() => { const t = ot(rm({ sealed: false }), true); return /It is not private: anybody who can reach the host can read it, and nothing can be written in it from here\./.test(t) && !/sealed/.test(t); })());
+ok('the person is said to be in it, not in it (read but not write), or nothing at all when it is not known', /You are in it\./.test(ot(rm(), true)) && /You are not in it, so you can read what is there but not write\./.test(ot(rm(), false)) && [undefined, null, 'yes', 1].every((m) => !/You are (not )?in it/.test(ot(rm(), m))));
+ok('an archived cluster says it is read-only; one that was never archived does not', /It is archived, so it is read-only\./.test(ot(rm({ archived: true }), true)) && !/archived/.test(ot(rm(), true)) && !/archived/.test(ot(rm({ archived: false }), true)));
+ok('the call is promised only where the window offers one (private, voice, the person is in it, not archived); everywhere else with voice it says no call can be made', (() => {
+  let good = true;
+  [true, false].forEach((sealed) => [true, false, undefined].forEach((m) => [true, undefined].forEach((arch) => {
+    const t = ot(rm({ sealed, archived: arch }), m), offered = sealed && m === true && arch !== true;
+    if (/Join call/.test(t) !== offered) good = false;
+    if (/No call can be made from there: a call needs a private cluster that you are in and that is not archived\./.test(t) === offered) good = false;
+  })));
+  return good;
+})());
+ok('what the room says about its look (a title, a reason) is not carried into the question, nor is anything of an identity', (() => { const t = ot(rm({ look: { title: 'SECRET-TITLE' }, lookState: 'open', why: 'SECRET-WHY', id: 'did:keo:zzz', key: 'KEYBYTES' }), true); return !/SECRET|did:keo|KEYBYTES/.test(t); })());
+ok('the question is one plain paragraph of sentences (no markup, no line breaks), as the shell prints it', [rm(), rm({ video: true, archived: true }), rm({ sealed: false, ephemeral: true })].every((r) => !/[<>\n]/.test(ot(r, true))));
+
 // ---- what the world is handed
 ok('nothing in a row but names, states and sentences: the keys of a row are a fixed small set', out.rows.every((x) => eq(Object.keys(x).sort(), ['added', 'address', 'due', 'held', 'host', 'kind', 'label', 'name', 'parent', 'role', 'state', 'text', 'waiting'])));
 ok('...and a cluster\'s row has the very same keys (the parent is a name, not an address, id or key)', eq(Object.keys(row(room('ok', heldEps))).sort(), ['added', 'address', 'due', 'held', 'host', 'kind', 'label', 'name', 'parent', 'role', 'state', 'text', 'waiting']) && !/did:keo/.test(JSON.stringify(row(room('ok', heldEps)))));

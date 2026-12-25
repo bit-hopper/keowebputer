@@ -1051,6 +1051,30 @@
     // passkey; never a key. A private room is read only when it is on the person's list, as for its posts.
     //   cx.room { address } -> { address, parent, join, sealed, voice, video, ephemeral, look, lookState: 'none' | 'open' | 'wait' | 'broken', why?, manage }
     'cx.room': function (a) { a = a || {}; return window.keoCxFeed.room({ address: a.address }); },
+    // THE QUESTION BEFORE A CLUSTER'S ROOM WINDOW IS OPENED (from a cluster's row in the Constellations window). The world asks; the shell reads the cluster (plain GETs: cx.room and the
+    // first line of cx.chat, which says whether the person is in it), refuses in words what cannot be opened (an address that is not a cluster, one that is private and not on the
+    // person's list, nobody signed in) BEFORE any question, then asks, naming what the cluster is and has and saying that opening turns on no microphone or camera and writes nothing.
+    // It is information first, not consent: opening only reads, and a call has its own panel when it is asked for. The answer is { address } after a "yes"; a "no" is a refusal in words.
+    // A world that skips this question gets nothing by it (cx.room and cx.chat are open to it anyway): the question is for the person, not a lock.
+    //   cx.roomopen { address } -> { address }
+    'cx.roomopen': function (a) {
+      a = a || {};
+      var p = window.keoCxView.parse(a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        return Promise.all([window.keoCxFeed.room({ address: p.address }), window.keoCxFeed.chat({ address: p.address, limit: 1 })]).then(function (rs) {
+          var room = rs[0], member = rs[1] && rs[1].space ? rs[1].space.member : undefined;
+          return window.keoConfirm.ask({
+            title: 'Open the cluster ' + p.address + '?', did: s.did, label: s.label, yes: 'Open it', no: 'Cancel', safe: true,
+            text: window.keoCxViewLogic.roomOpenText({ name: p.name, host: p.host }, room, member)
+          }).then(function (yes) {
+            if (yes !== true) throw new Error('Not opened: it was not confirmed.');
+            return { address: p.address };
+          });
+        });
+      });
+    },
     // THE ROOMS OF A CONSTELLATION (keo-hostclient.js rooms): a list for a person to choose from, read from the host. `mine` false or left out asks for the rooms anybody may see
     // (one plain GET: no question, no passkey); `mine: true` asks, in the person's name, for the ones THEY may see too (a signed request: the shell asks first, as for the
     // admin reads, only when no certificate for that host is held yet, and the passkey follows that). What a room really is comes from reading its own log (cx.room).

@@ -138,7 +138,30 @@
     return out;
   }
 
-  var logic = { parseAddress: parseAddress, rowFor: rowFor, rowsFrom: rowsFrom, noticeFrom: noticeFrom, summaryOf: summaryOf, LABELS: LABELS };
+  // The words of the question the shell puts before a cluster's room window is opened (the op cx.roomopen): what the cluster is and has, as its log reads (`room` is
+  // keoCxFeed.room's answer; `member` is whether the person is in it: true, false, or anything else for "not known", which says nothing), and what opening does and does not
+  // do. Opening reads and shows; it turns nothing on. The question is information first: nothing it names starts until the person presses something in the window, and the
+  // call has its own panel then. `who` = { name, host } as the address parsed. It never says the passkey is asked: opening asks none (the reads are plain).
+  function roomOpenText(who, room, member) {
+    var out = ['Your webputer asked for this. If you did not just press Open, press Cancel.'];
+    out.push(who.name + ' is a cluster of ' + room.parent + ' on ' + who.host + '.');
+    out.push(room.video ? 'It has voice and video. Video is not available on this screen yet, so only sound can be used.' : room.voice ? 'It has voice.' : 'It has no voice or video.');
+    out.push(room.ephemeral ? 'It does not keep its chat, so there is no chat to read in it.' : 'It keeps its chat.');
+    out.push(room.sealed
+      ? 'It is private: its messages are sealed with a key that only its members hold, and keo opens them with the keys this device holds.'
+      : 'It is not private: anybody who can reach the host can read it, and nothing can be written in it from here.');
+    if (member === true) out.push('You are in it.');
+    else if (member === false) out.push('You are not in it, so you can read what is there but not write.');
+    if (room.archived === true) out.push('It is archived, so it is read-only.');
+    out.push('Opening it shows it in a window here. keo reads its log from the host with plain requests that carry no passkey and no signature, and again every ten seconds while ' +
+      'the window is open. Opening turns on no microphone or camera and writes nothing.');
+    if (room.voice) out.push(room.sealed && member === true && room.archived !== true
+      ? 'A call starts only if you press Join call in that window, and keo asks you again then.'
+      : 'No call can be made from there: a call needs a private cluster that you are in and that is not archived.');
+    return out.join(' ');
+  }
+
+  var logic = { parseAddress: parseAddress, rowFor: rowFor, rowsFrom: rowsFrom, noticeFrom: noticeFrom, summaryOf: summaryOf, roomOpenText: roomOpenText, LABELS: LABELS };
   if (node) { module.exports = logic; return; }
   root.keoCxViewLogic = logic;
 
