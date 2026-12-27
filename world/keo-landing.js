@@ -62,7 +62,7 @@
   var TEMPLATE =
     '<div class="kl-stage">' +
       '<header class="kl-top">' +
-        '<div class="kl-tape" role="img" aria-label="Webputer">' + TAPE + '<span aria-hidden="true">Webputer</span></div>' +
+        '<div class="kl-tape" role="img" aria-label="keo Webputer">' + TAPE + '<span class="kl-tape-kicker" aria-hidden="true">keo <span class="kl-ribbon">\uD83C\uDF80</span></span><span class="kl-tape-name" aria-hidden="true">Webputer</span></div>' +
         '<div class="kl-tools">' +
           '<button class="kl-tool kl-theme" type="button" data-kl-act="theme" aria-pressed="false"></button>' +
           '<button class="kl-tool kl-door" type="button" data-kl="login">' + DOOR + '<span>Get started</span></button>' +

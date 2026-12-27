@@ -11,6 +11,7 @@
 @font-face { font-family: 'Jost'; font-weight: 600; font-style: normal; font-display: swap; src: url('fonts/jost-latin-600-normal.woff2') format('woff2'); }
 @font-face { font-family: 'Pixelify Sans'; font-weight: 700; font-style: normal; font-display: swap; src: url('fonts/pixelify-sans-latin-700-normal.woff2') format('woff2'); }
 @font-face { font-family: 'Fredoka'; font-weight: 700; font-style: normal; font-display: swap; src: url('fonts/fredoka-latin-700-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Baloo 2'; font-weight: 800; font-style: normal; font-display: swap; src: url('fonts/baloo-2-latin-800-normal.woff2') format('woff2'); }
 @font-face { font-family: 'Cormorant Garamond'; font-weight: 400; font-style: italic; font-display: swap; src: url('fonts/cormorant-garamond-latin-400-italic.woff2') format('woff2'); }
 
 /* The page's own box: the whole window, with its own stacking context so the map's internal layers cannot climb over a dialog
@@ -91,8 +92,13 @@
 /* The Webputer mark: slanted pink paper tape with the name printed on it, over the water at the top left */
 .kl-tape { position: absolute; z-index: 5; left: 34px; top: 62px; display: inline-flex; align-items: center; justify-content: center; padding: 14px 40px; transform: rotate(-17deg); transform-origin: center; pointer-events: none; }
 .kl-tape svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 6px 12px var(--kl-soft)); }
-.kl-tape span { position: relative; z-index: 1; font-family: 'Fredoka', 'Jost', system-ui, sans-serif; font-weight: 700; font-size: 52px; line-height: 1; letter-spacing: 0.02em; text-transform: uppercase; white-space: nowrap;
+.kl-tape-name, .kl-tape-kicker { position: relative; z-index: 1; font-family: 'Fredoka', 'Jost', system-ui, sans-serif; font-weight: 700; font-size: 52px; line-height: 1; letter-spacing: 0.02em; text-transform: uppercase; white-space: nowrap;
   color: #55e36e; -webkit-text-stroke: 0.15em #ff008c; paint-order: stroke fill; }
+/* "keo" and a ribbon: small, in white soft lower-case letters (Baloo 2, a chubby rounded face, so it is NOT the name's lettering), centred over the
+   tape and slanted with it (it is inside the tape's box, which is the thing that is rotated). It sits above the paper, on the water, so it keeps
+   the sticker's pink outline; the ribbon is a picture glyph and takes no outline. */
+.kl-tape-kicker { position: absolute; left: 0; right: 0; bottom: calc(100% - 6px); font-family: 'Baloo 2', 'Fredoka', 'Jost', system-ui, sans-serif; font-weight: 800; font-size: 38px; word-spacing: -0.12em; text-align: center; text-transform: none; color: #ffffff; }
+.kl-tape-kicker .kl-ribbon { font-size: 0.82em; vertical-align: -0.04em; -webkit-text-stroke: 0; letter-spacing: 0; font-family: 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif; }
 
 /* The title: drawn as pixel blocks by landing/title.js over this heading, which is transparent once they are drawn and is the title as plain
    type (white, outlined in pink) if they cannot be */
