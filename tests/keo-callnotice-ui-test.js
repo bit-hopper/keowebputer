@@ -104,7 +104,7 @@ const toastBtn = (frame, name) => rectOf(frame, '() => { const t = $world.submor
     await page.goto(`chrome-extension://${ID}/start.html`);
     let frame = await waitForWorld(page);
     const ask = async (yes) => { await page.bringToFront(); await page.waitForSelector('#keo-confirm:not([hidden])', { timeout: 30000 }); await page.click('#keo-confirm button[data-ans="' + (yes ? 'yes' : 'no') + '"]'); };
-    const panel = () => page.evaluate(() => { const e = document.querySelector('#keo-cxcall'); return e && !e.hidden ? { title: e.querySelector('.title').textContent, status: e.querySelector('.status').textContent, buttons: [...e.querySelectorAll('button')].map((b) => b.textContent) } : null; });
+    const panel = () => page.evaluate(() => { const e = document.querySelector('#keo-cxcall'); return e && !e.hidden ? { title: e.querySelector('.title').textContent, address: e.querySelector('.title').title, status: e.querySelector('.status').textContent, buttons: [...e.querySelectorAll('button')].map((b) => b.textContent) } : null; });
     const questionUp = () => page.evaluate(() => { const e = document.querySelector('#keo-confirm'); return !!e && !e.hidden; });
     const hostPosts = () => outside.filter((x) => x.indexOf(origin) >= 0 && /^POST /.test(x)).length;
 
@@ -202,8 +202,8 @@ const toastBtn = (frame, name) => rectOf(frame, '() => { const t = $world.submor
     const tickets0 = outside.filter((x) => /\/call$/.test(x)).length;
     await click(page, await toastBtn(frame, 'callToastJoin'), 'Join');
     const pn = await until(async () => await panel(), 15000);
-    check('a real click on Join raises the SHELL\'s panel naming the constellation, with Join and Cancel', !!pn && pn.title === H.host + '/c/hall' && eq(pn.buttons, ['Join', 'Cancel']), pn);
-    check('the panel says the microphone will be turned on, the sound sealed, and that the other members will be told', !!pn && /microphone will be turned on/.test(pn.status) && /sealed/.test(pn.status) && /other members are told you are in the call, and again when you leave/.test(pn.status), pn);
+    check('a real click on Join raises the SHELL\'s panel naming the constellation, with Join call and Cancel', !!pn && pn.address === H.host + '/c/hall' && eq(pn.buttons, ['Join call', 'Cancel']), pn);
+    check('the panel says the microphone will be turned on, the sound sealed, and that the other members will be told', !!pn && /turns on your microphone/.test(pn.status) && /sealed/.test(pn.status) && /Members are told when you join and when you leave/.test(pn.status), pn);
     check('the notice has done its part and is gone; no ticket was asked for', !!(await until(async () => !(await readToast(frame)).toast, 8000)) && outside.filter((x) => /\/call$/.test(x)).length === tickets0 && (await page.evaluate(() => window.__gum.length)) === 0);
     await page.screenshot({ path: path.join(WORK, 'cn-2-panel.png') });
     await page.click('#keo-cxcall button.cancel');

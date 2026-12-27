@@ -863,10 +863,10 @@ const purple = /rgb\(103, ?58, ?183\)/, pink = /rgb\(204, ?0, ?87\)/;
       await page.screenshot({ path: path.join(WORK, 'cxs-21-room-window-talk.png') });
 
       // -- a real press on Join call: the shell's own panel, and nothing captured until Join is pressed in it
-      const callPanel = () => page.evaluate(() => { const e = document.querySelector('#keo-cxcall'); return e && !e.hidden ? { title: e.querySelector('.title').textContent, status: e.querySelector('.status').textContent, buttons: [...e.querySelectorAll('button')].map((b) => b.textContent) } : null; });
+      const callPanel = () => page.evaluate(() => { const e = document.querySelector('#keo-cxcall'); return e && !e.hidden ? { title: e.querySelector('.title').textContent, address: e.querySelector('.title').title, status: e.querySelector('.status').textContent, buttons: [...e.querySelectorAll('button')].map((b) => b.textContent) } : null; });
       await click(page, await rectOf(frame, () => document.querySelector('[data-room-call]')), 'Join call');
       const up = await until(callPanel, 20000);
-      check('a real click on Join call raises the SHELL\'s call panel, naming the cluster, with Join and Cancel', !!up && up.title === A('talk') && eq(up.buttons, ['Join', 'Cancel']), up);
+      check('a real click on Join call raises the SHELL\'s call panel, naming the cluster, with Join call and Cancel', !!up && up.address === A('talk') && eq(up.buttons, ['Join call', 'Cancel']), up);
       check('nothing is captured and the passkey is not asked until Join is pressed in that panel', (await gumN()) === 0 && (await signCount()) === sign0, [await gumN(), (await signCount()) - sign0]);
       await page.click('#keo-cxcall button.cancel');
       const ended = await until(async () => { const x = await callPanel(); return x && eq(x.buttons, ['Close']) ? x : null; }, 10000);

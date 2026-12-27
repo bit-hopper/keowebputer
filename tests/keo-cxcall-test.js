@@ -7,6 +7,10 @@
 // every copy of the group's keys the module asked for is overwritten when the join is over, whether it worked or not, and the keys the join was given were really there
 // when it was given them; two requests made at the same moment make one call, and a second request made later is refused before the host is asked anything; a call that
 // is cancelled in the panel never touches the microphone.
+// BEFORE THE CLICK (phase Q): what the card says of the cluster and of who has said they are in the call, worked out from the one read the module already made (no second read),
+// the words for how long ago, the names (a name on the constellation's own host drawn short, any other keeping its host, people with no name counted, never listed as "Someone"),
+// the person's own announcement left out, names asked once and a failing name lookup harmless, a read that fails or never ends leaving the card without the list in time and the join
+// still offered, nothing of it in what the world is told, and two requests at one moment making one call even when the reads in between take time.
 // NOT shown: that the real relay client stops tracks itself (it does: that is why a call that has begun sending is cleaned up twice), anything drawn, any real stream.
 // Usage: node tests/keo-cxcall-test.js [<path of a keo-cxcall.js to test, default the repository's>]   (the single-breakage run points it at a changed copy)
 const path = require('path');
@@ -341,6 +345,98 @@ const whyOf = (r) => { const s = r.logic.state(); return s && s.why; };
   r = roomRig({});
   s = await r.logic.start({ address: 'x' });
   check('the same room, not archived, is asked for the call as before (the refusal is the archive\'s)', s.state === 'asking', s);
+
+  // ---- BEFORE THE CLICK: what the card says of the cluster and of who is in the call --------------------------------------------------------------------
+  phase = 'Q';
+  const L = require(FILE);
+  const SEC = 1000, MIN = 60 * SEC, HOUR = 60 * MIN;
+  check('"started" says less than a minute, minutes and hours as a person would, never an exact time', L.startedText(0, 30 * SEC) === 'Started less than a minute ago' && L.startedText(0, 60 * SEC) === 'Started about 1 minute ago' && L.startedText(0, 12 * MIN + 20 * SEC) === 'Started about 12 minutes ago' && L.startedText(0, 59 * MIN + 40 * SEC) === 'Started about 1 hour ago' && L.startedText(0, 2 * HOUR) === 'Started about 2 hours ago', [L.startedText(0, 30 * SEC), L.startedText(0, 12 * MIN), L.startedText(0, 2 * HOUR)]);
+  check('a start time in the future (a host clock ahead) reads as just now, and an unknown time says nothing', L.startedText(5 * MIN, 0) === 'Started less than a minute ago' && L.startedText(NaN, 1) === '' && L.startedText(undefined, 1) === '' && L.startedText(1, undefined) === '');
+  check('a name on the constellation\'s own host is drawn short, in any capitals; a name from another host keeps its host', L.shortName('olive@H.example', 'h.example') === 'olive' && L.shortName('mika@other.example', 'h.example') === 'mika@other.example' && L.shortName('olive', 'h.example') === 'olive' && L.shortName('', 'h.example') === null && L.shortName(null, 'h.example') === null);
+  const sayWho = (ppl) => L.whoLine(ppl, 'h.example').map((x) => (x.bold ? '*' + x.text + '*' : x.text)).join('');
+  const P = (n, name) => ({ did: 'did:keo:p' + n, at: 1, name: name || null });
+  check('nobody gives no sentence', eq(L.whoLine([], 'h.example'), []) && eq(L.whoLine(undefined, 'h.example'), []) && eq(L.whoLine(null, 'h.example'), []));
+  check('one named person: "olive is in the call"', sayWho([P(1, 'olive@h.example')]) === '*olive* is in the call', sayWho([P(1, 'olive@h.example')]));
+  check('two and three named people are listed in full', sayWho([P(1, 'olive@h.example'), P(2, 'emma@h.example')]) === '*olive* and *emma* are in the call' && sayWho([P(1, 'olive@h.example'), P(2, 'emma@h.example'), P(3, 'mika@other.example')]) === '*olive*, *emma* and *mika@other.example* are in the call');
+  check('more than three: two names and a count of the others', sayWho([1, 2, 3, 4, 5, 6, 7].map((i) => P(i, 'n' + i + '@h.example'))) === '*n1*, *n2* and 5 others are in the call' && sayWho([1, 2, 3, 4].map((i) => P(i, 'n' + i + '@h.example'))) === '*n1*, *n2* and 2 others are in the call');
+  check('people with no name are counted and never listed as "Someone"', sayWho([P(1), P(2), P(3)]) === '3 people are in the call' && sayWho([P(1)]) === 'Somebody is in the call' && !/Someone/.test(sayWho([P(1), P(2)])), sayWho([P(1), P(2)]));
+  check('a mix keeps the names it has and counts the rest', sayWho([P(1, 'olive@h.example'), P(2), P(3)]) === '*olive* and 2 others are in the call' && sayWho([P(1, 'olive@h.example'), P(2, 'emma@h.example'), P(3)]) === '*olive*, *emma* and 1 other are in the call', [sayWho([P(1, 'olive@h.example'), P(2), P(3)]), sayWho([P(1, 'olive@h.example'), P(2, 'emma@h.example'), P(3)])]);
+
+  const roomInfo = (over) => Object.assign({ cx: 'cx1', parent: 'plaza', room: { voice: true }, members: { 'did:keo:me': { role: 'member' }, 'did:keo:p1': { role: 'member' }, 'did:keo:p2': { role: 'member' } }, policy: { sealed: true }, epoch: { n: 2 } }, over || {});
+  let pr = L.primeOf({ name: 'club', host: 'h.example', info: roomInfo() }, { look: { title: 'Game Club', activity: 'Friday co-op' }, people: [{ did: 'did:keo:p1', at: 5 * MIN }, { did: 'did:keo:p2', at: 2 * MIN }] });
+  check('a cluster\'s card has the owner\'s title and activity, the real name and host beside them, and the earliest announcement as the start', pr.kind === 'cluster' && pr.title === 'Game Club' && pr.activity === 'Friday co-op' && pr.where === 'club \u00b7 cluster of plaza \u00b7 h.example' && pr.startedAt === 2 * MIN && pr.members === 3 && pr.people.length === 2, pr);
+  pr = L.primeOf({ name: 'club', host: 'h.example', info: roomInfo() }, { look: null, people: [] });
+  check('with no look the card falls back to the cluster\'s own name, with no activity line and the name not repeated', pr.title === 'club' && pr.activity === '' && pr.where === 'cluster of plaza \u00b7 h.example' && pr.startedAt === null, pr);
+  pr = L.primeOf({ name: 'club', host: 'h.example', info: roomInfo() }, { look: { title: '', activity: 7 }, people: [] });
+  const pr2 = L.primeOf({ name: 'club', host: 'h.example', info: roomInfo() }, { look: { title: 42, activity: ['x'] }, people: [] });
+  check('a look whose fields are not text is read as none', pr.title === 'club' && pr.activity === '' && pr2.title === 'club' && pr2.activity === '', [pr, pr2]);
+  pr = L.primeOf({ name: 'vault', host: 'h.example', info: roomInfo({ parent: undefined, room: undefined }) }, { look: { title: 'a title nobody set for a constellation' }, people: [] });
+  check('a constellation that is not a room is "constellation", has no chat chip to draw (kind), and no video', pr.kind === 'constellation' && pr.where === 'constellation \u00b7 h.example' && pr.noChat === false && pr.video === false, pr);
+  pr = L.primeOf({ name: 'film', host: 'h.example', info: roomInfo({ room: { voice: true, video: true, ephemeral: true } }) }, { people: [] });
+  check('a cluster with video says so, and one that keeps no chat says so', pr.video === true && pr.noChat === true, pr);
+  check('"not asked", "could not be read" and "nobody" are three different things', L.primeOf({ name: 'a', host: 'h', info: roomInfo() }, undefined).people === undefined && L.primeOf({ name: 'a', host: 'h', info: roomInfo() }, null).people === null && eq(L.primeOf({ name: 'a', host: 'h', info: roomInfo() }, { people: [] }).people, []));
+
+  // the module itself: one read, then the card's facts
+  const readWith = (r, over) => async () => {
+    r.reads++; await tick();
+    return { reader: { info: () => roomInfo(over && over.info), plan: () => ({ due: false }) }, names: over && over.names };
+  };
+  const primeRig = (calls, over) => {
+    over = over || {};
+    return rig((r) => Object.assign({
+      read: readWith(r, over),
+      prime: async (a) => { r.primed = (r.primed || []).concat([a]); if (over.primeFails) throw new Error('boom'); if (over.primeHangs) return new Promise(() => {}); return { look: over.look === undefined ? { title: 'Game Club', activity: 'Friday co-op' } : over.look, calls: calls }; },
+      paint: (c) => { r.lastC = c; r.painted.push(c.state); }
+    }, over.d || {}));
+  };
+  let pq = primeRig([{ did: 'did:keo:p1', at: 10 * MIN }, { did: 'did:keo:me', at: 11 * MIN }, { did: 'did:keo:p2', at: 5 * MIN }], { names: async (dids) => { pq.asked = (pq.asked || []).concat([dids]); return { names: { 'did:keo:p1': 'olive@h.example', 'did:keo:p2': 'mika@other.example' } }; } });
+  s = await pq.logic.start({ address: 'x' });
+  check('with a way to ask, the card is made from the ONE read the call already made: one read, the module asked once with the reader, the person and the group', s.state === 'asking' && pq.reads === 1 && pq.primed.length === 1 && pq.primed[0].me === 'did:keo:me' && pq.primed[0].cx === 'cx1' && typeof pq.primed[0].reader.info === 'function', [pq.reads, pq.primed && pq.primed.length]);
+  check('the person\'s own announcement is left out and the others come in the order given, with the names the host gave', eq(pq.lastC.prime.people.map((x) => [x.did, x.name]), [['did:keo:p1', 'olive@h.example'], ['did:keo:p2', 'mika@other.example']]), pq.lastC.prime.people);
+  check('names are asked once, for the others only', pq.asked.length === 1 && eq(pq.asked[0], ['did:keo:p1', 'did:keo:p2']), pq.asked);
+  check('the card has the owner\'s title and the earliest start of the others', pq.lastC.prime.title === 'Game Club' && pq.lastC.prime.startedAt === 5 * MIN, pq.lastC.prime);
+  check('nothing of it goes to the world: the state holds no identity, title or start time', !/did:keo|Game Club|Friday|olive|mika/.test(JSON.stringify(pq.logic.state())), pq.logic.state());
+  check('and the microphone and the ticket were not touched by making the card', pq.mics === 0 && pq.tickets === 0 && pq.streams.length === 0);
+
+  pq = primeRig([], { names: async () => { throw new Error('no names'); } });
+  s = await pq.logic.start({ address: 'x' });
+  check('nobody in the call is an empty list', eq(pq.lastC.prime.people, []) && s.state === 'asking');
+
+  pq = primeRig([{ did: 'did:keo:p1', at: 1 }], { names: async () => { throw new Error('the host is down'); } });
+  s = await pq.logic.start({ address: 'x' });
+  check('a failing name lookup changes nothing but the names: the person is still listed, unnamed', s.state === 'asking' && Array.isArray(pq.lastC.prime.people) && pq.lastC.prime.people.length === 1 && pq.lastC.prime.people[0].name === null, pq.lastC.prime.people);
+
+  pq = primeRig([{ did: 'did:keo:p1', at: 1 }], { names: async () => ({ names: { 'did:keo:p1': 12345 } }) });
+  s = await pq.logic.start({ address: 'x' });
+  check('a name that is not text is not used', Array.isArray(pq.lastC.prime.people) && pq.lastC.prime.people.length === 1 && pq.lastC.prime.people[0].name === null, pq.lastC.prime.people);
+
+  pq = primeRig([], { primeFails: true });
+  let primeThrew = null; s = null; try { s = await pq.logic.start({ address: 'x' }); } catch (e) { primeThrew = e && e.message; }
+  check('a read that fails leaves the card without the list ("could not be read": null) and the join is still offered', !primeThrew && s && s.state === 'asking' && pq.lastC && pq.lastC.prime.people === null && pq.lastC.prime.title === 'vault', [primeThrew, pq.lastC && pq.lastC.prime]);
+  await pq.logic.act('join');
+  check('and the call can still be joined from it', stateOf(pq) === 'active' && pq.joins === 1, stateOf(pq));
+
+  const t0 = Date.now();
+  pq = primeRig([], { primeHangs: true, d: { primeMs: 40 } });
+  let wd; const raced = await Promise.race([pq.logic.start({ address: 'x' }), new Promise((res) => { wd = setTimeout(() => res('no answer in 4 s'), 4000); })]); clearTimeout(wd);
+  check('a read that never ends is given up after the time limit, the card says it could not be read, and the answer is not held for ever', raced !== 'no answer in 4 s' && raced.state === 'asking' && pq.lastC.prime.people === null && Date.now() - t0 < 3000, [raced, Date.now() - t0]);
+
+  pq = rig({ paint: (c) => { pq.lastC = c; } });
+  s = await pq.logic.start({ address: 'x' });
+  check('with no way to ask the card is the name and host only: nothing is said about people, neither a list nor a failure', s.state === 'asking' && pq.lastC.prime.people === undefined && pq.lastC.prime.title === 'vault', pq.lastC.prime);
+
+  pq = primeRig([{ did: 'did:keo:p1', at: 1 }], { look: null });
+  await pq.logic.start({ address: 'x' });
+  check('a room with no look shows its own name', pq.lastC.prime.title === 'vault', pq.lastC.prime.title);
+
+  // two requests at one moment make one call even though the reads between the checks and the call take time
+  const hold = gate();
+  const raceRig = rig({ keys: { epochs: async () => [1, 2], get: async () => { await hold.p; return new Uint8Array(32).fill(12); } } });
+  const pair = Promise.allSettled([raceRig.logic.start({ address: 'x' }), raceRig.logic.start({ address: 'x' })]);
+  await tick(); await tick(); await tick();
+  hold.res();
+  const two = await pair, won = two.filter((x) => x.status === 'fulfilled'), lost = two.filter((x) => x.status === 'rejected');
+  check('two requests that are both waiting for the key at the same moment still make ONE call: the second is refused in words', won.length === 1 && lost.length === 1 && /already in a call/.test(lost[0].reason.message), two.map((x) => x.status));
 
   console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);

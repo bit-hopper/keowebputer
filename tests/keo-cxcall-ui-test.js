@@ -26,6 +26,7 @@ const { MediasoupEngine } = require(path.join(SFU, 'lib', 'engine-mediasoup.js')
 const { createRelay } = require(path.join(SFU, 'lib', 'relay.js'));
 const workerBin = require(path.join(SFU, 'lib', 'worker-bin.js'));
 const claimNameElsewhere = require('./claim-name.js');
+const callCard = require('./call-card.js');
 const headless = !!process.env.KEO_HEADLESS;
 const ID = idOfPackage(EXT);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -110,7 +111,7 @@ const COUNTERS = `(() => { if (window.__cc) return; window.__cc = { gum: [], str
       await page.waitForSelector('#keo-confirm:not([hidden])', { timeout: 30000 });
       await page.click('#keo-confirm button[data-ans="' + (yes ? 'yes' : 'no') + '"]');
     };
-    const panel = () => page.evaluate(() => { const e = document.querySelector('#keo-cxcall'); return e && !e.hidden ? { title: e.querySelector('.title').textContent, status: e.querySelector('.status').textContent, buttons: [...e.querySelectorAll('button')].map((b) => b.textContent) } : null; });
+    const panel = () => page.evaluate(() => { const e = document.querySelector('#keo-cxcall'); return e && !e.hidden ? { title: e.querySelector('.title').textContent, address: e.querySelector('.title').title, status: e.querySelector('.status').textContent, buttons: [...e.querySelectorAll('button')].map((b) => b.textContent) } : null; });
     const gums = () => page.evaluate(() => window.__cc.gum.slice());
     const tickets = () => outside.filter((x) => x.indexOf(origin) >= 0 && /\/call$/.test(x));
     const detailWords = () => frame.evaluate(() => { const n = document.querySelector('.lounge-cluster-detail'); return n ? n.innerText : ''; });
@@ -172,7 +173,7 @@ const COUNTERS = `(() => { if (window.__cc) return; window.__cc = { gum: [], str
     await page.mouse.click(second.x + second.w / 2, second.y + second.h / 2);
     const up = await until(async () => await panel(), 20000);
     if (!up) console.log('NOTE no panel; the cluster page says: ' + JSON.stringify(await detailWords()).slice(0, 400) + '; cx.call.state: ' + JSON.stringify(await keoCall(frame, 'cx.call.state')) + '; shell requests since: ' + JSON.stringify(outside.slice(-6))); if (!up) { await page.screenshot({ path: path.join(WORK, 'cu-fail.png') }); throw new Error('the shell raised no panel'); }
-    check('a click on Join call raises the SHELL\'s panel (outside the world frame), naming the cluster, with Join and Cancel', !!up && up.title === H.host + '/c/talk' && eq(up.buttons, ['Join', 'Cancel']), up);
+    check('a click on Join call raises the SHELL\'s panel (outside the world frame), naming the cluster, with Join call and Cancel', !!up && up.address === H.host + '/c/talk' && up.title === 'talk' && eq(up.buttons, ['Join call', 'Cancel']), up);
     check('nothing is captured and no ticket is asked for until the person clicks Join in that panel', (await gums()).length === 0 && tickets().length === 0, [await gums(), tickets()]);
     await sleep(2500);
     words = await detailWords();
@@ -204,6 +205,59 @@ const COUNTERS = `(() => { if (window.__cc) return; window.__cc = { gum: [], str
     check('the shell\'s sentence about the key it does not hold is drawn under the button, the button is still there, and no panel came, no microphone and no ticket',
       !!sentence && !!(await rectOfButton(frame, 'Join call', '.lounge-cluster-detail')) && (await panel()) === null && (await gums()).length === g0 && tickets().length === t0, words);
     await page.screenshot({ path: path.join(WORK, 'cu-2-refused.png') });
+
+    // ---- what the card tells a person before the click: the cluster's own title and line, what kind of call it is, the real name kept beside the title --------------------
+    phase = 'E2';
+    // where the world's own presence panel is, in the page's coordinates (the world is a frame inside the page): the card must not lie over it
+    const presence = async () => {
+      const q = await frame.evaluate(() => { const p = lively.identity.AmbientPresencePanel._panel; if (!p) return null; const b = p.renderContext().shapeNode.getBoundingClientRect(); return { x: b.x, y: b.y, r: b.right, b: b.bottom }; });
+      if (!q) return null;
+      const off = await (await frame.frameElement()).boundingBox();
+      return { x: off.x + q.x, y: off.y + q.y, r: off.x + q.r, b: off.y + q.b };
+    };
+    const touches = (c, q) => c.x < q.r && q.x < c.x + c.w && c.y < q.b && q.y < c.y + c.h;
+    // the card sits right over the panel: right edges level (within 2 px), its bottom 4 to 24 px above the panel's top, and the two do not touch
+    const stacked = (c, q) => !touches(c, q) && Math.abs(c.x + c.w - q.r) <= 2 && q.y - (c.y + c.h) >= 4 && q.y - (c.y + c.h) <= 24;
+    const LONG = 'Long evening club for people who play board games, card games and quiet puzzles online'.slice(0, 79) + 'z'; // exactly 80 characters, no space at either end (the rules refuse one)
+    p1 = keoCall(frame, 'cx.roomset', { address: H.host + '/c/talk', voice: true, join: 'open', look: { title: 'Game club', activity: 'Playing on Tuesday' } }); await ask(true); r = await p1;
+    check('(setup) the owner gives talk a title and a line (sealed: the cluster is private)', r.ok, r);
+    r = await keoCall(frame, 'cx.call', { address: H.host + '/c/talk' });
+    const cardT = await callCard.snapshot(page);
+    check('(setup) asking to join talk gives the card', r.ok && r.r.state === 'asking' && !!cardT, r);
+    check('the card is headed with the title the owner gave and the line about what is going on, and the tooltip and the line under keep the real name, the place and the host',
+      !!cardT && cardT.title === 'Game club' && cardT.activity === 'Playing on Tuesday' && cardT.address === H.host + '/c/talk' && cardT.where === 'talk \u00b7 cluster of hall \u00b7 ' + H.host, cardT);
+    check('the chips say what kind of call and cluster it is: Voice only, Private, Chat kept (and no sound-only warning: it has no video)',
+      !!cardT && eq(cardT.chips, [{ text: 'Voice only', warn: false }, { text: 'Private', warn: false }, { text: 'Chat kept', warn: false }]), cardT);
+    check('nobody has announced a call here, so it says nobody is in it; the sentence names the CLUSTER\'s members; the buttons are Join call and Cancel',
+      !!cardT && cardT.label === 'In the call' && cardT.liveOff && /^Nobody is in the call yet/.test(cardT.empty || '') && cardT.pics === 0 && /only this cluster's members hold/.test(cardT.consent || '') && eq(cardT.buttons, ['Join call', 'Cancel']), cardT);
+    check('laid out as designed and inside the screen: header, chips, who is there, consent, buttons, nothing overflowing, nothing outside the card, nothing cut',
+      !!cardT && cardT.order && eq(cardT.over, []) && eq(cardT.outside, []) && eq(cardT.cut, []) && cardT.inScreen, cardT);
+    await page.screenshot({ path: path.join(WORK, 'cu-3-card-talk.png') });
+    const presT = await presence();
+    check('the card is stacked straight above the world\'s presence panel (a window 1200 wide): right edges level, a gap of 4 to 24 px between the card\'s bottom and the panel\'s top, no touching', !!presT && stacked(cardT.box, presT), [cardT && cardT.box, presT]);
+    await page.click('#keo-cxcall button.cancel'); await page.click('#keo-cxcall button.close');
+
+    p1 = keoCall(frame, 'cx.makeroom', { parent: H.host + '/c/hall', name: 'vid', join: 'open', voice: true, video: true, ephemeral: true }); await ask(true); r = await p1;
+    check('(setup) a private cluster with voice and video that keeps no chat, vid', r.ok && r.r.keyed === true, r);
+    await sleep(500);
+    p1 = keoCall(frame, 'cx.roomset', { address: H.host + '/c/vid', voice: true, video: true, ephemeral: true, join: 'open', look: { title: LONG, activity: 'x'.repeat(40) } }); const asked = await ask(true).then(() => true, () => false); r = await Promise.race([p1, sleep(5000).then(() => ({ ok: false, e: 'no answer: the shell neither asked nor refused' }))]);
+    check('(setup) vid gets the longest title and line the rules allow', asked && r.ok, [asked, r]);
+    r = await keoCall(frame, 'cx.call', { address: H.host + '/c/vid' });
+    const cardV = await callCard.snapshot(page);
+    check('(setup) asking to join vid gives the card', r.ok && r.r.state === 'asking' && !!cardV, r);
+    check('a cluster with video says Voice and video and that no chat is kept, and warns in its own chip that only sound is possible on this screen',
+      !!cardV && eq(cardV.chips, [{ text: 'Voice and video', warn: false }, { text: 'Private', warn: false }, { text: 'No chat kept', warn: false }, { text: 'Sound only on this screen', warn: true }]), cardV);
+    check('the 80-character title and the 40-character line are drawn cut with an ellipsis inside the card (the title is the full text in the element), and the real name stays on the line below',
+      !!cardV && cardV.title === LONG && cardV.cut.length >= 1 && eq(cardV.outside, []) && eq(cardV.over, []) && cardV.inScreen && cardV.where === 'vid \u00b7 cluster of hall \u00b7 ' + H.host && cardV.order, cardV);
+    await page.screenshot({ path: path.join(WORK, 'cu-4-card-vid.png') });
+    // a narrow window: the card is still above the panel and stays inside the window
+    await page.setViewportSize({ width: 700, height: 800 }); await sleep(1200);
+    const cardN = await callCard.snapshot(page), presN = await presence();
+    check('in a window 700 wide the card is stacked above the panel in just the same way, lies inside the window and fits', !!cardN && !!presN && cardN.inScreen && eq(cardN.outside, []) && eq(cardN.over, []) && stacked(cardN.box, presN), [cardN && cardN.box, presN]);
+    await page.screenshot({ path: path.join(WORK, 'cu-5-card-narrow.png') });
+    await page.setViewportSize({ width: 1200, height: 800 }); await sleep(800);
+    await page.click('#keo-cxcall button.cancel'); await page.click('#keo-cxcall button.close');
+    check('(setup) neither card captured the microphone or asked for a ticket', (await gums()).length === g0 && tickets().length === t0, [await gums(), tickets().length]);
 
     phase = 'F';
     check('the world frame itself asked neither the host nor the relay for anything', worldSide.filter((x) => x.indexOf(origin) >= 0 || x.indexOf(relay.url) >= 0).length === 0, worldSide.filter((x) => x.indexOf(origin) >= 0 || x.indexOf(relay.url) >= 0));

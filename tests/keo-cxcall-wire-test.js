@@ -40,6 +40,7 @@ if (!process.argv[5] || !fs.existsSync(path.join(SERVER, 'lib', 'server.js'))) {
 const SFU = path.join(SERVER, 'sfu');
 const { chromium } = require(path.join(REPO, 'node_modules', 'playwright-core'));
 const { idOfPackage } = require('./two-origins.js');
+const callCard = require('./call-card.js');
 const { start } = require(path.join(SERVER, 'lib', 'server.js'));
 const { build } = require(path.join(SFU, 'node_modules', 'esbuild'));
 const { MediasoupEngine } = require(path.join(SFU, 'lib', 'engine-mediasoup.js'));
@@ -157,7 +158,7 @@ const COUNTERS = `(() => {
       return q;
     };
     const questionUp = () => page.evaluate(() => { const e = document.querySelector('#keo-confirm'); return !!e && !e.hidden; });
-    const panel = () => page.evaluate(() => { const e = document.querySelector('#keo-cxcall'); return e && !e.hidden ? { title: e.querySelector('.title').textContent, status: e.querySelector('.status').textContent, buttons: [...e.querySelectorAll('button')].map((b) => b.textContent), people: [...e.querySelectorAll('.person')].map((p) => p.textContent) } : null; });
+    const panel = () => page.evaluate(() => { const e = document.querySelector('#keo-cxcall'); return e && !e.hidden ? { title: e.querySelector('.title').textContent, address: e.querySelector('.title').title, status: e.querySelector('.status').textContent, buttons: [...e.querySelectorAll('button')].map((b) => b.textContent), people: [...e.querySelectorAll('.person')].map((p) => p.textContent) } : null; });
     const gums = () => page.evaluate(() => window.__cc.gum.slice());
     const hostReqs = () => outside.filter((x) => x.indexOf(origin) >= 0);
     const tickets = () => hostReqs().filter((x) => /\/call$/.test(x));
@@ -249,7 +250,15 @@ const COUNTERS = `(() => {
     r = await keoCall(frame, 'cx.call', { address: 'http://' + H.host.toUpperCase() + '/c/Vault/' });
     check('a good request answers "asking" and raises the panel, which names the constellation as the shell parsed it and offers Join and Cancel', r.ok && eq(r.r, { address: H.host + '/c/vault', state: 'asking' }), r);
     let pn = await panel();
-    check('the panel says the microphone will be turned on and that the sound is sealed, with Join and Cancel', !!pn && pn.title === H.host + '/c/vault' && /microphone will be turned on/.test(pn.status) && /sealed/.test(pn.status) && eq(pn.buttons, ['Join', 'Cancel']), pn);
+    check('the panel says the microphone will be turned on and that the sound is sealed, with Join call and Cancel', !!pn && pn.address === H.host + '/c/vault' && /turns on your microphone/.test(pn.status) && /sealed/.test(pn.status) && eq(pn.buttons, ['Join call', 'Cancel']), pn);
+    // what the card tells a person BEFORE the click, for a constellation nobody has announced a call in: its name and where it is, what kind of call, that nobody is in it
+    const cardF = await callCard.snapshot(page);
+    check('the card names the constellation as the shell parsed it, says where it is, and offers the kind of call: a title "vault", the line "constellation · host", chips Voice only and Private (no chat chip: it is not a cluster)',
+      !!cardF && cardF.title === 'vault' && cardF.address === H.host + '/c/vault' && cardF.activity === null && cardF.where === 'constellation \u00b7 ' + H.host && eq(cardF.chips, [{ text: 'Voice only', warn: false }, { text: 'Private', warn: false }]), cardF);
+    check('with nobody announced it says "In the call", that nobody is, with the live dot grey, no pictures and no times, and that the others are told on Join',
+      !!cardF && cardF.thereShown && cardF.label === 'In the call' && cardF.liveOff && /^Nobody is in the call yet\. You would be the first, and the other members are told when you join\.$/.test(cardF.empty || '') && cardF.pics === 0 && cardF.who === null && cardF.sub === null, cardF);
+    check('the consent sentence sits under who is there and above the buttons Join call and Cancel; nothing overflows its box or the card; the card is on the screen',
+      !!cardF && cardF.order && eq(cardF.over, []) && eq(cardF.outside, []) && cardF.inScreen && eq(cardF.buttons, ['Join call', 'Cancel']) && /^Pressing Join turns on your microphone\./.test(cardF.consent || ''), cardF);
     await sleep(800);
     check('nothing was captured and no ticket was asked for while the panel waits', (await gums()).length === 0 && tickets().length === 0, [await gums(), tickets()]);
     const reqsBeforeAgain = hostReqs().length;
@@ -261,6 +270,19 @@ const COUNTERS = `(() => {
     check('Cancel ends it: the panel says so and offers Close; still no microphone and no ticket', !!pn && /did not join/.test(pn.status) && eq(pn.buttons, ['Close']) && (await gums()).length === 0 && tickets().length === 0, pn);
     await page.click('#keo-cxcall button.close');
     check('Close takes the panel away', (await panel()) === null && (await keoCall(frame, 'cx.call.state')).r === null);
+
+    // the read that fills in who is there FAILS (the page's own reader is made to refuse once, by replacing the one function for a moment; nothing else is changed): the card still
+    // comes, says in words that it could not be read, still offers Join, and the call itself is not hurt by it
+    await page.evaluate(() => { window.__gatherReal = window.keoCxFeedLogic.gather; window.keoCxFeedLogic.gather = () => Promise.reject(new Error('read refused for the test')); });
+    r = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault' });
+    const cardX = await callCard.snapshot(page);
+    await page.evaluate(() => { window.keoCxFeedLogic.gather = window.__gatherReal; delete window.__gatherReal; });
+    check('(setup) a request while the read of who is there fails is still answered "asking"', r.ok && r.r.state === 'asking', r);
+    check('the card says in words that who is in the call could not be read, that the person can still join, draws no list and no pictures, and still offers Join call and Cancel',
+      !!cardX && cardX.thereShown && cardX.label === 'In the call' && cardX.liveOff && cardX.fail === 'Who is in the call could not be read just now. You can still join.' && cardX.pics === 0 && cardX.who === null && eq(cardX.buttons, ['Join call', 'Cancel']) && eq(cardX.over, []), cardX);
+    check('the kind of call and the name are still drawn without that read', !!cardX && cardX.title === 'vault' && eq(cardX.chips.map((c) => c.text), ['Voice only', 'Private']), cardX);
+    await page.click('#keo-cxcall button.cancel'); await page.click('#keo-cxcall button.close');
+    check('(setup) that card is closed again, nothing captured, no ticket', (await panel()) === null && (await gums()).length === 0 && tickets().length === 0);
 
     // ---- joining ---------------------------------------------------------------------------------------------------------------------------------
     phase = 'G';
@@ -419,7 +441,17 @@ const COUNTERS = `(() => {
     r = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault' });
     check('(setup) the page asks to join the call in vault again', r.ok && r.r.state === 'asking', r);
     pn = await panel();
-    check('before the click the panel says the others will be told', !!pn && /other members are told you are in the call, and again when you leave/.test(pn.status), pn);
+    check('before the click the panel says the others will be told', !!pn && /Members are told when you join and when you leave/.test(pn.status), pn);
+    // another member is in a call: the card shows who, with the host's own time of their announcement; the page's own earlier announcement is not counted
+    const cardO = await callCard.snapshot(page);
+    const nMembers = Object.keys((await readNode('vault')).info().members).length;
+    check('with another member in a call the card says so: "In the call" with a live dot, ONE picture drawn (decoded, a data address), and the sentence "Somebody is in the call" (the host gave them no name, so none is made up)',
+      !!cardO && cardO.thereShown && cardO.label === 'In the call' && !cardO.liveOff && cardO.pics === 1 && cardO.picsOk && cardO.who === 'Somebody is in the call' && cardO.empty === null && cardO.fail === null, cardO);
+    check('and says when it began and how many of the members that is, from the host\'s time and the log\'s members (the page\'s own earlier announcement is not counted)',
+      !!cardO && new RegExp('^Started (less than a minute|about \\d+ minutes?) ago \u00b7 1 of ' + nMembers + ' members$').test(cardO.sub || ''), [cardO && cardO.sub, nMembers]);
+    check('the card with people in it is laid out as designed and fits: nothing overflows, nothing outside the card, the card on the screen',
+      !!cardO && cardO.order && eq(cardO.over, []) && eq(cardO.outside, []) && cardO.inScreen, cardO);
+    await page.screenshot({ path: path.join(WORK, 'cc-card-people.png') });
     check('while the panel only asks, nothing new is announced (the one "started" in the log is the first call\'s)', eq(await mineOf('vault', allKeys), ['started']));
     await page.click('#keo-cxcall button.join');
     const act2 = await until(async () => { const s = (await keoCall(frame, 'cx.call.state')).r; return s && s.state === 'active'; }, 30000);

@@ -22,6 +22,13 @@
 //    people who already did until they approve. A read that fails changes nothing: the next one tries again.
 //    The host tells the relay as soon as it takes a removal (keo-server tellRelay), and the relay drops that person and refuses their older tickets; the person's own call then
 //    ends with the relay's word 'removed'. That is best effort (a relay that is down or unreachable is not retried for long), so the watcher above stays as the second line.
+//  - BEFORE THE CLICK the panel says what the person is about to join, so the click is an informed one: the cluster's own title and activity line (words its owner chose, drawn as text
+//    only; the cluster's real name and host stay on the card beside them, so a title cannot stand in for where the call is), what kind of call it is (voice; video, which this screen
+//    cannot use; private; whether chat is kept) and who has said they are in the call. All of it comes from the log `d.read` has JUST read (`d.prime`: no second read, no key but those
+//    this device holds, no passkey) and none of it goes to the world: it is for the person at the screen. The list of people is what members ANNOUNCED (keo-cxfeed.js callsOf), so it
+//    can hold somebody whose device died (up to the two-hour limit) and miss somebody whose announcement was refused: a hint to look at, never a roster, which is why the card says
+//    "In the call" with when it started and never "right now" or who is speaking. It is bounded (PRIME_MS): a read that is slow or fails leaves the card without the list, with a
+//    sentence, and the join is still offered.
 // Not done in this slice: video, last-N beyond what the relay enforces, a call that survives the page reloading, a removal from a PARENT constellation reaching the calls of its rooms.
 //
 // `make(d)` holds the logic with every outside thing handed in, so a test can drive it with stand-ins; the page's own wiring and the panel are at the end and run only in
@@ -35,6 +42,9 @@
 //   d.every(fn, ms) -> stop()               (optional: with none the call does not watch the constellation)
 //   d.catchUp({ host, name }) -> Promise<{ approve }>   works out the keys that follow from one held (people added) and says whether one waits for the passkey (optional)
 //   d.renew({ address }) / d.approve() -> Promise       the shell's own questions for a new key and for opening a waiting one (optional; a rejection is a sentence for the panel)
+//   d.prime({ reader, me, cx }) -> Promise<{ look: { title?, activity? } | null, calls: [{ did, at }] }>   what the card shows before the click (optional: with none the card shows the
+//                                                       cluster's name and host and nothing about who is there). `calls` are the members whose latest announcement says they are in a call.
+//   d.primeMs (optional) overrides PRIME_MS
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(root);
   else factory(root);
@@ -43,10 +53,62 @@
   var WATCH_MS = 15 * 1000;                         // how often the constellation is read while a call is on (the read is the whole log: its cost has not been measured)
   var KEEP_KEYS = 200;                              // the newest epochs given to the call's worker (a person who was in more than this many key changes is not helped by older ones)
   var JOIN_MS = 30000;                              // the time the join may take before it is called failed
+  var PRIME_MS = 6000;                              // the time the card may wait to learn who is in the call; after it the card is shown without (and says so)
+  var PICTURES = 6;                                 // the row of pictures: five people and a "+N" tile when there are more
 
   function say(msg) { var e = new Error(msg); e.name = 'CallError'; return e; }
   function sentenceOf(e, fallback) { return e && typeof e.message === 'string' && e.message ? e.message : fallback; }
   function wipe(b) { if (b && b.fill) b.fill(0); }
+
+  // ---- what the card says before the click (pure: tested in Node) ----------------------------------------------------------------------------------
+  // How long ago something began, in words a person reads at a glance. Never exact: the time is the host's own claim of its clock.
+  function startedText(at, now) {
+    if (!Number.isFinite(at) || !Number.isFinite(now)) return '';
+    var ms = Math.max(0, now - at), m = Math.round(ms / 60000), h = Math.round(ms / 3600000);
+    if (ms < 60000) return 'Started less than a minute ago';
+    if (m < 60) return 'Started about ' + m + (m === 1 ? ' minute' : ' minutes') + ' ago';
+    return 'Started about ' + h + (h === 1 ? ' hour' : ' hours') + ' ago';
+  }
+  // A name the host gave ('name@host') drawn short when it is on the constellation's OWN host: the card already says which host that is, and on one host a name is one person.
+  // A name from any other host keeps its '@host', because the same name on two hosts is two people.
+  function shortName(full, host) {
+    if (typeof full !== 'string' || !full) return null;
+    var at = full.lastIndexOf('@');
+    if (at > 0 && host && full.slice(at + 1).toLowerCase() === String(host).toLowerCase()) return full.slice(0, at);
+    return full;
+  }
+  // The sentence about who is there, as pieces the page draws ({ text, bold }): names are listed only where there are names (two at most, then "and N others"); people the host has
+  // given no checked name are counted, never listed as "Someone, Someone".
+  function whoLine(people, host) {
+    var n = people ? people.length : 0;
+    if (!n) return [];
+    var named = people.filter(function (p) { return p && typeof p.name === 'string' && p.name; }).map(function (p) { return shortName(p.name, host); });
+    var verb = n === 1 ? ' is in the call' : ' are in the call';
+    if (!named.length) return [{ text: n === 1 ? 'Somebody' : n + ' people', bold: false }, { text: verb, bold: false }];
+    var out = [], shown = (n === named.length && n <= 3) ? named : named.slice(0, 2), rest = n - shown.length;
+    shown.forEach(function (s, i) {
+      if (i > 0) out.push({ text: i === shown.length - 1 && !rest ? ' and ' : ', ', bold: false });
+      out.push({ text: s, bold: true });
+    });
+    if (rest) out.push({ text: ' and ' + rest + (rest === 1 ? ' other' : ' others'), bold: false });
+    out.push({ text: verb, bold: false });
+    return out;
+  }
+  // What the card holds, worked out from the log the page has read (`info`) and what `d.prime` found (`raw`: undefined when the module has no way to ask, null when asking failed
+  // or took too long, else { look, people }). `people` is undefined (not asked), null (could not be read) or the list of the OTHER members whose announcement stands.
+  function primeOf(ctx, raw) {
+    var info = ctx.info || {}, room = info.parent !== undefined, flags = info.room || {};
+    var look = raw && raw.look && typeof raw.look === 'object' ? raw.look : null;
+    var title = look && typeof look.title === 'string' && look.title ? look.title : ctx.name;
+    var activity = look && typeof look.activity === 'string' && look.activity ? look.activity : '';
+    // The cluster's real name stays on the card whenever the owner's title is something else, so the title cannot make one cluster look like another.
+    var where = room ? (title !== ctx.name ? ctx.name + ' \u00b7 ' : '') + 'cluster of ' + info.parent + ' \u00b7 ' + ctx.host : 'constellation \u00b7 ' + ctx.host;
+    var people = raw === undefined ? undefined : raw === null ? null : raw.people;
+    var started = null;
+    (people || []).forEach(function (p) { if (Number.isFinite(p.at) && (started === null || p.at < started)) started = p.at; });
+    return { kind: room ? 'cluster' : 'constellation', title: title, activity: activity, where: where, video: room && flags.video === true, noChat: room && flags.ephemeral === true,
+      people: people, startedAt: started, members: Object.keys(info.members || {}).length };
+  }
 
   function make(d) {
     var cur = null, listener = null;
@@ -100,6 +162,30 @@
       }
     }
 
+    // What the card shows of the people already in the call, from the log just read. -> undefined when there is no way to ask (the card says nothing about people), null when asking
+    // failed or took longer than PRIME_MS (the card says it could not be read), else { look, people: [{ did, at, name }] } with the person's own announcement left out (they are
+    // not "there": a call of theirs on another device is shown to them by the notice, keo-cxcalls.js). Names are the host's checked names, asked once for the lot and best effort.
+    async function readPrime(got, reader, info, me) {
+      if (typeof d.prime !== 'function') return undefined;
+      var work = (async function () {
+        var raw = await d.prime({ reader: reader, me: me, cx: info.cx });
+        var people = [];
+        ((raw && raw.calls) || []).forEach(function (x) { if (x && typeof x.did === 'string' && x.did !== me) people.push({ did: x.did, at: x.at, name: null }); });
+        if (people.length && got.names) {
+          try {
+            var r = await got.names(people.map(function (x) { return x.did; })), shown = (r && r.names) || {};
+            people.forEach(function (x) { if (typeof shown[x.did] === 'string' && shown[x.did]) x.name = shown[x.did]; });
+          } catch (e) { /* the names are a nicety */ }
+        }
+        return { look: raw && raw.look, people: people };
+      })();
+      var timer, limit = new Promise(function (resolve) { timer = setTimeout(function () { resolve(null); }, d.primeMs > 0 ? d.primeMs : PRIME_MS); });
+      var out = null;
+      try { out = await Promise.race([work, limit]); } catch (e) { out = null; } finally { clearTimeout(timer); }
+      work.catch(function () { /* a failure after the card was shown is nobody's */ });
+      return out;
+    }
+
     // args: { address } -> { address, state: 'asking' }. Everything that can be refused is refused here, in words, before the panel is raised.
     async function start(args) {
       var me = await d.self(), p = d.parse(args && args.address);
@@ -126,8 +212,12 @@
       var held = await d.keys.get(info.cx, n);
       if (!held) throw say('This device does not hold the group\'s current key yet. Open the keys that wait for you first (Approve), then try again.');
       wipe(held);
+      var raw = await readPrime(got, reader, info, me.did);
+      // checked again HERE, after every wait above and right before the call is made: two requests made at the same moment (the reads above take time) must make one call
+      if (cur && !cur.done) throw say('You are already in a call.');
       var c = { address: p.address, host: p.host, name: p.name, cx: info.cx, epoch: n, me: me.did, state: 'asking', why: '', mic: true, people: new Map(), known: {}, plays: {}, done: false,
-        call: null, worker: null, stream: null, follow: null, names: got.names ? function (dids) { return got.names(dids); } : null, paint: d.paint || null };
+        call: null, worker: null, stream: null, follow: null, names: got.names ? function (dids) { return got.names(dids); } : null, paint: d.paint || null,
+        prime: primeOf({ name: p.name, host: p.host, info: info }, raw) };
       cur = c;
       c.people.set('self', { you: true, name: null });
       emit(c);
@@ -290,21 +380,49 @@
     };
   }
 
-  var api = { make: make };
+  var api = { make: make, primeOf: primeOf, whoLine: whoLine, startedText: startedText, shortName: shortName, PRIME_MS: PRIME_MS, PICTURES: PICTURES };
   if (typeof module === 'object' && module.exports) return api;
   if (!root.document) return api;
   root.keoCxCallLogic = api;
 
   // ---- the page: the panel and the real pieces ------------------------------------------------------------------------------------
-  var icons = root.keoIdenticon;
   function el(tag, cls, text) { var e = root.document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  // Small pictures drawn here as shapes (this page has no icon font). Constants only: nothing a host or a member wrote ever reaches an attribute.
+  var ICONS = {
+    mic: 'M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z',
+    lock: 'M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z',
+    video: 'M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z',
+    chat: 'M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z',
+    nochat: 'M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-3 11H7v-2h10v2z',
+    info: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z'
+  };
+  function icon(name, cls) {
+    var NS = 'http://www.w3.org/2000/svg', s = root.document.createElementNS(NS, 'svg'), path = root.document.createElementNS(NS, 'path');
+    s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); if (cls) s.setAttribute('class', cls);
+    path.setAttribute('d', ICONS[name]); s.appendChild(path);
+    return s;
+  }
+  // The small square picture of a person, the one the menu bar and the connect dialog draw from the same identity (keo-identicon.js). Kept for the session, dropped with the card.
+  var pics = {};
+  function picture(did) {
+    if (!pics[did]) { var i = root.keoIdenticon; pics[did] = i ? i.dataUrl(did, 68) : ''; }
+    return pics[did];
+  }
   var ui = null;
   function build() {
     if (ui) return ui;
     var box = el('div'); box.id = 'keo-cxcall'; box.hidden = true;
     box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Call');
-    var title = el('div', 'title'), status = el('div', 'status'), people = el('div', 'people'), note = el('div', 'note'), btns = el('div', 'btns');
-    [title, status, people, note, btns].forEach(function (x) { box.appendChild(x); });
+    var top = el('div', 'top'), tile = el('div', 'tile'), names = el('div', 'names');
+    var title = el('div', 'title'), activity = el('div', 'activity'), where = el('div', 'where');
+    tile.appendChild(icon('mic'));
+    [title, activity, where].forEach(function (x) { names.appendChild(x); });
+    top.appendChild(tile); top.appendChild(names);
+    var chips = el('div', 'chips'), there = el('div', 'there');
+    var status = el('div', 'status'), micIcon = icon('mic', 'micicon'), statusText = el('span', 'text');
+    status.appendChild(micIcon); status.appendChild(statusText);
+    var people = el('div', 'people'), note = el('div', 'note'), btns = el('div', 'btns');
+    [top, chips, there, status, people, note, btns].forEach(function (x) { box.appendChild(x); });
     root.document.body.appendChild(box);
     // Only a real click counts.
     box.addEventListener('click', function (ev) {
@@ -312,16 +430,57 @@
       if (!b || !ev.isTrusted) return;
       logic.act(b.getAttribute('data-act'));
     });
-    ui = { box: box, title: title, status: status, people: people, note: note, btns: btns };
+    ui = { box: box, title: title, activity: activity, where: where, chips: chips, there: there, status: status, micIcon: micIcon, statusText: statusText, people: people, note: note, btns: btns };
     return ui;
   }
-  var LABELS = { join: 'Join', cancel: 'Cancel', hang: 'Leave', mute: 'Mute', unmute: 'Unmute', close: 'Close', renew: 'Renew key', approve: 'Approve new key' };
+  var LABELS = { join: 'Join call', cancel: 'Cancel', hang: 'Leave', mute: 'Mute', unmute: 'Unmute', close: 'Close', renew: 'Renew key', approve: 'Approve new key' };
+  function chip(name, text, cls) { var c = el('span', 'chip' + (cls ? ' ' + cls : '')); c.appendChild(icon(name)); c.appendChild(root.document.createTextNode(text)); return c; }
+  // What kind of call this is, in the card's own words (never the owner's): the call here is sound only, whatever the cluster has.
+  function paintChips(u, pr) {
+    u.chips.textContent = '';
+    u.chips.appendChild(pr.video ? chip('video', 'Voice and video') : chip('mic', 'Voice only'));
+    u.chips.appendChild(chip('lock', 'Private'));
+    if (pr.kind === 'cluster') u.chips.appendChild(pr.noChat ? chip('nochat', 'No chat kept') : chip('chat', 'Chat kept'));
+    if (pr.video) u.chips.appendChild(chip('info', 'Sound only on this screen', 'warn'));
+  }
+  // Who has said they are in the call: pictures, a sentence, and when it began. All of it from members' own announcements (see the head of this file).
+  function paintThere(u, c) {
+    var pr = c.prime, t = u.there, ppl = pr.people;
+    t.textContent = '';
+    var sec = el('div', 'sec');
+    sec.appendChild(el('span', 'live' + (ppl && ppl.length ? '' : ' off')));
+    sec.appendChild(el('span', null, 'In the call'));
+    t.appendChild(sec);
+    if (ppl === null) { t.appendChild(el('div', 'fail', 'Who is in the call could not be read just now. You can still join.')); return; }
+    if (!ppl.length) { t.appendChild(el('div', 'empty', 'Nobody is in the call yet. You would be the first, and the other members are told when you join.')); return; }
+    var stack = el('div', 'stack'), shown = ppl.length > PICTURES ? PICTURES - 1 : ppl.length, i;
+    for (i = 0; i < shown; i++) { var im = el('img'); im.src = picture(ppl[i].did); im.width = im.height = 34; im.alt = ''; stack.appendChild(im); }
+    if (ppl.length > shown) stack.appendChild(el('span', 'more', '+' + (ppl.length - shown)));
+    t.appendChild(stack);
+    var who = el('div', 'who');
+    whoLine(ppl, c.host).forEach(function (s) { who.appendChild(s.bold ? el('b', null, s.text) : root.document.createTextNode(s.text)); });
+    t.appendChild(who);
+    var bits = [], st = startedText(pr.startedAt, root.Date.now());
+    if (st) bits.push(st);
+    if (pr.members >= ppl.length) bits.push(ppl.length + ' of ' + pr.members + ' members');
+    if (bits.length) t.appendChild(el('div', 'sub', bits.join(' \u00b7 ')));
+  }
   function paint(c) {
-    var u = build();
-    u.title.textContent = c.address;
-    var text = c.state === 'asking' ? 'Join the call? Your microphone will be turned on, and what you say is sealed with the key only this group\'s members hold. The other members are told you are in the call, and again when you leave.'
+    var u = build(), pr = c.prime, asking = c.state === 'asking';
+    // The header names the cluster. The title is the owner's own words, so the tooltip and the line under it keep the real name and host as this page parsed them.
+    u.title.textContent = pr ? pr.title : c.name;
+    u.title.title = c.address;
+    u.activity.textContent = pr ? pr.activity : ''; u.activity.hidden = !(pr && pr.activity);
+    u.where.textContent = pr ? pr.where : c.host;
+    u.chips.hidden = !(asking && pr);
+    if (asking && pr) paintChips(u, pr);
+    u.there.hidden = !(asking && pr && pr.people !== undefined);
+    if (!u.there.hidden) paintThere(u, c);
+    var text = c.state === 'asking' ? 'Pressing Join turns on your microphone. What you say is sealed with a key only this ' + (pr && pr.kind === 'cluster' ? 'cluster\'s' : 'group\'s') + ' members hold. Members are told when you join and when you leave.'
       : c.state === 'joining' ? 'Joining…' : c.state === 'active' ? 'In the call — microphone ' + (c.mic ? 'on' : 'off') : (c.why || 'The call is over.');
-    u.status.textContent = text;
+    u.statusText.textContent = text;
+    u.micIcon.style.display = asking ? '' : 'none';
+    u.status.classList.toggle('consent', asking);
     u.people.textContent = '';
     if (c.state === 'active') c.people.forEach(function (p) { u.people.appendChild(el('div', 'person', p.you ? 'You' : (p.name || 'Someone'))); });
     // whether the others were told, once the call is going (a sentence when they were not: the call goes on either way)
@@ -339,7 +498,9 @@
     acts.forEach(function (a) {
       var label = a === 'mute' && !c.mic ? LABELS.unmute : LABELS[a];
       if (a === 'cancel' && c.state === 'joining') a = 'hang';
-      var b = el('button', a, label); b.type = 'button'; b.setAttribute('data-act', a); if (c.busyKey === a) b.disabled = true; u.btns.appendChild(b);
+      var b = el('button', a, label); b.type = 'button'; b.setAttribute('data-act', a); if (c.busyKey === a) b.disabled = true;
+      if (a === 'join') b.insertBefore(icon('mic'), b.firstChild);
+      u.btns.appendChild(b);
     });
     u.box.hidden = false;
   }
@@ -381,8 +542,21 @@
     // the shell's own questions (shell.js): the person's click in this panel is the gesture, and the question is asked before anything else
     renew: function (a) { return root.keoCxCallOps.renew(a); },
     approve: function () { return root.keoCxCallOps.approve(); },
+    // What the card shows before the click, worked out from the log `read` has just given (no second read): the room's look and who has announced they are in a call. Uses only
+    // the keys this device already holds and asks no passkey (keo-cxfeed.js `gather`, `roomView` and `callsOf`, the same code the lounge and the notice use).
+    prime: function (a) {
+      var F = root.keoCxFeedLogic, ttl = root.keoCxCallsLogic && root.keoCxCallsLogic.CALL_TTL_MS ? root.keoCxCallsLogic.CALL_TTL_MS : 2 * 60 * 60 * 1000;
+      if (!F || !root.keoCxPost || !root.keoCxRoom || !root.keoEpoch || !root.keoEpochKeys) return Promise.reject(new Error('The code that reads a constellation is not loaded.'));
+      var keys = { get: function (space, n) { return root.keoEpochKeys.get(space, n); } };
+      return F.gather({ reader: a.reader, keys: keys, post: root.keoCxPost, viewer: a.me }).then(function (res) {
+        return F.roomView({ reader: a.reader, keys: keys, room: root.keoCxRoom, epoch: root.keoEpoch }).then(function (rv) {
+          var calls = F.callsOf(res, root.Date.now(), ttl);
+          return { look: rv && rv.lookState === 'open' ? rv.look : null, calls: calls.people.map(function (x) { return { did: x.author, at: x.at }; }) };
+        });
+      });
+    },
     paint: paint,
-    hide: function () { if (ui) ui.box.hidden = true; }
+    hide: function () { if (ui) ui.box.hidden = true; pics = {}; }
   };
   var logic = make(deps);
   root.keoCxCall = logic;
