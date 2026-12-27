@@ -74,7 +74,7 @@ const ratio = (a, b) => { const x = lum.apply(null, a), y = lum.apply(null, b); 
       return { rect: (() => { const b = el.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round); })(), leaflet: el.querySelectorAll('.leaflet-container').length + (el.classList.contains('leaflet-container') ? 1 : 0),
         canvases: el.querySelectorAll('canvas').length, tiles: el.querySelectorAll('img.leaflet-tile').length, sentence, text: el.innerText };
     });
-    check('the map area is where the page puts it (16, 167, 1248 x 253 at 1280 x 860)', near(info.rect, [16, 167, 1248, 253], 3), info.rect);
+    check('the map area is where the page puts it (16, 127, 1248 x 253 at 1280 x 860)', near(info.rect, [16, 127, 1248, 253], 3), info.rect);
     check('a map is built with no location granted: one Leaflet map, one canvas of ours, no tile picture, no "Enable location" sentence', info.leaflet === 1 && info.canvases === 1 && info.tiles === 0 && info.sentence === 0, info);
     check('the page has not asked for a location by itself (the count of asks is 0 and the button still reads "Near me")', (await frame.evaluate(() => [window.__geoAsks, document.querySelector('.lively-localmap-near').textContent])).join() === '0,Near me', await frame.evaluate(() => window.__geoAsks));
     const v0 = await view();

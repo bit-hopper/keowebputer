@@ -136,13 +136,16 @@
     });
   }
 
-  // One scale for the whole composition, so it is the same picture at any window size, centred; the rest of the window is the background.
+  // One scale for the whole composition, so it is the same picture at any window size; the rest of the window is the background. It is
+  // centred sideways but kept to the TOP edge: centring it up and down put half of the window's spare height above the header (the sky
+  // pill, the night/day switch, the door) in a window taller than the design's shape, so the buttons floated well clear of the top. The
+  // spare height now lies below the last row, where it is only water. (A window wider than the design has none above or below.)
   function layout() {
     var vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight;
     var s = Math.min(vw / W, vh / H);
     state.scale = s;
     state.left = (vw - W * s) / 2;
-    state.top = (vh - H * s) / 2;
+    state.top = 0;
     state.root.style.width = vw + 'px';
     state.root.style.height = vh + 'px';
     state.stage.style.left = state.left + 'px';

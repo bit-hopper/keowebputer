@@ -72,15 +72,15 @@ const closeDialogs = (frame) => frame.evaluate(() => { const all = []; (function
     let frame = await waitFor(page, ready, 'the landing page, its sky widget, map and player');
     await sleep(2500);
 
-    // ---- 1. the page at 1280 x 860: one scale for the whole 1920 x 1168 composition, centred
+    // ---- 1. the page at 1280 x 860: one scale for the whole 1920 x 1168 composition, kept to the top edge (the spare height is below it)
     const m = await frame.evaluate(() => {
       const s = keoLanding.state, q = (c) => s.root.querySelector(c), r = (el) => { const b = el.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height)]; };
       return { scale: s.scale, stage: r(s.stage), pod: r(s.pod.renderContext().shapeNode), sky: r(q('.lively-skywidget')), theme: r(q('.kl-theme')), map: r(q('.kl-map-slot > div')), title: r(q('.kl-title')), headline: r(q('.kl-headline')),
         menubar: !!$world.get(/^MenuBar/), hidden: $world._MenuBarHidden === true, scrollSize: [document.documentElement.scrollWidth, document.documentElement.scrollHeight], doors: s.root.querySelectorAll('[data-kl]').length };
     });
-    check('1280 x 860: the stage is scaled by 2/3 and centred (1280 x 779, 41 px down)', Math.abs(m.scale - 2 / 3) < 0.001 && near(m.stage, [0, 41, 1280, 779], 1), m);
-    check('1280 x 860: the player sits at its place on the design (1111, 434, 132 x 248)', near(m.pod, [1111, 434, 132, 248], 3), m.pod);
-    check('1280 x 860: the map (16, 167, 1248 x 253) sits at its place and the sky widget is centred in the top row, as high and as tall as the switch beside it', near(m.map, [16, 167, 1248, 253], 2) && Math.abs(m.sky[0] + m.sky[2] / 2 - 640) <= 2 && Math.abs(m.sky[1] - m.theme[1]) <= 1 && Math.abs(m.sky[3] - m.theme[3]) <= 1 && m.sky[2] > 120 && m.sky[2] < 400, { sky: m.sky, theme: m.theme, map: m.map });
+    check('1280 x 860: the stage is scaled by 2/3 and kept to the top edge (1280 x 779, 0 px down: the spare 81 px lie below it)', Math.abs(m.scale - 2 / 3) < 0.001 && near(m.stage, [0, 0, 1280, 779], 1), m);
+    check('1280 x 860: the player sits at its place on the design (1111, 393, 132 x 248)', near(m.pod, [1111, 393, 132, 248], 3), m.pod);
+    check('1280 x 860: the map (16, 127, 1248 x 253) sits at its place and the sky widget is centred in the top row, as high and as tall as the switch beside it', near(m.map, [16, 127, 1248, 253], 2) && Math.abs(m.sky[0] + m.sky[2] / 2 - 640) <= 2 && Math.abs(m.sky[1] - m.theme[1]) <= 1 && Math.abs(m.sky[3] - m.theme[3]) <= 1 && m.sky[2] > 120 && m.sky[2] < 400, { sky: m.sky, theme: m.theme, map: m.map });
     check('the title and the headline are each on one line', m.title[3] < 90 && m.headline[3] < 60, { title: m.title, headline: m.headline });
     check('no menu bar over the page, and nothing scrolls', !m.menubar && m.hidden && m.scrollSize[0] <= 1280 && m.scrollSize[1] <= 860, m);
     check('the three buttons are there (the door, Sign in, Create a passkey)', m.doors === 3, m.doors);
@@ -95,6 +95,13 @@ const closeDialogs = (frame) => frame.evaluate(() => { const all = []; (function
     await sleep(800);
     const wide = await frame.evaluate(() => { const g = keoLanding.state.stage.getBoundingClientRect(); return { scale: keoLanding.state.scale, stage: [Math.round(g.left), Math.round(g.top), Math.round(g.width), Math.round(g.height)] }; });
     check('2400 x 1000 (wider than the design): scaled by the height, centred sideways, the whole picture shown', Math.abs(wide.scale - 1000 / 1168) < 0.001 && near(wide.stage, [(2400 - 1920 * 1000 / 1168) / 2, 0, 1920 * 1000 / 1168, 1000], 1), wide);
+    // taller than the design's shape: the scale comes from the width, and the spare height must lie BELOW the page, not above the header
+    await page.setViewportSize({ width: 1400, height: 1400 });
+    await sleep(800);
+    const tall = await frame.evaluate(() => { const s = keoLanding.state, g = s.stage.getBoundingClientRect(), t = s.root.querySelector('.kl-theme').getBoundingClientRect();
+      return { scale: s.scale, stage: [Math.round(g.left), Math.round(g.top), Math.round(g.width), Math.round(g.height)], themeTop: t.top }; });
+    check('1400 x 1400 (taller than the design): scaled by the width, the stage kept to the top edge and the header buttons their own 18 design pixels (13 px) from it, the spare height below',
+      Math.abs(tall.scale - 1400 / 1920) < 0.001 && near(tall.stage, [0, 0, 1400, 1168 * 1400 / 1920], 1) && Math.abs(tall.themeTop - 18 * 1400 / 1920) <= 1, tall);
     await page.setViewportSize({ width: 1280, height: 860 });
     await sleep(800);
 
