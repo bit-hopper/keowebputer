@@ -387,8 +387,11 @@ module("lively.identity.ConstellationLounge")
         this._clustersTimer = null;
         // The Members panel of a constellation read on this device (_loadLocalMembers): the people the constellation's own log lists (the shell's cx.members), as
         // { did, handle (the name@host the host gave them, or else the short form of the identity), role, you, named }. `tick` numbers the reads so an answer that comes
-        // after a newer read was asked for is dropped; `error` is the shell's sentence about a read that failed.
-        this._localMembers = { state: "idle", people: [], error: "", tick: 0 };
+        // after a newer read was asked for is dropped; `error` is the shell's sentence about a read that failed. `menu` is the identity whose small menu is open, `sending` the one
+        // a co-owner is being made of (the shell's question is up, or its answer is awaited), `note` what the last attempt said ({ text, tone: "grey" | "red" }).
+        this._localMembers = { state: "idle", people: [], error: "", tick: 0, menu: "", sending: "", note: null };
+        this._memberMenu = null;       // the world-level menu morph and the function that takes its listeners off (_openMemberMenu)
+        this._memberMenuOff = null;
       },
     },
 
@@ -2706,6 +2709,7 @@ module("lively.identity.ConstellationLounge")
       _renderLocalMembersPanel: function () {
         var box = this._membersBox, st = this._localMembers, self = this, LI = lively.identity.localIdentity;
         if (!box) return;
+        this._closeMemberMenu();           // the rows are drawn again, so a menu held for one of them would point at nothing
         (box.submorphs || []).slice().forEach(function (m) { m.remove(); });
         var W = Math.max(80, box.getExtent().x);
         var ctx = document.createElement("canvas").getContext("2d");
@@ -2721,8 +2725,16 @@ module("lively.identity.ConstellationLounge")
         // person comes or goes and the list starts or stops needing it. A name@host is cut to what is left, so every pixel counts: the box's own border is 1 px each side.
         var rowW = W - 8 - SCROLLBAR;
         var gx = 6 + AV + 8, aw = rowW - gx - 4;            // where the glyphs of the words start in a row, and how wide they may run (a Text's glyphs start 4 px inside its box)
+        // An owner sees a small "more" glyph at the right of every row of somebody who is not an owner (the shell refuses anybody else whatever is drawn); the words of such a row
+        // end MORE_W px sooner. With two or more owners every owner's row says "Co-owner" (for everybody who looks), with one it says "Owner".
+        var MORE = 20, MORE_W = 22;
+        var owners = st.people.filter(function (q) { return q.role === "owner"; }).length;
+        var iAmOwner = st.people.some(function (q) { return q.you && q.role === "owner"; });
         var y = 44;
         st.people.forEach(function (p) {
+          // the words keep the same room while the glyph is hidden (the row being made a co-owner), so a label does not change under the person's eyes
+          var eligible = iAmOwner && !p.you && p.role !== "owner", sendingThis = st.sending === p.did;
+          var awRow = eligible ? aw - MORE_W : aw;
           var row = noDrag(new lively.morphic.Box(lively.rect(4, y, rowW, ROW_H)));
           row.applyStyle({ fill: null, borderWidth: 0, borderRadius: 6 });
           row.onMouseOver = function () { row.applyStyle({ fill: MEMBER_ROW_HOVER }); };
@@ -2744,21 +2756,29 @@ module("lively.identity.ConstellationLounge")
           av.eventsAreIgnored = true;
           row.addMorph(av);
 
-          var role = p.role === "owner" ? "Owner" : p.role === "admin" ? "Admin" : "";
+          var role = p.role === "owner" ? (owners >= 2 ? "Co-owner" : "Owner") : p.role === "admin" ? "Admin" : "";
+          if (sendingThis) role = "Making co-owner\u2026";
           // a name@host is shown as it is, a short identity gets the "@" the messages' labels give it; both are cut to fit with the "(you)" kept whole. Built where they stay (a Text
           // moved after it was made is offset twice: kernel CLAUDE.md).
-          var label = self._fitMemberLabel(ctx, p.named ? p.handle : "@" + p.handle, p.you ? " (you)" : "", aw - 2, NAME_PX, false);
-          var nameM = new lively.morphic.Text(lively.rect(gx - 4, role ? 1 : 8, aw + 8, role ? 20 : 22), label);
+          var label = self._fitMemberLabel(ctx, self._memberLabelOf(p), p.you ? " (you)" : "", awRow - 2, NAME_PX, false);
+          var nameM = new lively.morphic.Text(lively.rect(gx - 4, role ? 1 : 8, awRow + 8, role ? 20 : 22), label);
           nameM.applyStyle({ allowInput: false, selectable: false, fontSize: 10, textColor: Color.rgb(30, 30, 30), fill: Color.rgba(0, 0, 0, 0), borderWidth: 0 });
           nameM.eventsAreIgnored = true;
           noDrag(nameM);
           row.addMorph(nameM);
           if (role) {
-            var roleM = new lively.morphic.Text(lively.rect(gx - 4, 19, aw + 8, 18), role);
-            roleM.applyStyle({ allowInput: false, selectable: false, fontSize: 8.5, textColor: Color.rgb(110, 110, 118), fill: Color.rgba(0, 0, 0, 0), borderWidth: 0 });
+            var roleM = new lively.morphic.Text(lively.rect(gx - 4, 19, awRow + 8, 18), role);
+            roleM.applyStyle({ allowInput: false, selectable: false, fontSize: 8.5, textColor: Color.rgb(110, 110, 118), fill: Color.rgba(0, 0, 0, 0), borderWidth: 0, fontStyle: sendingThis ? "italic" : "normal" });
             roleM.eventsAreIgnored = true;
             noDrag(roleM);
             row.addMorph(roleM);
+          }
+          // The glyph is a SIBLING of the row, added after it: mouse dispatch is capture-first, so a glyph inside the row would lose its press to the row's own (which copies the
+          // identity). It lies in the same box, so it scrolls with the rows.
+          if (eligible && !sendingThis) {
+            var glyph = self._memberMoreGlyph(p, rowW - MORE_W + 4, y + 10, MORE, !!st.sending);
+            box.addMorph(glyph);
+            self._memberMoreMark(glyph, p);
           }
           y += ROW_STEP;
         });
@@ -2770,14 +2790,181 @@ module("lively.identity.ConstellationLounge")
         else if (st.state === "error") say = st.error;
         else if (!st.people.length) say = "Nobody is listed.";
         else if (st.error) say = "This list may be out of date: " + st.error;
-        if (say) {
-          var lines = Math.max(1, Math.ceil(this._memberTextWidth(ctx, say, 10 * 4 / 3, false) * 1.08 / Math.max(40, W - 28 - 8)));
-          var note = new lively.morphic.Text(lively.rect(10, st.people.length ? y + 4 : 40, Math.max(80, W - 28) + 8, lines * 18 + 6), say);
-          note.applyStyle({ allowInput: false, selectable: false, fontSize: 10, textColor: st.state === "error" ? Color.rgb(176, 42, 55) : Color.rgb(110, 110, 118), fill: Color.rgba(0, 0, 0, 0), borderWidth: 0 });
+        // under the rows, first what the last try at making a co-owner said (the shell's own sentence: grey for a "No", red for a refusal), then the sentence above
+        var noteY = st.people.length ? y + 4 : 40, lineW = Math.max(40, W - 28 - 8);
+        var lines = [];
+        if (st.note && st.note.text) lines.push({ text: st.note.text, color: st.note.tone === "red" ? Color.rgb(176, 42, 55) : Color.rgb(110, 110, 118) });
+        if (say) lines.push({ text: say, color: st.state === "error" ? Color.rgb(176, 42, 55) : Color.rgb(110, 110, 118) });
+        lines.forEach(function (ln) {
+          var n = Math.max(1, Math.ceil(self._memberTextWidth(ctx, ln.text, 10 * 4 / 3, false) * 1.08 / lineW));
+          var note = new lively.morphic.Text(lively.rect(10, noteY, Math.max(80, W - 28) + 8, n * 18 + 6), ln.text);
+          note.applyStyle({ allowInput: false, selectable: false, fontSize: 10, textColor: ln.color, fill: Color.rgba(0, 0, 0, 0), borderWidth: 0 });
           note.eventsAreIgnored = true;
           noDrag(note);
           box.addMorph(note);
+          noteY += n * 18 + 6;
+        });
+      },
+
+      // What a person is called in the Members panel: the name@host the host gave, else the short form of the identity with the "@" the messages' labels give it.
+      _memberLabelOf: function (p) {
+        return p.named ? p.handle : "@" + p.handle;
+      },
+
+      // ─── an owner making a co-owner, from the Members panel ───────────────────────────────────────────────────────────────────────────────────
+      // The glyph (the icon font's "more_vert") at the right of a row opens a small menu with one item, "Make co-owner". The item asks the shell (cx.owner), which refuses in words what it
+      // can before it asks anything and then puts its own question to the person; nothing is sent until a "Yes" there. The host calls the role `owner`; "co-owner" is only what
+      // the screens say. The menu is closed by a second press on the glyph, a press anywhere else, Escape, a scroll of the list and any redraw of the panel.
+
+      // The glyph, built at (x, y) in the panel box. `inert` (somebody else is being made a co-owner) fades it and takes its presses away.
+      _memberMoreGlyph: function (p, x, y, size, inert) {
+        var self = this, st = this._localMembers;
+        var PX = 18.67, OPEN_FILL = Color.rgb(230, 230, 234), HOVER_FILL = Color.rgb(238, 238, 238), NONE = Color.rgba(0, 0, 0, 0);
+        var g = new lively.morphic.Text(lively.rect(x, y, size, size));
+        g.textString = "more_vert";
+        g.applyStyle({ fontFamily: "'Material Symbols Rounded'", fontSize: PX * 0.75, textColor: inert ? Color.rgb(200, 200, 205) : Color.rgb(90, 90, 90),
+          fill: st.menu === p.did ? OPEN_FILL : NONE, borderRadius: size / 2, borderWidth: 0, align: "center", padding: lively.Rectangle.inset(0, Math.round((size - PX) / 2), 0, 0),
+          allowInput: false, selectable: false, clipMode: "hidden", whiteSpaceHandling: "pre", handStyle: inert ? "default" : "pointer" });
+        noDrag(g);
+        g._memberMore = p.did;          // the panel's own mark: tests and the row filter tell this from a row (it has a tooltip too)
+        g.toolTip = "More";
+        if (inert) {
+          g.eventsAreIgnored = true;
+        } else {
+          g.onMouseOver = function () { if (st.menu !== p.did) g.applyStyle({ fill: HOVER_FILL }); };
+          g.onMouseOut = function () { g.applyStyle({ fill: st.menu === p.did ? OPEN_FILL : NONE }); };
+          // opens on a release only when the press began on the glyph too, and takes the press away from the row beneath it (that one copies the identity)
+          g.onMouseDown = function (evt) { g._pressed = true; evt.stop(); return true; };
+          g.onMouseUp = function (evt) {
+            var was = g._pressed === true;
+            g._pressed = false;
+            evt.stop();
+            if (was) { if (st.menu === p.did) self._closeMemberMenu(); else self._openMemberMenu(p, g); }
+            return true;
+          };
         }
+        return g;
+      },
+
+      // The page-level marks of a glyph (a hook for tests, and what a screen reader hears instead of the glyph's ligature word); set once the glyph is in the box.
+      _memberMoreMark: function (g, p) {
+        var node = g.renderContext().shapeNode;
+        node.setAttribute("data-member-more", p.did);
+        node.setAttribute("role", "button");
+        node.setAttribute("aria-haspopup", "menu");
+        node.setAttribute("aria-label", "More for " + this._memberLabelOf(p));
+      },
+
+      // Opens the small menu under the glyph (above it when there is no room below), in the look of the Sort menu: white, a pink 1 px line, a grey header (the person's label, cut
+      // to fit) and one item. Its place is read from the page (the list scrolls by the browser, which the morphs do not know).
+      _openMemberMenu: function (p, glyph) {
+        var self = this, st = this._localMembers;
+        this._closeMemberMenu();
+        var W = 176, HEAD_H = 26, ITEM_H = 32, H = HEAD_H + ITEM_H + 4;
+        var menu = new lively.morphic.Box(lively.rect(0, 0, W, H));
+        menu.setFill(Color.white);
+        menu.applyStyle({ borderWidth: 1, borderColor: Color.rgb(232, 73, 126), borderRadius: 8 });
+        var ctx = document.createElement("canvas").getContext("2d");
+        var head = lively.morphic.Text.makeLabel(this._fitMemberLabel(ctx, this._memberLabelOf(p), "", W - 24 - 8, 10 * 4 / 3, false), {
+          fontSize: 10, textColor: Color.rgb(140, 140, 140), fixedWidth: true, fixedHeight: true,
+        });
+        head.setPosition(lively.pt(12, 6));
+        head.setExtent(lively.pt(W - 24, 16));
+        head.applyStyle({ borderWidth: 0 });
+        head.eventsAreIgnored = true;
+        menu.addMorph(head);
+        var item = lively.morphic.Text.makeLabel("Make co-owner", { fontSize: 12, textColor: Color.rgb(90, 90, 90), fixedWidth: true, fixedHeight: true });
+        item.setPosition(lively.pt(12, HEAD_H));
+        item.setExtent(lively.pt(W - 24, ITEM_H));
+        item.applyStyle({ borderWidth: 0 });
+        item.eventsAreIgnored = false;        // makeLabel ignores events by default (the Sort menu's rows opt back in the same way)
+        item.handStyle = "pointer";
+        item.onMouseOver = function () { item.applyStyle({ textColor: Color.rgb(20, 20, 20) }); };
+        item.onMouseOut = function () { item.applyStyle({ textColor: Color.rgb(90, 90, 90) }); };
+        // acts on a release that follows a press on the item itself: the menu goes at once, and a release landing on whatever lay under it (a row, which copies an identity) must not act
+        item.onMouseDown = function (evt) { item._pressed = true; evt.stop(); return true; };
+        item.onMouseUp = function (evt) {
+          var was = item._pressed === true;
+          item._pressed = false;
+          evt.stop();
+          if (was) self._makeCoOwner(p.did);
+          return true;
+        };
+        menu.addMorph(item);
+        this._disableDragging(menu);
+        $world.addMorph(menu);
+
+        var wr = $world.renderContext().shapeNode.getBoundingClientRect(), gr = glyph.renderContext().shapeNode.getBoundingClientRect();
+        var x = Math.max(4, gr.right - wr.left - W), yBelow = gr.bottom - wr.top + 4;
+        var y = yBelow + H > wr.height - 4 ? Math.max(4, gr.top - wr.top - H - 4) : yBelow;
+        menu.setPosition(lively.pt(x, y));
+        menu.renderContext().shapeNode.setAttribute("data-member-menu", p.did);
+        item.renderContext().shapeNode.setAttribute("data-member-make-owner", p.did);
+
+        // closes on a press anywhere but the menu and the glyph (the glyph's own release toggles), on Escape and when the list scrolls under it
+        var boxNode = this._membersBox.renderContext().shapeNode;
+        var onDown = function (evt) {
+          var mn = menu.renderContext().shapeNode, gn = glyph.renderContext().shapeNode;
+          if (mn.contains(evt.target) || gn.contains(evt.target)) return;
+          self._closeMemberMenu();
+        };
+        var onKey = function (evt) { if (evt.key === "Escape") self._closeMemberMenu(); };
+        var onScroll = function () { self._closeMemberMenu(); };
+        document.addEventListener("mousedown", onDown, true);
+        document.addEventListener("keydown", onKey, true);
+        boxNode.addEventListener("scroll", onScroll);
+        this._memberMenu = { morph: menu, glyph: glyph };
+        this._memberMenuOff = function () {
+          document.removeEventListener("mousedown", onDown, true);
+          document.removeEventListener("keydown", onKey, true);
+          boxNode.removeEventListener("scroll", onScroll);
+        };
+        st.menu = p.did;
+        glyph.applyStyle({ fill: Color.rgb(230, 230, 234) });
+      },
+
+      _closeMemberMenu: function () {
+        var st = this._localMembers, open = this._memberMenu;
+        this._memberMenu = null;
+        if (this._memberMenuOff) { this._memberMenuOff(); this._memberMenuOff = null; }
+        st.menu = "";
+        if (open) {
+          try { open.morph.remove(); } catch (e) { /* already gone with the world */ }
+          try { open.glyph.applyStyle({ fill: Color.rgba(0, 0, 0, 0) }); } catch (e) { /* the glyph was redrawn */ }
+        }
+      },
+
+      // Asks the shell to make the person a co-owner. The shell refuses in words before it asks anything (not an owner, not in the constellation, already an owner, the most owners),
+      // puts its own question, and sends one signed event only after a Yes. While it waits the row says so and the other glyphs are faded; afterwards the row says "Co-owner" at once
+      // (the owner's own row too: with two owners both say so) and the list is read again, the shell having let go of what it had read. A "No" is said in grey, a refusal in red,
+      // under the list, and changes nothing.
+      _makeCoOwner: function (did) {
+        var self = this, st = this._localMembers, LI = lively.identity.localIdentity;
+        if (st.sending) return;
+        var person = st.people.filter(function (q) { return q.did === did; })[0];
+        if (!person) return;
+        this._closeMemberMenu();
+        st.sending = did;
+        st.note = null;
+        this._renderLocalMembersPanel();
+        LI.cxOwner(this._address, did, function (err, r) {
+          if (!self._membersBox || !self._membersBox.world()) return;       // the lounge was left meanwhile
+          st.sending = "";
+          if (err) {
+            var say = (err && err.message) || "The person could not be made a co-owner.";
+            st.note = { text: say, tone: /^Not done:/.test(say) ? "grey" : "red" };
+            self._renderLocalMembersPanel();
+            return;
+          }
+          st.note = null;
+          st.people.forEach(function (q) { if (q.did === did) q.role = "owner"; });
+          var called = r && typeof r.name === "string" && r.name ? r.name : self._memberLabelOf(person);
+          // the status box is 280 px wide by default and breaks a long name@host in the middle of a word, so it is made as wide as the sentence needs (up to 560 px)
+          var said = called + " is now a co-owner.";
+          $world.setStatusMessage(said, Color.green, 3, null, { extent: lively.pt(Math.min(560, Math.max(280, 24 + Math.ceil(said.length * 8.5))), 68) });
+          self._renderLocalMembersPanel();
+          self._loadLocalMembers();
+        });
       },
 
       // ─── the Clusters panel of a constellation read on this device ─────────────────────────────────────────────────────────────────────────────

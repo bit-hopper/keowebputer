@@ -602,6 +602,12 @@ module("lively.identity.LocalIdentity")
       cxLeft: function cxLeft(thenDo) { this._run("cx.left", {}, 30000, thenDo); },
       cxLeftDismiss: function cxLeftDismiss(address, id, thenDo) { this._run("cx.left.dismiss", { address: address, id: id }, 30000, thenDo); },
       cxLeftRenew: function cxLeftRenew(address, thenDo) { this._run("cx.left.renew", { address: address }, 180000, thenDo); },
+      // An owner makes somebody who is in the constellation an owner too (the screens say "co-owner" when there are two or more). `did` is the identity the Members panel was given for
+      // that row (cxMembers). The shell refuses in words what it can before it asks anything (not an owner, the person not in, already an owner, the most owners) and puts its own
+      // question to the person, then sends one signed event: the ceremony's timeout applies. A "No" comes back as an error whose message is a sentence ("Not done: ..."). Nothing about
+      // the key changes. The answer is { address, name } (`name` is what the host calls the person, or "").
+      //   cxOwner(address, did) -> { address, name }
+      cxOwner: function cxOwner(address, did, thenDo) { this._run("cx.owner", { address: address, did: did }, CEREMONY_TIMEOUT_MS, thenDo); },
       // Writing a postcard into a private constellation on the person's list (shell/keo-cxwrite.js post). The card is { v: 1, kind: "postcard", title, doc }
       // (plus replyTo: { id } for a reply). The shell checks it, puts a question to the person (drawn by the shell), and only after
       // a "yes" seals it under the group key held on this device and sends it, so the ceremony's timeout applies. A refusal or a "No" comes back as an error
