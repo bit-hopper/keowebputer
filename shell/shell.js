@@ -887,10 +887,11 @@
           confirm: function (w) {
             var who = w.name || 'this person';
             return window.keoConfirm.ask({
-              title: 'Make ' + who + ' an owner of ' + p.address + '?', did: s.did, label: s.label, yes: 'Make owner', no: 'Cancel', safe: true,
-              text: 'Your webputer asked for this. If you did not just press Make owner, press Cancel. keo sends the host ' + p.host + ' a signed request that makes ' + who + ' an owner of ' + p.name +
+              // the words say "co-owner" (the screens say it for every owner once there are two or more); the host's role is still `owner`, and the refusals of keo-cxwrite.js keep that word
+              title: 'Make ' + who + ' a co-owner of ' + p.address + '?', did: s.did, label: s.label, yes: 'Make co-owner', no: 'Cancel', safe: true,
+              text: 'Your webputer asked for this. If you did not just press Make co-owner, press Cancel. keo sends the host ' + p.host + ' a signed request that makes ' + who + ' a co-owner of ' + p.name +
                 ' as well as you (it has ' + (w.owners === 1 ? '1 owner' : w.owners + ' owners') + ' now). An owner can add and take off members and admins, change the settings, ' + (w.parent ? 'and give out the key of a private cluster, and can take another owner off once that owner has left ' + w.parent + '. ' : 'and give out the key of a private constellation. ') +
-                'An owner cannot be made an ordinary member again from here. Nothing about the key changes: ' + who + ' holds what they hold already. Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
+                'A co-owner cannot be made an ordinary member again from here. Nothing about the key changes: ' + who + ' holds what they hold already. Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
             });
           }
         }).then(function (r) { done(); return { address: r.address, name: r.name }; }, function (e) { throw e; });

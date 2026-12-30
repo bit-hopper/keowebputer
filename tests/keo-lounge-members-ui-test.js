@@ -18,7 +18,7 @@
 // Usage: [KEO_HEADLESS=1] node tests/keo-lounge-members-ui-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
 // Use a FRESH work dir for every run.
 // NOT shown: a real authenticator (a virtual one shows no prompt-timing or focus problem), a headed run, real host names (the host here is 127.0.0.1:<port>), the lounge of a constellation
-// the person only reads without being a member of a PRIVATE one (the lounge refuses it), owner actions on a row (not built), a name that changes while the lounge is open (the shell keeps
+// the person only reads without being a member of a PRIVATE one (the lounge refuses it), owner actions on a row (tests/keo-lounge-owner-ui-test.js covers the Make co-owner menu), a name that changes while the lounge is open (the shell keeps
 // names five minutes), a person who joins while the lounge is open and nobody read the feed (the panel reads the list again only when the feed's head count differs: there is no timer).
 const fs = require('fs');
 const path = require('path');
@@ -83,7 +83,7 @@ const readMembers = (frame) => frame.evaluate(() => {
   const box = c._membersBox, node = box.renderContext().shapeNode, bb = node.getBoundingClientRect();
   const R = (n) => { const b = n.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height, r: b.right, b: b.bottom }; };
   const isText = (m) => typeof m.textString === 'string';
-  const rows = box.submorphs.filter((m) => typeof m.toolTip === 'string' && m.toolTip.length);
+  const rows = box.submorphs.filter((m) => typeof m.toolTip === 'string' && m.toolTip.length && !m._memberMore);
   const heading = box.submorphs.filter((m) => isText(m) && /^Members/.test(m.textString)).map((m) => m.textString)[0] || null;
   const loose = box.submorphs.filter((m) => isText(m) && m.textString !== heading && !(typeof m.toolTip === 'string' && m.toolTip.length)).map((m) => ({ text: m.textString, color: m.getTextColor ? String(m.getTextColor()) : null, rect: R(m.renderContext().shapeNode) }));
   return {
@@ -249,8 +249,8 @@ const readMembers = (frame) => frame.evaluate(() => {
 
     phase = 'F';
     // a real mouse move over a row tints it and moving off clears it (read from the browser's own paint, not from the model)
-    const paint = (i) => frame.evaluate((k) => { const rows = window.__lng._membersBox.submorphs.filter((m) => typeof m.toolTip === 'string' && m.toolTip.length); const n = rows[k].renderContext().shapeNode; return getComputedStyle(n).backgroundColor; }, i);
-    const rowRect = async (i) => rectOf(frame, (k) => window.__lng._membersBox.submorphs.filter((m) => typeof m.toolTip === 'string' && m.toolTip.length)[k], i);
+    const paint = (i) => frame.evaluate((k) => { const rows = window.__lng._membersBox.submorphs.filter((m) => typeof m.toolTip === 'string' && m.toolTip.length && !m._memberMore); const n = rows[k].renderContext().shapeNode; return getComputedStyle(n).backgroundColor; }, i);
+    const rowRect = async (i) => rectOf(frame, (k) => window.__lng._membersBox.submorphs.filter((m) => typeof m.toolTip === 'string' && m.toolTip.length && !m._memberMore)[k], i);
     const before = await paint(3);
     const rr3 = await rowRect(3);
     await page.mouse.move(rr3.x + rr3.w / 2, rr3.y + rr3.h / 2, { steps: 4 });

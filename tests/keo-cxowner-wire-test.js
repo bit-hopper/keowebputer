@@ -137,7 +137,8 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     const before = await log('studio');
     p1 = keoCall(frame, 'cx.owner', { address: ADDR, did: E.did });
     let q = await until(async () => await questionText(), 15000);
-    check('a real call raises the SHELL\'s own question, with Make owner and Cancel', !!q && /Make owner/.test(q.yes || '') && /Cancel/.test(q.no || ''), q);
+    check('a real call raises the SHELL\'s own question, with Make co-owner and Cancel (the words say co-owner; the old button word is gone)', !!q && (q.yes || '').trim() === 'Make co-owner' && /Cancel/.test(q.no || ''), q);
+    check('the question says co-owner in its title and its sentences (it makes somebody "a co-owner of studio", "A co-owner cannot be made an ordinary member again", "If you did not just press Make co-owner") and no longer says "an owner of studio" or "press Make owner"', !!q && /a co-owner of /.test(q.text) && /Make [^?]* a co-owner of /.test(q.text) && /If you did not just press Make co-owner, press Cancel/.test(q.text) && /A co-owner cannot be made an ordinary member again from here/.test(q.text) && !/an owner of studio|press Make owner|An owner cannot be made/.test(q.text), q && q.text.slice(0, 600));
     check('it names the cluster and the host, says what an owner can do and that the key does not change, and holds no identity', !!q && q.text.indexOf(ADDR) >= 0 && /An owner can add and take off/.test(q.text) && /Nothing about the key changes/.test(q.text) && /took off|take another owner off once that owner has left plaza/.test(q.text) && noDid(q), q && q.text.slice(0, 500));
     await ask(false); r = await p1;
     check('a No is said in the shell\'s words and sends nothing', !r.ok && /not confirmed/.test(r.e) && eq(await log('studio'), before) && eq(owners('studio'), [ME]), r);
