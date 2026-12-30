@@ -150,7 +150,9 @@ module("lively.identity.ConstellationLounge")
     // pill a row renders (_renderMemberSection bottoms the badge out at
     // w2-66..w2-4) without the pill overlapping the handle text.
     var MIN_MEMBERS_W = 160;
-    var GUTTER = 20;           // column gutter, also the gap before the members column and the page's right edge
+    // A person's row in the Members panel of a constellation read on this device, under the pointer.
+    var MEMBER_ROW_HOVER = Color.rgb(244, 244, 246);
+    var GUTTER = 20;          // column gutter, also the gap before the members column and the page's right edge
     // Shared by _renderEventCard/_renderEmptyEventCard (the card's own max
     // width) AND _renderQuickInfo (to compute the card's real left edge so
     // the description column can widen into the gap this cap leaves unused
@@ -383,6 +385,10 @@ module("lively.identity.ConstellationLounge")
         this._localRooms = { state: "idle", entries: [], next: null, signed: false, busy: false, note: "", looks: {}, detail: null, madeNote: "", madeWarn: false,
           archivedOpen: false, restoring: null, restoreNote: "" };      // the folded "Archived" row (managers' signed list only), the cluster whose Restore waits for the shell, its sentence
         this._clustersTimer = null;
+        // The Members panel of a constellation read on this device (_loadLocalMembers): the people the constellation's own log lists (the shell's cx.members), as
+        // { did, handle (the name@host the host gave them, or else the short form of the identity), role, you, named }. `tick` numbers the reads so an answer that comes
+        // after a newer read was asked for is dropped; `error` is the shell's sentence about a read that failed.
+        this._localMembers = { state: "idle", people: [], error: "", tick: 0 };
       },
     },
 
@@ -485,6 +491,7 @@ module("lively.identity.ConstellationLounge")
         this._fetchFeed(null);
         if (this._local) {
           this._renderLocalPanels();
+          this._loadLocalMembers();
           this._loadLocalRooms(false, null);
           this._installLocalMenuBarName();
         } else {
@@ -2631,29 +2638,146 @@ module("lively.identity.ConstellationLounge")
         if (this._geom) this._layout();
         // the Clusters panel's empty sentence depends on whether this is a private constellation, which is only known from here on
         if (this._local && this._spacesBox && this._localRooms.state !== "idle") this._renderLocalClusters();
+        // somebody came in or went out (a Join of this person's own, or a feed read again after a while): the feed's answer carries the log's own head count, so the list of
+        // people is read again only when that count is not the one held, or when the last read failed
+        var ms = this._localMembers;
+        if (this._local && this._membersBox && ms.state !== "loading" && ms.state !== "idle" && typeof sp.members === "number" && (sp.members !== ms.people.length || ms.error)) this._loadLocalMembers();
       },
 
-      // The Members panel needs a host's page and says so, in place of drawing nothing; the Clusters panel is drawn from what the shell reads (_renderLocalClusters).
-      // Both are drawn from the boxes' own extents, which _layout sets, so this runs after the chrome is built and again on a resize.
+      // The Clusters panel is drawn from what the shell reads (_renderLocalClusters) and the Members panel from the people it lists (_renderLocalMembersPanel). Both are drawn
+      // from the boxes' own extents, which _layout sets, so this runs after the chrome is built and again on a resize.
       _renderLocalPanels: function () {
-        var ctx = document.createElement("canvas").getContext("2d");
-        ctx.font = (10 * 4 / 3) + "px 'Atkinson Hyperlegible', Helvetica, Arial, sans-serif";
         this._renderLocalClusters();
-        [[this._membersBox, "Members", "Who is in this constellation is kept in its log. This screen does not list them yet."]].forEach(function (p) {
-          var box = p[0];
-          if (!box) return;
-          (box.submorphs || []).slice().forEach(function (m) { m.remove(); });
-          var w = Math.max(80, box.getExtent().x - 28);
-          var head = new lively.morphic.Text(lively.rect(10, 12, w + 8, 24), p[1]);
-          head.applyStyle({ allowInput: false, selectable: false, fontSize: 11, textColor: Color.rgb(30, 30, 30), fontWeight: "bold", fill: Color.rgba(0, 0, 0, 0), borderWidth: 0 });
-          head.eventsAreIgnored = true;
-          box.addMorph(head);
-          var lines = Math.max(1, Math.ceil(ctx.measureText(p[2]).width * 1.08 / (w - 8)));
-          var body = new lively.morphic.Text(lively.rect(10, 40, w + 8, lines * 18 + 6), p[2]);
-          body.applyStyle({ allowInput: false, selectable: false, fontSize: 10, textColor: Color.rgb(110, 110, 118), fill: Color.rgba(0, 0, 0, 0), borderWidth: 0 });
-          body.eventsAreIgnored = true;
-          box.addMorph(body);
+        this._renderLocalMembersPanel();
+      },
+
+      // ─── the Members panel of a constellation read on this device ──────────────────────────────────────────────────────────────────────────────
+      // The people are the ones the constellation's own log lists, through the shell's cx.members (plain reads of the host's log and of its names route: no question, no passkey,
+      // no key). Nothing here says who is online: a private constellation has no live channel to say so, so there is no status dot. A person with no name the host gave is shown by
+      // the short form of their identity, the same label their messages carry; a press on a row copies the full identity, because that short form is not unique and the full one is
+      // also the row's tooltip.
+
+      // Asks the shell for the people. An answer that comes after a newer read was asked for, or after the lounge was left, is dropped. A failed read keeps the people shown before
+      // (and says they may be old); with none shown, the panel says why. The next feed read tries again (_applySpace), because nothing here polls.
+      _loadLocalMembers: function () {
+        var self = this, st = this._localMembers, tick = ++st.tick, LI = lively.identity.localIdentity;
+        if (st.state === "idle") { st.state = "loading"; this._renderLocalMembersPanel(); }
+        LI.cxMembers(this._address, function (err, r) {
+          if (tick !== st.tick || !self._membersBox || !self._membersBox.world()) return;
+          if (err || !r || !Array.isArray(r.people)) {
+            st.error = (err && err.message) || "The people in this constellation could not be listed.";
+            if (!st.people.length) st.state = "error";
+          } else {
+            st.error = "";
+            st.state = "ready";
+            st.people = r.people.filter(function (p) { return p && typeof p.did === "string"; }).map(function (p) {
+              var named = typeof p.name === "string" && p.name !== "";
+              return { did: p.did, handle: named ? p.name : LI.shortDid(p.did), role: p.role, you: p.you === true, named: named };
+            });
+          }
+          self._renderLocalMembersPanel();
         });
+      },
+
+      // Width of a label in the page font, measured on one canvas context; `ctx` is made by the caller so a list is measured with one.
+      _memberTextWidth: function (ctx, str, px, bold) {
+        ctx.font = (bold ? "bold " : "") + px + "px 'Atkinson Hyperlegible', Helvetica, Arial, sans-serif";
+        return ctx.measureText(str).width;
+      },
+
+      // `text` cut with an ellipsis so that it and `tail` (the " (you)", kept whole) fit in maxPx, at px pixels in the page font. A name@host is often wider than the column, and a
+      // label cut by its box has no sign it was cut; the full name is the row's tooltip. A cut never splits a pair of UTF-16 halves. (RoomView has the same helper for its own
+      // column, measured at its own size; the two are kept apart because that one is private to its module.)
+      _fitMemberLabel: function (ctx, text, tail, maxPx, px, bold) {
+        text = String(text); tail = tail || "";
+        if (this._memberTextWidth(ctx, text + tail, px, bold) <= maxPx) return text + tail;
+        var lo = 0, hi = text.length;
+        while (lo < hi) {
+          var mid = Math.ceil((lo + hi) / 2);
+          if (this._memberTextWidth(ctx, text.slice(0, mid) + "\u2026" + tail, px, bold) <= maxPx) lo = mid; else hi = mid - 1;
+        }
+        var cut = text.slice(0, lo);
+        if (/[\ud800-\udbff]$/.test(cut)) cut = cut.slice(0, -1);
+        return cut + "\u2026" + tail;
+      },
+
+      // Draws the panel from what is held: the heading (with the count once the people are known), a row for each person (the picture, the label with "(you)" after the person at the
+      // screen and, for an owner or an admin, the role under it), and under them, or alone, the sentence for a list that is being read, could not be read, or is empty.
+      _renderLocalMembersPanel: function () {
+        var box = this._membersBox, st = this._localMembers, self = this, LI = lively.identity.localIdentity;
+        if (!box) return;
+        (box.submorphs || []).slice().forEach(function (m) { m.remove(); });
+        var W = Math.max(80, box.getExtent().x);
+        var ctx = document.createElement("canvas").getContext("2d");
+        var heading = st.state === "ready" ? "Members \u2014 " + st.people.length : "Members";
+        var head = new lively.morphic.Text(lively.rect(10, 12, Math.max(80, W - 28) + 8, 24), heading);
+        head.applyStyle({ allowInput: false, selectable: false, fontSize: 11, textColor: Color.rgb(30, 30, 30), fontWeight: "bold", fill: Color.rgba(0, 0, 0, 0), borderWidth: 0 });
+        head.eventsAreIgnored = true;
+        noDrag(head);
+        box.addMorph(head);
+
+        var AV = 26, ROW_H = 40, ROW_STEP = 44, NAME_PX = 10 * 4 / 3, SCROLLBAR = 10;
+        // The scrollbar (10 px, see the panel's style) takes its room only once the list overflows; that room is always left free, so that the rows do not change width when a
+        // person comes or goes and the list starts or stops needing it. A name@host is cut to what is left, so every pixel counts: the box's own border is 1 px each side.
+        var rowW = W - 8 - SCROLLBAR;
+        var gx = 6 + AV + 8, aw = rowW - gx - 4;            // where the glyphs of the words start in a row, and how wide they may run (a Text's glyphs start 4 px inside its box)
+        var y = 44;
+        st.people.forEach(function (p) {
+          var row = noDrag(new lively.morphic.Box(lively.rect(4, y, rowW, ROW_H)));
+          row.applyStyle({ fill: null, borderWidth: 0, borderRadius: 6 });
+          row.onMouseOver = function () { row.applyStyle({ fill: MEMBER_ROW_HOVER }); };
+          row.onMouseOut = function () { row.applyStyle({ fill: null }); };
+          row.handStyle = "pointer";
+          row.toolTip = (p.named ? p.handle + "   " : "") + p.did + "   (press to copy)";
+          row.onMouseUp = function (evt) {
+            LI.copyText(p.did, function (ok) {
+              $world.setStatusMessage(ok ? "Copied " + LI.shortDid(p.did) : "Could not copy the identity", ok ? Color.green : Color.red, 3);
+            });
+            evt.stop();
+            return true;
+          };
+          box.addMorph(row);
+
+          var av = noDrag(new lively.morphic.Image(lively.rect(6, (ROW_H - AV) / 2, AV, AV)));
+          av.applyStyle({ borderRadius: AV / 2, borderWidth: 0, clipMode: "hidden" });
+          av.setImageURL(lively.identity.postCardUtils.identiconDataUrl(p.handle || p.did || "unknown", AV));
+          av.eventsAreIgnored = true;
+          row.addMorph(av);
+
+          var role = p.role === "owner" ? "Owner" : p.role === "admin" ? "Admin" : "";
+          // a name@host is shown as it is, a short identity gets the "@" the messages' labels give it; both are cut to fit with the "(you)" kept whole. Built where they stay (a Text
+          // moved after it was made is offset twice: kernel CLAUDE.md).
+          var label = self._fitMemberLabel(ctx, p.named ? p.handle : "@" + p.handle, p.you ? " (you)" : "", aw - 2, NAME_PX, false);
+          var nameM = new lively.morphic.Text(lively.rect(gx - 4, role ? 1 : 8, aw + 8, role ? 20 : 22), label);
+          nameM.applyStyle({ allowInput: false, selectable: false, fontSize: 10, textColor: Color.rgb(30, 30, 30), fill: Color.rgba(0, 0, 0, 0), borderWidth: 0 });
+          nameM.eventsAreIgnored = true;
+          noDrag(nameM);
+          row.addMorph(nameM);
+          if (role) {
+            var roleM = new lively.morphic.Text(lively.rect(gx - 4, 19, aw + 8, 18), role);
+            roleM.applyStyle({ allowInput: false, selectable: false, fontSize: 8.5, textColor: Color.rgb(110, 110, 118), fill: Color.rgba(0, 0, 0, 0), borderWidth: 0 });
+            roleM.eventsAreIgnored = true;
+            noDrag(roleM);
+            row.addMorph(roleM);
+          }
+          y += ROW_STEP;
+        });
+
+        // what the panel says when there are no rows, or under them: being read, the read failed with nothing shown before, nobody listed, or a re-read failed (the rows stay, and
+        // a line under them says the list may be old)
+        var say = "";
+        if (st.state === "loading" || st.state === "idle") say = "Reading who is in this constellation\u2026";
+        else if (st.state === "error") say = st.error;
+        else if (!st.people.length) say = "Nobody is listed.";
+        else if (st.error) say = "This list may be out of date: " + st.error;
+        if (say) {
+          var lines = Math.max(1, Math.ceil(this._memberTextWidth(ctx, say, 10 * 4 / 3, false) * 1.08 / Math.max(40, W - 28 - 8)));
+          var note = new lively.morphic.Text(lively.rect(10, st.people.length ? y + 4 : 40, Math.max(80, W - 28) + 8, lines * 18 + 6), say);
+          note.applyStyle({ allowInput: false, selectable: false, fontSize: 10, textColor: st.state === "error" ? Color.rgb(176, 42, 55) : Color.rgb(110, 110, 118), fill: Color.rgba(0, 0, 0, 0), borderWidth: 0 });
+          note.eventsAreIgnored = true;
+          noDrag(note);
+          box.addMorph(note);
+        }
       },
 
       // ─── the Clusters panel of a constellation read on this device ─────────────────────────────────────────────────────────────────────────────
