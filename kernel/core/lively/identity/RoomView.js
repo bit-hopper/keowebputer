@@ -132,8 +132,9 @@ module("lively.identity.RoomView")
     var TOTAL_W = CHAT_X_OFFSET + CHAT_W + PANEL_GAP + MEMBERS_W;
     var TOTAL_W_HOSTED = TOTAL_W;
     var TOTAL_H = HEADER_H + BODY_H;
-    // LOCAL mode (keo, no backend: see the "local" category): the rail and the chat only. There is no members column, so the window ends where the chat does.
-    var LOCAL_W = CHAT_X_OFFSET + CHAT_W;
+    // LOCAL mode (keo, no backend: see the "local" category): the same window as the hosted one, members column included, so it is as wide. The people in the column come from the
+    // cluster's log (cxMembers), not from a live roster: nothing here says who is online.
+    var LOCAL_W = TOTAL_W;
     // The shell has no push channel, so the chat is read again on a timer (slower than the hosted 4 s: each read makes the shell read the host's log; it is only done while the
     // page is visible and the window open). A search reads at most LOCAL_SEARCH_PAGES pages of LOCAL_PAGE messages, newest first.
     var LOCAL_POLL_MS = 10000;
@@ -152,7 +153,7 @@ module("lively.identity.RoomView")
     var ROOM_FRAME_SPACING = 6;
 
     function _widenWindowChrome(win, contentW) {
-      var W = contentW || TOTAL_W;   // the local window has no members column
+      var W = contentW || TOTAL_W;
       var tb = win.titleBar;
       tb.barHeight = ROOM_BAR_HEIGHT;
       // Vertically re-center the titleBar's existing (fixed-size) circular
@@ -212,6 +213,29 @@ module("lively.identity.RoomView")
       var ctx = nameTagCanvas.getContext("2d");
       ctx.font = "700 " + NAME_TAG_FONT_PX + "px " + (fontFamily || "'Atkinson Hyperlegible', Helvetica, Arial, sans-serif");
       return Math.ceil(ctx.measureText(text).width);
+    }
+    // The members column's name label is one line in a fixed box, and a name@host is often wider than it: a label that overflows is cut mid-letter with no sign it was cut. So the text is
+    // measured (a canvas, as above, in the label's own font: a Text morph's fontSize is in POINTS, so 13 draws at 13 * 4/3 px, measured in the page; semi-bold, which the two-weight
+    // face draws bold) and cut with an ellipsis to fit, keeping `tail` (the " (you)") whole. The full name is the row's tooltip. A cut never splits a pair of UTF-16 halves.
+    var MEMBER_NAME_PX = 13 * 4 / 3;
+    var memberTextCanvas = null;
+    function measureMemberText(text) {
+      if (!memberTextCanvas) memberTextCanvas = document.createElement("canvas");
+      var ctx = memberTextCanvas.getContext("2d");
+      ctx.font = "700 " + MEMBER_NAME_PX + "px 'Atkinson Hyperlegible', Helvetica, Arial, sans-serif";
+      return ctx.measureText(text).width;
+    }
+    function fitMemberText(text, tail, maxPx) {
+      text = String(text); tail = tail || "";
+      if (measureMemberText(text + tail) <= maxPx) return text + tail;
+      var lo = 0, hi = text.length;     // the longest start of the text that fits with "…" and the tail after it
+      while (lo < hi) {
+        var mid = Math.ceil((lo + hi) / 2);
+        if (measureMemberText(text.slice(0, mid) + "…" + tail) <= maxPx) lo = mid; else hi = mid - 1;
+      }
+      var cut = text.slice(0, lo);
+      if (/[\ud800-\udbff]$/.test(cut)) cut = cut.slice(0, -1);
+      return cut + "…" + tail;
     }
     // "@" + the handle, cut to NAME_TAG_MAX_CHARS with an ellipsis.
     function nameTagText(handle) {
@@ -596,9 +620,9 @@ module("lively.identity.RoomView")
         this._buildRoomsPanel();
         this._buildChatPanel();
         this._renderReplyComposeStrip(); // picks up the rotation-pending banner, if any, at open time
-        if (!this._local) this._buildMembersPanel();   // local mode: no members column, no video
+        this._buildMembersPanel();                     // local mode has the column too (the people the log lists); it has no video
         this._buildVideoLayer();
-        if (!this._local) this._renderMembers();
+        this._renderMembers();
         this._syncVideoMode();
         this._renderMessages();
 
@@ -935,7 +959,7 @@ module("lively.identity.RoomView")
 
       _buildHeader: function () {
         var self = this;
-        var TOTAL_W = this._local ? LOCAL_W : TOTAL_W_HOSTED;   // local mode: no members column
+        var TOTAL_W = this._local ? LOCAL_W : TOTAL_W_HOSTED;
         var header = noDrag(new lively.morphic.Box(lively.rect(this._originX, this._originY, TOTAL_W, HEADER_H)));
         header.applyStyle({ fill: BG_SIDEBAR, borderWidth: 0 });
         this._viewRoot.addMorph(header);
@@ -1140,7 +1164,8 @@ module("lively.identity.RoomView")
       _updateParticipantCount: function () {
         if (!this._countM) return;
         if (this._local) {
-          var e = this._localEntry(), people = e && typeof e.members === "number" ? e.members : null;
+          // the log's own list once it has been read; the lounge's count (as it was when the window opened) until then, and nothing when neither is known
+          var e = this._localEntry(), people = typeof this._localPeople === "number" ? this._localPeople : (e && typeof e.members === "number" ? e.members : null);
           this._countM.textString = people === null ? "" : (people === 1 ? "1 person" : people + " people");
           return;
         }
@@ -3426,9 +3451,9 @@ module("lively.identity.RoomView")
 
     // ─── local — a cluster on a host, read and written through the shell (keo) ──────────────────────────────────────────────────────────────────────────────────────
     // keo has no backend of its own and no signed-in "current user" in the page: everything a hosted room does with XHRs, presence, signing and the host's own accounts is
-    // done here through the SHELL (lively.identity.localIdentity: cxRoom, cxChat, cxSay, cxReact), which reads the host's log, checks it, opens the sealed posts with the keys this
+    // done here through the SHELL (lively.identity.localIdentity: cxRoom, cxChat, cxMembers, cxSay, cxReact), which reads the host's log, checks it, opens the sealed posts with the keys this
     // device holds, and asks the person before it sends anything. This category is the whole seam: the other categories only branch on `this._local` where they would
-    // otherwise reach for the host (header, rail, composer, rows, search). What a room has in the hosted app and is NOT here: the members column and presence, video, a call made
+    // otherwise reach for the host (header, rail, composer, rows, search). What a room has in the hosted app and is NOT here: presence (the members column is here, from the log, with no online dots), video, a call made
     // by this window itself (a call is asked for from the header: the shell's own panel starts it, sound only), the emoji and GIF pickers, edit, delete, flag, block and mute, link previews (nothing here is fetched from the address in a message). A message is a plain-text card
     // that the shell makes; a "reaction" is a star or a goose (one a person on a message, as in the lounge).
 
@@ -3448,6 +3473,9 @@ module("lively.identity.RoomView")
         this._localSearchToken = 0;
         this._localNoteText = null;
         this._localReacting = false;
+        this._localPeople = null;      // how many people the log lists, once they have been read
+        this._localMembersTick = 0;
+        this._localMembersError = "";
         var LI = lively.identity.localIdentity;
         LI.cxRoom(address, function (err, r) {
           if (self._roomLeft) return;
@@ -3457,9 +3485,96 @@ module("lively.identity.RoomView")
             if (self._roomLeft) return;
             if (err2 || !c) self._localReadError = (err2 && err2.message) || "The chat could not be read.";
             else self._messages = self._localTake(c);
-            lively.identity.RoomView._register(self, function () { self._start(); });
+            // the people are read before the window is drawn, so the column is not drawn empty and then filled; a failure does not stop the window (the column says so)
+            self._localLoadMembers(function () {
+              if (self._roomLeft) return;
+              lively.identity.RoomView._register(self, function () { self._start(); });
+            });
           });
         });
+      },
+
+      // Who is in this cluster, read through the shell (cxMembers) and kept as `_participants`, the list the hosted window keeps from its live roster, so the column's heading and rows
+      // are drawn from the same place. Each person is { did, handle (the name@host the host gave them, or else the short form of the identity: the same label their messages carry),
+      // role, you, named }. A failed read keeps the people shown before and says so in the column (`_localMembersError`); the next tick of the chat poll tries again.
+      _localLoadMembers: function (thenDo) {
+        var self = this, tick = ++this._localMembersTick, LI = lively.identity.localIdentity;
+        LI.cxMembers(this._name, function (err, r) {
+          if (self._roomLeft || tick !== self._localMembersTick) return;     // left, or a newer read was asked for meanwhile
+          if (err || !r || !Array.isArray(r.people)) {
+            self._localMembersError = (err && err.message) || "The people in this cluster could not be listed.";
+          } else {
+            self._localMembersError = "";
+            self._participants = r.people.map(function (p) {
+              var named = typeof p.name === "string" && p.name !== "";
+              return { did: p.did, handle: named ? p.name : LI.shortDid(p.did), role: p.role, you: p.you === true, named: named };
+            });
+            self._localPeople = self._participants.length;
+          }
+          self._renderMembers();
+          self._updateParticipantCount();
+          if (thenDo) thenDo();
+        });
+      },
+
+      // The column's rows in local mode: the picture, the label (the same text as beside the person's messages, "(you)" after the person at the screen) and, for an owner or an admin, the
+      // role under it. Nothing says who is online: the log cannot, so there is no status dot (the hosted column draws every person as online). A press on a row copies the person's
+      // full identity, because the label of a person with no name is a short form of it and two people could be made to look alike; the full text is also the row's tooltip.
+      _renderLocalMembers: function () {
+        var self = this, LI = lively.identity.localIdentity, y = 44;
+        this._participants.forEach(function (p) {
+          var row = noDrag(new lively.morphic.Box(lively.rect(8, y, MEMBERS_W - 16, 40)));
+          row.applyStyle({ fill: null, borderWidth: 0, borderRadius: 6 });
+          row.onMouseOver = function () { row.applyStyle({ fill: BG_ROW_HOVER }); };
+          row.onMouseOut = function () { row.applyStyle({ fill: null }); };
+          row.handStyle = "pointer";
+          row.toolTip = (p.named ? p.handle + "   " : "") + p.did + "   (press to copy)";
+          row.onMouseUp = function (evt) {
+            LI.copyText(p.did, function (ok) {
+              $world.setStatusMessage(ok ? "Copied " + LI.shortDid(p.did) : "Could not copy the identity", ok ? Color.green : Color.red, 3);
+            });
+            evt.stop();
+            return true;
+          };
+          self._membersBox.addMorph(row);
+
+          var av = noDrag(new lively.morphic.Image(lively.rect(8, 6, AVATAR_MEMBER, AVATAR_MEMBER)));
+          av.applyStyle({ borderRadius: AVATAR_MEMBER / 2, borderWidth: 0, clipMode: "hidden" });
+          av.setImageURL(lively.identity.postCardUtils.identiconDataUrl(p.handle || p.did || "unknown", AVATAR_MEMBER));
+          av.eventsAreIgnored = true;
+          row.addMorph(av);
+
+          var role = p.role === "owner" ? "Owner" : p.role === "admin" ? "Admin" : "";
+          var textW = MEMBERS_W - 16 - AVATAR_MEMBER - 16;
+          var nameM = noDrag(lively.morphic.Text.makeLabel(
+            fitMemberText(self._atName(p.handle), p.you ? " (you)" : "", textW - 12),      // the label's text area is 8 px narrower than its box (measured: 172 of 180)
+            { fontSize: 13, fontWeight: "600", textColor: TEXT_PRIMARY, fixedWidth: true, fixedHeight: true }
+          ));
+          nameM.eventsAreIgnored = true;
+          nameM.setExtent(lively.pt(textW, 22));
+          nameM.setPosition(lively.pt(8 + AVATAR_MEMBER + 8, role ? 2 : 9));
+          row.addMorph(nameM);
+          if (role) {
+            var roleM = noDrag(lively.morphic.Text.makeLabel(role, { fontSize: 11, textColor: TEXT_FAINT, fixedWidth: true, fixedHeight: true }));
+            roleM.eventsAreIgnored = true;
+            roleM.setExtent(lively.pt(textW, 15));
+            roleM.setPosition(lively.pt(8 + AVATAR_MEMBER + 8, 22));
+            row.addMorph(roleM);
+          }
+          y += 44;
+        });
+
+        // what the column says when it has no rows: the read failed (and nothing was shown before), or the log lists nobody
+        var empty = this._localMembersError && !this._participants.length ? this._localMembersError : (!this._participants.length ? "Nobody is listed." : "");
+        // a failed re-read with people already shown: they stay, and a line under them says the list may be old
+        if (!empty && this._localMembersError) empty = "This list may be out of date: " + this._localMembersError;
+        if (empty) {
+          var note = noDrag(lively.morphic.Text.makeLabel(empty, { fontSize: 12, textColor: TEXT_FAINT, fixedWidth: true, fixedHeight: true }));
+          note.eventsAreIgnored = true;
+          note.setExtent(lively.pt(MEMBERS_W - 32, 60));
+          note.setPosition(lively.pt(16, y + (this._participants.length ? 4 : 0)));
+          this._membersBox.addMorph(note);
+        }
       },
 
       // Whether this window offers a call: sound only, in a PRIVATE cluster that has voice, to a member of it, while it is not archived. The same rule as the cluster's page in the
@@ -3620,6 +3735,9 @@ module("lively.identity.RoomView")
           }
           var was = self._localWritable(), wasCallable = self._localCallable(), hadError = !!self._localReadError, info = self._localInfo;
           var fetched = self._localTake(c);
+          // somebody came in or went out: read who is in again. The chat's answer carries the log's own head count, so this costs a read only when it changed, and a failed read of the
+          // list is tried again on the next tick like the chat's.
+          if (c.space && typeof c.space.members === "number" && (c.space.members !== self._localPeople || self._localMembersError)) self._localLoadMembers();
           if (self._localCallable() !== wasCallable) self._localRebuildHeader();
           if (self._localWritable() !== was) self._localRebuildChat();
           self._mergeFetchedMessages(fetched);
@@ -3917,6 +4035,7 @@ module("lively.identity.RoomView")
         });
 
         this._membersHeading.textString = "MEMBERS — " + this._participants.length;
+        if (this._local) return this._renderLocalMembers();   // the people come from the log: no live status, no profile cards
 
         var user = lively.identity.did.currentUser();
         var myDid = user ? user.did : null;
@@ -5417,7 +5536,7 @@ module("lively.identity.RoomView")
       _ensureWindow: function (contentW) {
         if (this._win && this._win.owner) return this._win;
         var self = this;
-        var W = contentW || TOTAL_W;   // local mode: no members column (the one window is never shared between the two modes: keo has no hosted rooms)
+        var W = contentW || TOTAL_W;   // (the one window is never shared between the two modes: keo has no hosted rooms)
         var root = new lively.morphic.Box(lively.rect(0, 0, W, TOTAL_H));
         root.applyStyle({ fill: BG_MAIN, borderWidth: 0, clipMode: "hidden" });
         // Window#signalShutdown calls this on close (X button) — dispatches to

@@ -621,6 +621,11 @@ module("lively.identity.LocalIdentity")
       //                        `mine` is whether this person wrote the post (the shell compares; the world is not given its own DID to compare with); `envelope.replyTo.objId` names the post it answers;
       //                        `cursor` is null when nothing older is held; `text` says in words what could not be shown; `space` is the one cxFeed gives
       cxChat: function cxChat(address, o, thenDo) { o = o || {}; this._run("cx.chat", { address: address, limit: o.limit, cursor: o.cursor }, 90000, thenDo); },
+      // WHO IS IN a constellation or a room, from its log (shell/keo-cxfeed.js members): the people the log lists, owners first, then admins, then members in the order they came in.
+      // Plain reads, no question. `name` is the name@host the constellation's host gave that person, checked by the shell; a person with none has no `name` and is shown by
+      // shortDid(did). `you` is whether the person is the one at the screen. The DIDs are public in the log (they are on every post too).
+      //   cxMembers(address) -> { address, people: [{ did, role: "owner" | "admin" | "member", you, name? }], total }
+      cxMembers: function cxMembers(address, thenDo) { this._run("cx.members", { address: address }, 90000, thenDo); },
       // A LINE OF CHAT in a room (shell/keo-cxwrite.js speak). You send WORDS, never a card: the shell makes a plain-text card of them (a paragraph for each line, at most 2000 characters and 40
       // lines), `replyTo` is the id of the post answered (a row's objId). The shell refuses in words what it can (not a member, a room that keeps no chat, an archived room, a key due or not
       // held, more than 30 a minute or 1000 a day: the error's message is the sentence) and puts its own question to the person on the FIRST line in a room after signing in (then not again
