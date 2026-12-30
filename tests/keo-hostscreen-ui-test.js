@@ -245,7 +245,8 @@ const ISO_DAY = /^[A-Z][a-z]{2} \d{1,2}$/;
       w = await until(async () => { const r = await readWin(frame); return r && r.card ? r : null; }, 20000);
       check('a "Yes" shows the host\'s card: the host\'s name, no badge, "no owner yet", the code field and "Become the owner"', !!w && w.card.host === H.host && w.card.name === H.host && w.card.role === null && /no owner yet/.test(w.card.claimable || '') && w.card.codeBox && !!w.card.claimBtn && w.card.claimBtn.text === 'Become the owner', w && w.card);
       check('...no policy pills and no requests are drawn for somebody who does not run it', !!w && w.card.policies.length === 0 && w.requests === null);
-      check('...the one passkey prompt was asked, and exactly one request went to the host (the signed read)', (await signCount()) === s0 + 1 && nodePosts(H) === posts0 + 1, [await signCount(), s0, nodePosts(H), posts0]);
+      // the identity has quantum-safe keys (a shipped build makes one), so the certificate for a host takes two prompts: one unlocks the secret, one signs (tests/keo-pqhost-real.js)
+      check('...the two passkey prompts of a host certificate were asked, and exactly one request went to the host (the signed read)', (await signCount()) === s0 + 2 && nodePosts(H) === posts0 + 1, [await signCount(), s0, nodePosts(H), posts0]);
       check('"Become the owner" is the window\'s purple with white text', !!w && purple.test(w.card.claimBtn.bg || '') && /255, ?255, ?255/.test(w.card.claimBtn.color || ''), w && w.card.claimBtn);
     }
     await page.screenshot({ path: path.join(WORK, 'hs-2-claimable.png') });
@@ -354,7 +355,7 @@ const ISO_DAY = /^[A-Z][a-z]{2} \d{1,2}$/;
       await answer(true);
       w = await until(async () => { const r = await readWin(frame); return r && r.card ? r : null; }, 20000);
       check('a host the person does not run: the card says "You do not run this host", has no badge, no policy, no requests and no code box', !!w && w.card.host === H2.host && w.card.role === null && /You do not run this host/.test(w.card.notAdmin || '') && w.card.policies.length === 0 && !w.card.codeBox && w.requests === null && !w.card.claimable, w && w.card);
-      check('...a new host asks the passkey once more (its own certificate)', (await signCount()) === s0 + 1, [await signCount(), s0]);
+      check('...a new host asks the passkey again, twice (its own certificate: the identity has quantum-safe keys)', (await signCount()) === s0 + 2, [await signCount(), s0]);
     }
     {
       const s0 = await signCount();
@@ -576,6 +577,7 @@ const ISO_DAY = /^[A-Z][a-z]{2} \d{1,2}$/;
         await answer(true);
         w = await until(async () => { const r = await readWin(frame); return r && r.sec.cx.find((x) => x.name === 'alpha-club' && x.delisted === 'yes') && !r.busy ? r : null; }, 20000);
         const ac = w && w.sec.cx.find((r) => r.name === 'alpha-club');
+        if (!ac || ac.delisted !== 'yes') { const wa = await readWin(frame).catch(() => null); note('after the Yes to taking alpha-club off: busy=' + (wa && wa.busy) + ' note=' + JSON.stringify(wa && wa.note) + ' row=' + JSON.stringify(wa && wa.sec && wa.sec.cx.find((r) => r.name === 'alpha-club'))); }
         check('a "Yes" takes it off: the row says it was taken off and its owner cannot list it again until allowed, and its button is now "Allow it" in the window\'s purple', !!ac && /^Taken off the list/.test(ac.state) && ac.buttons.join() === 'Allow it' && ac.listed === 'no', ac);
         check('...the host itself says it is not listed, and its owner is refused when they list it again', (await hostGet(H, '/c/alpha-club')).listed === false && (await nodeList(people.carol, 'alpha-club', true)).status === 403);
         check('...the note says so, and the line of counts shows 0 listed', !!w && /ok/.test(w.note.cls) && /off the list of/.test(w.note.text), w && w.note);

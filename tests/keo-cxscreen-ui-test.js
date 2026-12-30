@@ -590,7 +590,9 @@ const purple = /rgb\(103, ?58, ?183\)/, pink = /rgb\(204, ?0, ?87\)/;
       check('the host holds it: two entries (the genesis and the first key change), by invitation, private, with the past shared; the page posted exactly two events', hs.seq === 2 && hs.policy.join === 'invite' && hs.policy.sealed === true && hs.policy.history === true && pagePosts - before.posts === 2, [hs, pagePosts - before.posts]);
       const keyPrompts = (await signCount()) - before.sign;
       note('passkey assertions asked for Make of a private constellation after the claim on this host: ' + keyPrompts + ' (the claim itself: ' + claimPrompts + ')');
-      check('the authenticator was asked no more than once for the certificate of this host in all (the claim and the Make together)', claimPrompts + keyPrompts <= 1, [claimPrompts, keyPrompts]);
+      // an identity made in a shipped build has quantum-safe keys, and the certificate for a host is then signed with a second key: the secret is unlocked by one prompt and the
+      // certificate signed by a second (measured on a real authenticator by tests/keo-pqhost-real.js); the Make after the claim holds the certificate already and asks none
+      check('the certificate of this host cost two prompts at the claim (the identity has quantum-safe keys) and the Make after it asked none', claimPrompts === 2 && keyPrompts === 0, [claimPrompts, keyPrompts]);
       cxOf.club = hs.cx;
       const clubCard = w.cards.find((x) => x.address === A('club')), vaultCard = w.cards.find((x) => x.address === A('vault'));
       check('its card has an "Add a friend" button (the person owns it) and no "Give the key"; a card the person only belongs to has neither (vault)', clubCard.actions.indexOf('invite') >= 0 && clubCard.actions.indexOf('give') < 0 && vaultCard.actions.indexOf('invite') < 0 && vaultCard.actions.indexOf('give') < 0, [clubCard.actions, vaultCard.actions]);
@@ -638,7 +640,7 @@ const purple = /rgb\(103, ?58, ?183\)/, pink = /rgb\(204, ?0, ?87\)/;
       await clickSel(page, frame, L('create'));
       q = await answer(true);
       check('its question says anyone who has the address may join and that it is private, with the past not shared', /Anyone who has its address may join/.test(q.text) && /private/.test(q.text) && /cannot read what was posted before/.test(q.text), q.text);
-      w = await until(async () => { const r = await readWin(frame); return r && !r.busy && r.view === 'list' && r.note && /opendoor is made/.test(r.note.text) ? r : null; }, 60000);
+      w = await until(async () => { const r = await readWin(frame); return r && !r.busy && r.view === 'list' && r.note && /opendoor is made/.test(r.note.text) && r.cards.some((x) => x.address === A('opendoor') && x.state) ? r : null; }, 60000);
       hs = await (await fetch(origin + '/c/opendoor')).json();
       check('the "Keys open" state is drawn in green, not in the accent (purple or pink)', !!w && (() => { const c = (w.cards.find((x) => x.address === A('opendoor')) || {}).color || ''; const m = /rgb\((\d+), ?(\d+), ?(\d+)\)/.exec(c); return !!m && +m[2] > +m[1] && +m[2] > +m[3] && !purple.test(c) && !pink.test(c); })(), w && (w.cards.find((x) => x.address === A('opendoor')) || {}).color);
       check('the host holds it as open to join, private, with no past shared (join open, sealed, no history); two events, and the card reads "Keys open"', !!w && hs.policy.join === 'open' && hs.policy.sealed === true && !hs.policy.history && pagePosts - before.posts === 2 && (w.cards.find((x) => x.address === A('opendoor')) || {}).state === 'Keys open', [hs, pagePosts - before.posts]);

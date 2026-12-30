@@ -385,6 +385,10 @@ const readPanel = (frame) => frame.evaluate((GL) => {
     check('pressing it asks the host as oneself (one signed POST), with no question, as the page already holds a certificate for that host', outside.slice(before).filter((x) => /^POST /.test(x) && /\/c\/vault\/rooms/.test(x)).length === 1 && !(await questionUp()), outside.slice(before));
     check('the private cluster comes: a lock and "chat not kept" glyphs, "By invitation", and the note that private ones are shown too, and the button is gone', !!P && P.cards.length === 1 && P.cards[0].name === 'vault-chat' && P.cards[0].glyphs.indexOf('lock') >= 0 && P.cards[0].glyphs.indexOf('auto_delete') >= 0 && /By invitation/.test(P.cards[0].words.join('|')) &&
       /Showing the private clusters you may see as well/.test(P.text) && !/Show my private clusters/.test(P.text), P && [P.cards, P.text]);
+    // the title is read from the cluster's own log AFTER the list is drawn (the panel is drawn again as each answer comes), so the card is waited for with its title, not read at the
+    // moment the list showed it
+    P = (await until(async () => { const x = await readPanel(frame); return x && x.cards.length === 1 && x.cards[0].words.indexOf('Hush hush') >= 0 ? x : null; }, 20000)) || await readPanel(frame);
+    if (!P || P.cards.length !== 1 || P.cards[0].words.indexOf('Hush hush') < 0) note('vault-chat card after waiting: ' + JSON.stringify(P && P.cards) + '; cx.room says ' + JSON.stringify(await keoCall(frame, 'cx.room', { address: A.addr('vault-chat') }).catch((e) => String(e))).slice(0, 1200));
     check('its title and line, sealed with the room\'s key, are opened with the key this device holds', !!P && P.cards.length === 1 && P.cards[0].words.indexOf('Hush hush') >= 0 && P.cards[0].words.indexOf('· Quiet') >= 0, P && P.cards[0]);
     await page.screenshot({ path: path.join(WORK, 'lcl-5-vault.png') });
     await click(page, await rectOfSel(frame, '.lounge-cluster-card[data-cluster=vault-chat]'), 'the vault-chat card');

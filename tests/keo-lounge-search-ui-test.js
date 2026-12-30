@@ -2,7 +2,7 @@
 // for a local card), by REAL clicks, typing and keys against a REAL keo-server host started on a loopback port by this test and a virtual authenticator.
 //
 // What it shows: the package holds the kernel code for it; the lounge opened by the Constellations window's Open button draws the view toggle, the search box and "+ Postcard"
-// side by side in one row, inside the window and not over each other (since the sort button was added it is drawn left of the toggle and reads "New": see keo-lounge-sort-ui-test.js); the feed has 28 top-level posts of which the shell gives twenty first ("1 / 20+");
+// side by side in one row, inside the window and not over each other (the sort button is drawn left of the toggle and reads "Stellar", the order the lounge opens on: see keo-lounge-sort-ui-test.js); the feed has 28 top-level posts, of which the shell gives twenty a page, and Stellar reads every page, so the lounge opens on "1 / 28";
 // a search typed into the box by real keys and sent by Enter reads every page (the oldest post, beyond the first twenty, is found), keeps the posts that hold every word in
 // their title or words (capitals and accents ignored: "TOMATO", "cafe" finds "Café"), says "N of M" and shows a close glyph inside the box, marks the words found in the card
 // (title and text), says in words when nothing matches ("compost" is only in a comment: comments are not searched) and shows "0 / 0"; the close glyph and an emptied box with
@@ -218,7 +218,7 @@ const readRows = (frame) => frame.evaluate(() => {
     };
 
     phase = 'E';
-    check('the lounge opens on its newest card with a nav label of "1 / 20+" (the shell gives twenty of the 28 first and says there are more)', !!X && /Caf/.test(X.cardText || '') && navLabel(X).indexOf('1 / 20+') >= 0, X && [X.cardText, navLabel(X)]);
+    check('the lounge opens on its newest card with a nav label of "1 / 28" (the lounge opens on Stellar, which reads every page, so all 28 are held at once and the label has no "+")', !!X && /Caf/.test(X.cardText || '') && navLabel(X).indexOf('1 / 28') >= 0, X && [X.cardText, navLabel(X)]);
     const createRect = () => rectOf(frame, () => { let hit = null; (function walk(m) { if (hit) return; if (typeof m.textString === 'string' && /^(\+ ?Postcard|\+|add)$/.test(m.textString.trim()) && m.renderContext && (function (n) { return n.getBoundingClientRect().width > 0 && getComputedStyle(n).visibility !== 'hidden'; })(m.renderContext().shapeNode)) hit = m; (m.submorphs || []).forEach(walk); })($world); return hit; });
     const tog1 = await textRect('view_carousel'), tog2 = await textRect('view_list'), box = await searchBoxRect(), ph = await textRect('Search c/ring…'), pill = await createRect();
     note('create control: ' + JSON.stringify(pill) + '; visible texts of the chrome row: ' + JSON.stringify(X.texts.filter((t) => t.length < 14)));
@@ -227,7 +227,7 @@ const readRows = (frame) => frame.evaluate(() => {
       const togRight = tog2.x + tog2.w, onRow = (a) => Math.abs((a.y + a.h / 2) - (box.y + box.h / 2)) < box.h;
       check('they sit in one row, left to right: toggle, search box, "+ Postcard", with no overlap, and all inside the window', togRight <= box.x && box.x + box.w <= pill.x && onRow(tog1) && onRow(pill) && tog1.x >= frameBox.x && pill.x + pill.w <= frameBox.x + frameBox.width && box.y >= frameBox.y, { tog1, tog2, box, pill, frameBox });
     }
-    check('the Sort button is drawn and reads "New" (its own test is keo-lounge-sort-ui-test.js); the menu is closed and Stellar and Goosed are not offered', X.texts.indexOf('New \u{1FAE7}') >= 0 && !X.texts.some((t) => /^Sort by$|^Stellar|^Hyphy|^Goosed/.test(t)), X.texts.filter((t) => /Sort|Stellar|Hyphy|Goosed|New/.test(t)));
+    check('the Sort button is drawn and reads "Stellar" (the lounge opens on it; its own test is keo-lounge-sort-ui-test.js); the menu is closed, so no "Sort by" and no other order is listed', X.texts.indexOf('Stellar \u2B50') >= 0 && !X.texts.some((t) => /^Sort by$|^Hyphy|^Goosed|^New \u{1FAE7}/u.test(t)), X.texts.filter((t) => /Sort|Stellar|Hyphy|Goosed|New/.test(t)));
     check('the Reel is the active view and there is no count and no close glyph yet', countLabel(X).length === 0 && X.texts.indexOf('close') < 0, [countLabel(X), X.texts]);
     await page.screenshot({ path: path.join(WORK, 'lsr-1-lounge.png') });
 
@@ -284,21 +284,21 @@ const readRows = (frame) => frame.evaluate(() => {
     phase = 'G';
     // the close glyph by a real click
     await click(page, await closeRect(), 'close glyph');
-    X = await until(async () => { const x = await lng(); return countLabel(x).length === 0 && /Caf/.test(x.cardText || '') && navLabel(x).indexOf('1 / 20+') >= 0 ? x : null; }, 30000);
-    check('a click on the close glyph empties the box, takes the count and the glyph away and brings every post back ("1 / 20+", the newest card, no marks)', !!X && !(await closeRect()) && X.marks.length === 0 && (await searchFieldText()) === '', X && [countLabel(X), navLabel(X), X.marks, await closeRect(), await searchFieldText()]);
+    X = await until(async () => { const x = await lng(); return countLabel(x).length === 0 && /Caf/.test(x.cardText || '') && navLabel(x).indexOf('1 / 28') >= 0 ? x : null; }, 30000);
+    check('a click on the close glyph empties the box, takes the count and the glyph away and brings every post back ("1 / 28", the newest card, no marks)', !!X && !(await closeRect()) && X.marks.length === 0 && (await searchFieldText()) === '', X && [countLabel(X), navLabel(X), X.marks, await closeRect(), await searchFieldText()]);
     check('the placeholder is shown again', !!(await textRect('Search c/ring…')));
     // an emptied box and Enter
     await doSearch('tomato');
     await until(async () => { const x = await lng(); return countLabel(x)[0] === '1 of 28' ? x : null; }, 30000);
     await doSearch('');
-    X = await until(async () => { const x = await lng(); return countLabel(x).length === 0 && navLabel(x).indexOf('1 / 20+') >= 0 ? x : null; }, 30000);
+    X = await until(async () => { const x = await lng(); return countLabel(x).length === 0 && navLabel(x).indexOf('1 / 28') >= 0 ? x : null; }, 30000);
     check('an emptied box and Enter bring every post back too', !!X, X && [countLabel(X), navLabel(X)]);
 
     phase = 'H';
     // --- the Scroll view, by a real click on its glyph
     await click(page, await textRect('view_list'), 'scroll glyph');
-    let rows = await until(async () => { const x = await readRows(frame); return x.length >= 20 && x.slice(0, 3).every((y) => y.chip !== null) ? x : null; }, 60000);
-    check('a real click on the scroll glyph shows the list: twenty cards (the first page) newest first, and the reel card is hidden', !!rows && rows.length === 20 && /Garden notes/.test(rows[0].title) && /Seed swap/.test(rows[1].title) && /Tomato/.test(rows[2].title) && (await lng()).reelShown === false, rows && rows.slice(0, 4).map((y) => y.title));
+    let rows = await until(async () => { const x = await readRows(frame); return x.length >= 28 && x.slice(0, 3).every((y) => y.chip !== null) ? x : null; }, 60000);
+    check('a real click on the scroll glyph shows the list: all 28 cards (every page was read at opening) newest first, and the reel card is hidden', !!rows && rows.length === 28 && /Garden notes/.test(rows[0].title) && /Seed swap/.test(rows[1].title) && /Tomato/.test(rows[2].title) && (await lng()).reelShown === false, rows && rows.slice(0, 4).map((y) => y.title));
     check('each card has a comment chip, and its number is the count the feed gave: none, 2 and 1 for the first three; no further request to the shell was needed for them', !!rows && rows[0].chip === '' && rows[1].chip === '2' && rows[2].chip === '1', rows && rows.slice(0, 3).map((y) => y.chip));
     await page.screenshot({ path: path.join(WORK, 'lsr-4-scroll.png') });
     // open the "Seed swap" comments by a real click on its chip
@@ -350,14 +350,14 @@ const readRows = (frame) => frame.evaluate(() => {
     rows = await readRows(frame);
     check('a search that finds nothing, in the Scroll view, empties the list and says why in the list\'s place', !!X && rows.length === 0 && X.texts.filter((t) => /^No postcards match “zzzz”\./.test(t)).length >= 1, X && [rows.length, X.texts.filter((t) => /match/.test(t))]);
     await click(page, await closeRect(), 'close glyph');
-    rows = await until(async () => { const x = await readRows(frame); return x.length >= 20 ? x : null; }, 40000);
-    check('the close glyph brings the twenty rows back, and the empty-list sentence is gone', !!rows && !(await lng()).texts.some((t) => /^No postcards match/.test(t)), rows && rows.length);
+    rows = await until(async () => { const x = await readRows(frame); return x.length >= 28 ? x : null; }, 40000);
+    check('the close glyph brings all 28 rows back, and the empty-list sentence is gone', !!rows && rows.length === 28 && !(await lng()).texts.some((t) => /^No postcards match/.test(t)), rows && rows.length);
 
     phase = 'J';
     // --- back to the Reel by its glyph
     await click(page, await textRect('view_carousel'), 'reel glyph');
     X = await until(async () => { const x = await lng(); return x.reelShown && /Caf/.test(x.cardText || '') ? x : null; }, 30000);
-    check('a click on the reel glyph shows the reel again with its card and nav label', !!X && navLabel(X).indexOf('1 / 20+') >= 0 && (await readRows(frame)).length === 0, X && [navLabel(X), X.reelShown]);
+    check('a click on the reel glyph shows the reel again with its card and nav label', !!X && navLabel(X).indexOf('1 / 28') >= 0 && (await readRows(frame)).length === 0, X && [navLabel(X), X.reelShown]);
 
     phase = 'K';
     // --- a post made while a search is on ends the search and the new card comes first
