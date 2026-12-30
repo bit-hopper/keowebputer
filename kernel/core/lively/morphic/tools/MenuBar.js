@@ -47,9 +47,13 @@ lively.BuildSpec("lively.morphic.tools.MenuBar", {
     },
 
     // The frosted-glass pill look; blur/shadow have no morphic style, so those go to the DOM.
-    // The thin pink outline is an inset ring in the box-shadow, not a real border: Lively
-    // floors fractional borderWidths to 0, and a real 1px border is drawn at 0.667px at
-    // fractional device-pixel ratios, which skews the bar's width and the entries' centering.
+    // The outline is a stroke through the six colours of the contour-map banner, drawn as an
+    // overlay node (M.applyRingStroke), and not as a border or a box-shadow: a box-shadow cannot
+    // hold a gradient, Lively floors fractional borderWidths to 0, and a real 1px border is drawn
+    // at 0.667px at fractional device-pixel ratios, which skews the bar's width and the entries'
+    // centering. The overlay takes no room, so none of that can happen. A browser that cannot cut
+    // a ring out of a gradient gets no stroke and the old thin pink ring, an inset ring in the
+    // box-shadow, instead.
     applyPillChrome: function applyPillChrome() {
       var M = lively.morphic.tools.MenuBar;
       this.applyStyle({
@@ -61,7 +65,8 @@ lively.BuildSpec("lively.morphic.tools.MenuBar", {
       var node = this.renderContext().shapeNode;
       if (!node) return;
       node.style.backdropFilter = node.style.webkitBackdropFilter = M.BACKDROP_FILTER;
-      node.style.boxShadow = "inset 0 0 0 " + M.RING_WIDTH + "px " + M.RING_COLOR + ", " + M.BOX_SHADOW;
+      var stroked = M.applyRingStroke(node);
+      node.style.boxShadow = (stroked ? "" : "inset 0 0 0 " + M.FALLBACK_RING_WIDTH + "px " + M.FALLBACK_RING_COLOR + ", ") + M.BOX_SHADOW;
     },
 
     add: function add(morph) {
@@ -264,10 +269,62 @@ Object.extend(lively.morphic.tools.MenuBar, {
   HEIGHT: 32,                // bar height
   ENTRY_HEIGHT: 24,          // height of a regular entry (its pill highlight)
   MENU_GAP: 6,               // gap between the bar and a dropdown menu
-  RING_WIDTH: 0.5,           // thin pink outline (px, may be < 1)
-  RING_COLOR: "rgb(240,26,105)",
+  // The outline: a stroke running left to right through the contour-map banner's six colours, in
+  // the banner's order (green, yellow, orange, red, purple, blue). The list is a copy of COLORS in
+  // lively.identity.BannerLines (which keeps it private); keo's tests compare the two lists, so a
+  // change to the banner's palette that is not made here fails one.
+  RING_COLORS: ["#27a327", "#e3a000", "#ff661c", "#ef2946", "#d822d2", "#00a1de"],
+  RING_WIDTH: 1.5,           // px, may be fractional
+  // What a browser that cannot cut the stroke out of a gradient gets: a thin pink ring.
+  FALLBACK_RING_WIDTH: 0.5,
+  FALLBACK_RING_COLOR: "rgb(240,26,105)",
   BACKDROP_FILTER: "blur(18px) saturate(180%)",
   BOX_SHADOW: "0 4px 18px rgba(0,0,0,0.14), 0 1px 3px rgba(0,0,0,0.10)",
+
+  // Draws (or redraws) the stroke on a bar's shape node and says whether it is drawn. It is a
+  // child node of the shape node, beside the node Lively puts the entries in, laid over the whole
+  // bar: a gradient with its middle cut away (a mask of the content box, excluded from a mask of
+  // the whole box), so that only a ring of RING_WIDTH is left, as round as the bar. It takes no
+  // clicks, takes no room, and follows the bar's size by itself. It is found again by its data
+  // attribute, so calling this twice leaves one. All of it is set through the node's style
+  // object, nothing through a style sheet or a style attribute.
+  // Where the mask cut is not known the overlay is NOT made (and one that is there is taken
+  // away): without the cut it would cover the whole bar with a gradient.
+  applyRingStroke: function(node) {
+    var M = lively.morphic.tools.MenuBar, ring = null, i, c;
+    for (i = 0; i < node.childNodes.length; i++) {
+      c = node.childNodes[i];
+      if (c.getAttribute && c.getAttribute("data-keo-menubar-ring")) { ring = c; break; }
+    }
+    var canCut = typeof CSS !== "undefined" && !!CSS.supports &&
+      (CSS.supports("mask-composite", "exclude") || CSS.supports("-webkit-mask-composite", "xor"));
+    if (!canCut) {
+      if (ring) node.removeChild(ring);
+      return false;
+    }
+    if (!ring) {
+      ring = node.ownerDocument.createElement("div");
+      ring.setAttribute("data-keo-menubar-ring", "true");
+      node.appendChild(ring);
+    }
+    var s = ring.style, colors = M.RING_COLORS.join(", "),
+        cut = "linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0)";
+    s.position = "absolute";
+    s.left = "0"; s.top = "0"; s.right = "0"; s.bottom = "0";
+    s.boxSizing = "border-box";
+    s.padding = M.RING_WIDTH + "px";
+    s.borderRadius = (M.HEIGHT / 2) + "px";
+    s.pointerEvents = "none";
+    s.zIndex = "1";                  // above the entries, which are added after this node
+    // the plain gradient first, then the one mixed in oklab: a browser that does not know
+    // "in oklab" refuses the second and keeps the first
+    s.background = "linear-gradient(90deg, " + colors + ")";
+    s.background = "linear-gradient(in oklab 90deg, " + colors + ")";
+    s.backgroundOrigin = "border-box";   // the colours span the whole bar, not the bar less its ring
+    s.webkitMask = cut; s.webkitMaskComposite = "xor";
+    s.mask = cut; s.maskComposite = "exclude";
+    return true;
+  },
 
   openOnWorldLoad: function() {
     // lively.morphic.tools.MenuBar.openOnWorldLoad();
