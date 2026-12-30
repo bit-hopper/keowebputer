@@ -56,6 +56,35 @@
       manage: !!me && (me.role === 'owner' || me.role === 'admin'), room: info.parent !== undefined };
   }
 
+  // WHO IS IN: the people the constellation's own log lists, as { did, role: 'owner' | 'admin' | 'member', seq } in the order a window shows them (owners, then admins, then members;
+  // within a role the order they came in, `seq` being the log's number of the event that put them there). This is the log's own list and nothing a person can ask to be left off:
+  // a member has no say in whether the constellation shows them. It holds DIDs, which are public in the log (the same DID is on every post), so it is NOT part of `space`, which goes
+  // out on every answer and holds counts only; it is kept on what `gather` returns and handed out only by `membersPage`. A role the reducer does not make is read as a member.
+  var ROLE_RANK = { owner: 0, admin: 1, member: 2 };
+  function rosterOf(info) {
+    var ms = (info && info.members) || {};
+    var out = Object.keys(ms).map(function (did) {
+      var m = ms[did] || {}, role = Object.prototype.hasOwnProperty.call(ROLE_RANK, m.role) ? m.role : 'member';
+      return { did: did, role: role, seq: Number.isInteger(m.seq) ? m.seq : 0 };
+    });
+    out.sort(function (a, b) { return (ROLE_RANK[a.role] - ROLE_RANK[b.role]) || (a.seq - b.seq) || (a.did < b.did ? -1 : a.did > b.did ? 1 : 0); });
+    return out;
+  }
+
+  // The list a window draws its members column from: -> { people: [{ did, role, you, name? }], total }. `names` is { did: 'name@host' } for the people the host gave a checked name
+  // (resolveNames below); a person with none has no `name` field and the window shows their short DID. `you` is whether the person is the viewer, worked out here from the signed-in
+  // identity. Built field by field from the roster, so nothing else the reader holds reaches the world.
+  function membersPage(res, names) {
+    names = names || {};
+    var people = (res.roster || []).map(function (m) {
+      var o = { did: m.did, role: m.role, you: typeof res.viewer === 'string' && m.did === res.viewer };
+      var n = Object.prototype.hasOwnProperty.call(names, m.did) ? names[m.did] : null;
+      if (typeof n === 'string' && n) o.name = n;
+      return o;
+    });
+    return { people: people, total: people.length };
+  }
+
   // Opens every post the reader holds. o: { reader, keys: { get(space, epoch) -> a key (a Uint8Array to overwrite) or null }, post: keo-cxpost.js }.
   // -> { name, sealed, items, dropped, waiting, broken, texts? }, and for a constellation that is not private (sealed false) the items are its cards in the clear, every one
   //    state 'open' or 'broken' (never 'wait': there is no key to wait for), epoch null, and `texts` is how many plain text posts there are (not cards: not shown)
@@ -72,7 +101,7 @@
         if (why) { it.state = 'broken'; it.why = why; bad++; } else { it.card = c.card; it.state = 'open'; }
         open.push(it);
       });
-      return { name: info.name, sealed: false, items: open, dropped: reader.cardsDropped, waiting: 0, broken: bad, texts: reader.textPosts, space: space, viewer: o.viewer };
+      return { name: info.name, sealed: false, items: open, dropped: reader.cardsDropped, waiting: 0, broken: bad, texts: reader.textPosts, space: space, roster: rosterOf(info), viewer: o.viewer };
     }
     var posts = reader.posts(), byEpoch = {}, items = [], waiting = 0, broken = 0, i;
     posts.forEach(function (p) { (byEpoch[p.epoch] = byEpoch[p.epoch] || []).push(p); });
@@ -105,7 +134,7 @@
       } finally { wipe(key); }
     }
     for (i = 0; i < posts.length; i++) items.push(opened[posts[i].id]);
-    return { name: info.name, sealed: true, items: items, dropped: reader.postsDropped, waiting: waiting, broken: broken, space: space, viewer: o.viewer };
+    return { name: info.name, sealed: true, items: items, dropped: reader.postsDropped, waiting: waiting, broken: broken, space: space, roster: rosterOf(info), viewer: o.viewer };
   }
 
   // A ROOM's settings and look, as they stand in its log (keo-cxroom.js; the reader keeps the latest `room-set` unopened, keo-cxlog.js `lookEntry`). o: { reader, keys:
@@ -313,7 +342,7 @@
     return page;
   }
 
-  var logic = { roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, chatPage: chatPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, callsOf: callsOf, reactionsOf: reactionsOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE, CHAT_PAGE: CHAT_PAGE, CHAT_MAX: CHAT_MAX };
+  var logic = { rosterOf: rosterOf, membersPage: membersPage, roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, chatPage: chatPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, callsOf: callsOf, reactionsOf: reactionsOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE, CHAT_PAGE: CHAT_PAGE, CHAT_MAX: CHAT_MAX };
   if (node) { module.exports = logic; return; }
   root.keoCxFeedLogic = logic;
 
@@ -411,6 +440,16 @@
         return resolveNames(res, dids).then(function (m) {
           return { address: res.address, name: res.name, people: c.people.map(function (p) { var o = { did: p.author, at: p.at, id: p.id, seq: p.seq }; if (m[p.author]) o.name = m[p.author]; return o; }) };
         });
+      });
+    },
+    // WHO IS IN a constellation or a room, for the members column of a room window: { address, people: [{ did, role, you, name? }], total } (membersPage above). The DIDs are the log's own
+    // list, public in it and on every post; `name` is the name@host the constellation's host gave that person, checked (a person with none has no field and is shown by the DID).
+    // Plain GETs of the log and of the host's names route, no question, no passkey, no key; a private constellation only when it is on the person's list, as for its posts.
+    members: function (a) {
+      a = a || {};
+      return load(a.address, FRESH_MS).then(function (res) {
+        var dids = (res.roster || []).map(function (m) { return m.did; });
+        return resolveNames(res, dids).then(function (m) { return withAddress(a.address, membersPage(res, m)); });
       });
     },
     // a room's settings and look: { address, parent, join, sealed, voice, video, ephemeral, look, lookState, why?, manage } (roomView above; `manage` is whether the viewer is an

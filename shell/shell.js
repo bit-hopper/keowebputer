@@ -982,6 +982,11 @@
     // draws its message list from this; a lounge draws from cx.feed. Same reading rules as cx.feed (a private constellation only when it is on the person's list; plain GETs; keys already held).
     //   cx.chat { address, limit?, cursor? } -> { address, postcards: [{ objId, replies, reactions, mine, envelope }], cursor, text, space }
     'cx.chat': function (a) { a = a || {}; return window.keoCxFeed.chat({ address: a.address, limit: a.limit, cursor: a.cursor }); },
+    // WHO IS IN a constellation or a room (keo-cxfeed.js members), for the members column of a room window: the log's own list of people, owners first, each with their role, whether
+    // they are the person at the screen, and the name@host their host gave them when that checked out. The DIDs ARE handed out here (they are public in the log and on every post; the
+    // window draws a person without a name by a short form of it); no key, id of a constellation or sealed body is. Plain GETs, no question, no passkey; same reading rules as cx.chat.
+    //   cx.members { address } -> { address, people: [{ did, role: 'owner' | 'admin' | 'member', you, name? }], total }
+    'cx.members': function (a) { a = a || {}; return window.keoCxFeed.members({ address: a.address }); },
     // A LINE OF CHAT (keo-cxwrite.js speak). The world sends { address, text, replyTo? }: WORDS, never a card (the shell makes a sealed chat line of them, so a world that was let through
     // once can send nothing but chat lines). A line is sent ONLY in a private constellation, sealed; one that is not private is refused in words and no question is put, because its log
     // is readable by anybody who can reach the host. Everything that can be refused is refused in words first, with at most 30 lines a minute and 1,000 a day in one room (keo-cxwrite.js, said in

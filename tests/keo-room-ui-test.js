@@ -289,6 +289,25 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
       return { x: o.x + r.x, y: o.y + r.y, w: r.w, h: r.h };
     };
     const live = async () => roomInfo(worldFrame(page));
+    // the members column as drawn: the heading, each row (its rectangle, tooltip, hand, the texts of its labels, how many children are not labels [the picture; a status dot would be one more], and whether each label's text is no wider than its box [the height is not judged: a 13-point line is 23 px high in a 22 px box here and in the hosted column, and draws whole]), and any sentence under the rows
+    const membersOf = (fr) => fr.evaluate(() => {
+      const c = lively.identity.RoomView._shown;
+      if (!c || !c._membersBox) return null;
+      const R = (m) => { try { const b = m.renderContext().shapeNode.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height, right: b.right, bottom: b.bottom }; } catch (e) { return null; } };
+      const isText = (k) => typeof k.textString === 'string';
+      const subs = c._membersBox.submorphs || [];
+      const rows = subs.filter((m) => typeof m.toolTip === 'string' && m.toolTip.length).map((m) => {
+        const kids = m.submorphs || [], labels = kids.filter(isText);
+        return { r: R(m), tip: m.toolTip, hand: m.handStyle, labels: labels.map((k) => k.textString), others: kids.length - labels.length,
+          fit: labels.map((k) => { try { const n = k.renderContext().shapeNode; return n.scrollWidth <= n.clientWidth + 1; } catch (e) { return null; } }) };
+      });
+      return { box: R(c._membersBox), heading: c._membersHeading ? c._membersHeading.textString : null, rows, note: subs.filter((m) => isText(m) && m !== c._membersHeading).map((m) => m.textString),
+        count: c._countM ? c._countM.textString : null, people: c._localPeople, err: c._localMembersError, chat: c._chatBox ? R(c._chatBox) : null, win: c._win ? R(c._win) : null };
+    });
+    // a label as drawn is the whole text, or the start of it cut with an ellipsis (a name@host can be wider than the column), the tail (" (you)") kept whole
+    const labelOf = (got, full, tail) => { tail = tail || ''; return got === full + tail || (typeof got === 'string' && got.length > 1 + tail.length && got.endsWith('\u2026' + tail) && got.length < full.length + tail.length && full.startsWith(got.slice(0, got.length - 1 - tail.length))); };
+    // the short form of an identity as the window draws it (the same as the one beside a message): "keo:" and the first and last four characters of the hash part
+    const shortOf = (did) => { const m = /^did:keo:[^:]+:([A-Za-z0-9_-]{43})$/.exec(did); return m ? 'keo:' + m[1].slice(0, 4) + '\u2026' + m[1].slice(-4) : did; };
     const winText = () => worldFrame(page).evaluate(() => { const w = document.querySelector('.Window.room-view-accent-chrome'); return w ? w.innerText : null; });
     const rowRect = (text) => morphRect('(c) => { var m = c._messages.find(function (x) { return x.text === ' + JSON.stringify(text) + '; }); return m && c._rowMorphByObjId && c._rowMorphByObjId[m.objId]; }');
     const hover = async (text) => { const r = await rowRect(text); if (!r) throw new Error('no row for ' + text); await page.mouse.move(r.x + r.w * 0.6, r.y + r.h / 2); await sleep(250); await page.mouse.move(r.x + r.w * 0.6 + 4, r.y + r.h / 2 + 2); await sleep(250); return r; };
@@ -297,10 +316,17 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     const cardText = (c) => { let t = ''; (function w(n) { if (!n) return; if (typeof n.text === 'string') t += n.text; (n.content || []).forEach(w); })(c.card.doc); return t; };
 
     if (W) {
-      check('the window is the room window in local mode, titled with the cluster, about 1,010 px wide with its frame (the hosted one is about 1,290), whole on the screen', W.title === 'studio' && Math.abs(W.win.w - 1012) <= 6 && W.win.x >= 0 && W.win.right <= 1500 && W.win.bottom <= 1150, [W.title, W.win]);
+      check('the window is the room window in local mode, titled with the cluster, as wide as the hosted one (between 1,240 and 1,300 px with its frame; it was 1,012 before the members column), whole on the screen', W.title === 'studio' && W.win.w >= 1240 && W.win.w <= 1300 && W.win.x >= 0 && W.win.right <= 1500 && W.win.bottom <= 1150, [W.title, W.win]);
       check('the header says the name, a headset glyph (voice), "3 people", the search glyph and Drift, and has no gear (the person does not own this cluster)', /^studio\nheadset\n3 people\nDrift\nsearch$/.test(W.header.t) && !/settings/.test(W.header.t), W.header.t);
       check('the rail lists the lounge\'s clusters, the open one last here and marked, each with its people', /CLUSTERS\nfleeting\nchat\n1 person\ngallery\nchat\n1 person\nstudio\nheadset\n3 people/.test(W.rail.t), W.rail.t);
-      check('there is no members column, no video grid and no picker buttons (voice, video and the member list are not in this window yet)', !W.members && !W.grid && W.pickers === 0, [W.members, W.grid, W.pickers]);
+      check('there is a members column, and still no video grid and no picker buttons (voice and video are not in this window yet)', W.members === true && !W.grid && W.pickers === 0, [W.members, W.grid, W.pickers]);
+      const M1 = await membersOf(worldFrame(page));
+      note('studio column: ' + JSON.stringify(M1 && { heading: M1.heading, rows: M1.rows.map((x) => x.labels), tips: M1.rows.map((x) => x.tip), others: M1.rows.map((x) => x.others), fit: M1.rows.map((x) => x.fit), note: M1.note }));
+      check('the column says "MEMBERS \u2014 3" and lists the owner first (olive@host and, under it, Owner), then emma@host, then the person at the screen with "(you)" (a name wider than the column is cut with an ellipsis: the tooltip holds it whole)', !!M1 && M1.heading === 'MEMBERS \u2014 3' && M1.rows.length === 3 && M1.rows[0].labels.length === 2 && labelOf(M1.rows[0].labels[0], 'olive@' + H.host) && M1.rows[0].labels[1] === 'Owner' && M1.rows[1].labels.length === 1 && labelOf(M1.rows[1].labels[0], 'emma@' + H.host) && M1.rows[2].labels.length === 1 && labelOf(M1.rows[2].labels[0], 'tester@' + registrar.host, ' (you)') && M1.rows.filter((x) => /\(you\)/.test(x.labels.join(''))).length === 1, M1 && [M1.heading, M1.rows.map((x) => x.labels)]);
+      check('the header\'s count and the column agree ("3 people"), and nothing says who is online: every row is a picture and its words and no status dot', !!M1 && M1.count === '3 people' && M1.rows.every((x) => x.others === 1), M1 && [M1.count, M1.rows.map((x) => x.others)]);
+      check('the column sits right of the chat inside the window, its rows lie inside it one under the other without touching, and no label is wider than its box', !!M1 && !!M1.box && !!M1.chat && !!M1.win && M1.box.x >= M1.chat.right - 1 && M1.box.right <= M1.win.right + 1 && M1.rows.every((x, i) => x.r && x.r.x >= M1.box.x && x.r.right <= M1.box.right + 0.5 && x.r.bottom <= M1.box.bottom + 0.5 && (i === 0 || x.r.y >= M1.rows[i - 1].r.bottom - 0.5) && x.fit.every((f) => f === true)), M1 && [M1.box, M1.chat, M1.win, M1.rows.map((x) => [x.r, x.fit])]);
+      check('a row shows the full identity as its tooltip (and says it can be pressed to copy), and the pointer says it can be pressed', !!M1 && M1.rows.every((x) => /^(\S+@\S+   )?did:keo:\S+   \(press to copy\)$/.test(x.tip) && x.hand === 'pointer') && M1.rows[0].tip.indexOf('olive@' + H.host + '   did:keo:') === 0 && M1.rows[0].tip.indexOf(O.did) >= 0 && M1.rows[1].tip.indexOf(E.did) >= 0, M1 && M1.rows.map((x) => x.tip));
+      await page.screenshot({ path: path.join(WORK, 'room-2b-members.png') });
       check('the newest 50 messages are shown, oldest first (107 older ones are left to the search)', W.msgs.length === 50 && W.msgs[0].text === 'filler line 107' && W.msgs[49].text === 'see https://example.com/news for details' && !W.msgs.some((m) => /zebra/.test(m.text)), [W.msgs.length, W.msgs[0] && W.msgs[0].text]);
       const names = new Set(W.msgs.map((m) => m.handle));
       check('every message carries the author\'s checked name@host, and none is marked as the page\'s own', eq(Array.from(names).sort(), ['emma@' + H.host, 'olive@' + H.host]) && W.msgs.every((m) => m.mine === false), Array.from(names));
@@ -538,6 +564,63 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
       D = await until(async () => { const d = await detailsOf(frame); return d && /c\/locked/.test(d.text) && /not on your list/.test(d.text) ? d : null; }, 30000);
       if (!D) { note('locked: no details page; panel ' + JSON.stringify(((await readPanel(frame)) || {}).text)); await page.screenshot({ path: path.join(WORK, 'room-11-locked.png') }); }
       check('the page of locked (private, the person is not in it, so not on their list) says so, offers no Open chat and keeps the old sentence about chat', !!D && /is not on your list/.test(D.text) && D.chat === null && /Voice, video and chat are not available on this screen yet\./.test(D.text), D);
+    }
+
+    // ---------------------------------------------------------------- who is in a cluster: the people of its log, by checked name where there is one and by identity where there is not
+    phase = 'Q';
+    const U1 = await F.makePerson('inception'), U2 = await F.makePerson('inception'), U3 = await F.makePerson('inception'), LN = await F.makePerson('inception');
+    for (const p of [U1, U2, U3, LN]) certs[p.did] = await F.cert(p, { aud: origin, now: Date.now() - 5 * 60000 });
+    {
+      const st = await F.statement(LN, certs[LN.did], { purpose: 'keo-host-claim', aud: origin, name: 'a-very-long-member-name' }, { time: Date.now() });
+      const rr = await fetch(origin + '/handles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(st) });
+      const jj = await rr.json().catch(() => null);
+      if (!(rr.ok && jj && jj.ok)) throw new Error('the host did not give the long name: ' + JSON.stringify(jj));
+    }
+    // roster: a cluster of plaza made by olive, emma its admin, then a person with a long name and two with no name at all (the page is NOT in it)
+    await send('roster', O, 'genesis', { name: 'roster', host: H.host, policy: { join: 'open' }, parent: 'plaza', room: {} });
+    await send('roster', O, 'member-add', { did: E.did, role: 'admin' });
+    for (const p of [LN, U1, U2]) { await send('plaza', p, 'member-join', {}); await send('roster', p, 'member-join', {}); }
+    await say('roster', U1, 'Hello from a person with no name');
+    await say('roster', LN, 'Hello from a long name');
+    W = await openChatOf('roster');
+    check('(setup) the window opens for roster, a cluster the person is not in', !!W && W.name === addr('roster') && W.local === true && W.member === false, W && [W.name, W.member]);
+    let M2 = await until(async () => { const m = await membersOf(worldFrame(page)); return m && m.rows.length === 5 ? m : null; }, 30000);
+    note('roster column: ' + JSON.stringify(M2 && { heading: M2.heading, rows: M2.rows.map((x) => x.labels), fit: M2.rows.map((x) => x.fit), count: M2.count, note: M2.note }));
+    const rowLabels = (m) => m.rows.map((x) => x.labels);
+    check('the column lists five people: the owner, the admin (with the word under the name), the long name, and the two with no name shown by the short form of their identity', !!M2 && M2.heading === 'MEMBERS \u2014 5' && M2.rows.length === 5 && labelOf(M2.rows[0].labels[0], 'olive@' + H.host) && M2.rows[0].labels[1] === 'Owner' && M2.rows[0].labels.length === 2 && labelOf(M2.rows[1].labels[0], 'emma@' + H.host) && M2.rows[1].labels[1] === 'Admin' && M2.rows[1].labels.length === 2 && M2.rows[2].labels.length === 1 && labelOf(M2.rows[2].labels[0], 'a-very-long-member-name@' + H.host) && eq(M2.rows[3].labels, ['@' + shortOf(U1.did)]) && eq(M2.rows[4].labels, ['@' + shortOf(U2.did)]), M2 && [M2.heading, rowLabels(M2)]);
+    check('the long name does not fit the column, so it is shown cut with an ellipsis (never mid-letter with nothing to show it was cut) and its tooltip holds the whole name and the identity', !!M2 && /\u2026$/.test(M2.rows[2].labels[0]) && M2.rows[2].labels[0].length < ('a-very-long-member-name@' + H.host).length && M2.rows[2].tip.indexOf('a-very-long-member-name@' + H.host + '   did:keo:') === 0, M2 && [M2.rows[2].labels, M2.rows[2].tip]);
+    check('the header counts five people and no row says "(you)": the person at the screen is not in this cluster', !!M2 && M2.count === '5 people' && !M2.rows.some((x) => /\(you\)/.test(x.labels.join(''))), M2 && [M2.count, rowLabels(M2)]);
+    check('no label is wider than its box, the long name too, and each row is a picture and its words with no status dot', !!M2 && M2.rows.every((x) => x.fit.every((f) => f === true) && x.others === 1), M2 && M2.rows.map((x) => [x.fit, x.others]));
+    check('a person with no name has the full identity as the tooltip and nothing else (no name in front); a named person has the name first', !!M2 && M2.rows[3].tip === U1.did + '   (press to copy)' && M2.rows[4].tip === U2.did + '   (press to copy)' && M2.rows[2].tip === 'a-very-long-member-name@' + H.host + '   ' + LN.did + '   (press to copy)', M2 && M2.rows.map((x) => x.tip));
+    check('the short form in the column is the one beside the person\'s message: the same label, so a name and a message can be matched', !!M2 && !!W && W.msgs.some((m) => m.handle === shortOf(U1.did) && m.text === 'Hello from a person with no name') && '@' + W.msgs.find((m) => /no name/.test(m.text)).handle === M2.rows[3].labels[0] && W.msgs.find((m) => /long name/.test(m.text)).handle === 'a-very-long-member-name@' + H.host, W && W.msgs.map((m) => m.handle));
+    await page.screenshot({ path: path.join(WORK, 'room-13-roster.png') });
+    // a real press on the row of a person with no name copies the FULL identity (the label is a short form, and two people could be made to look alike)
+    await worldFrame(page).evaluate(() => { const LI = lively.identity.localIdentity, o = LI.copyText; window.__copied = []; LI.copyText = function (t, cb) { window.__copied.push(t); return o.call(this, t, cb); }; });
+    const rowOf = (i) => morphRect('(c) => c._membersBox.submorphs.filter(function (m) { return typeof m.toolTip === "string" && m.toolTip.length; })[' + i + ']');
+    await click(page, await rowOf(3), 'the row of the first person with no name');
+    const copied = await until(async () => { const x = await worldFrame(page).evaluate(() => window.__copied); return x && x.length ? x : null; }, 10000);
+    check('a press on that row asks the page to copy the full identity of exactly that person, once', !!copied && eq(copied, [U1.did]), copied);
+    await worldFrame(page).evaluate(() => { window.__copied = []; });
+    await click(page, await rowOf(0), 'the row of the owner');
+    const copied2 = await until(async () => { const x = await worldFrame(page).evaluate(() => window.__copied); return x && x.length ? x : null; }, 10000);
+    check('the owner\'s row copies the owner\'s full identity (a named person too)', !!copied2 && eq(copied2, [O.did]), copied2);
+    // somebody comes in while the window is open: the column and the count follow within the poll (ten seconds), by the head count the chat's answer carries
+    await send('plaza', U3, 'member-join', {});
+    await send('roster', U3, 'member-join', {});
+    M2 = await until(async () => { const m = await membersOf(worldFrame(page)); return m && m.rows.length === 6 ? m : null; }, 60000);
+    check('a person who joins while the window is open appears in the column and the count by itself, last, shown by the short form of their identity', !!M2 && M2.heading === 'MEMBERS \u2014 6' && M2.count === '6 people' && eq(M2.rows[5].labels, ['@' + shortOf(U3.did)]), M2 && [M2.heading, M2.count, rowLabels(M2)]);
+    // a read that fails keeps the people shown and says the list may be old; the next poll reads again and the sentence goes (the shell's answer is replaced for a moment by a refusal)
+    await worldFrame(page).evaluate(() => { const LI = lively.identity.localIdentity; window.__realMembers = LI.cxMembers; LI.cxMembers = function (a, cb) { cb(new Error('The people in this cluster could not be listed just now.')); }; });
+    await worldFrame(page).evaluate(() => lively.identity.RoomView._shown._localLoadMembers());
+    const M3 = await until(async () => { const m = await membersOf(worldFrame(page)); return m && m.note.length ? m : null; }, 10000);
+    check('a failed read keeps the six people and says under them that the list may be out of date, with the reason', !!M3 && M3.rows.length === 6 && M3.note.length === 1 && M3.note[0] === 'This list may be out of date: The people in this cluster could not be listed just now.', M3 && [M3.rows.length, M3.note]);
+    await worldFrame(page).evaluate(() => { lively.identity.localIdentity.cxMembers = window.__realMembers; });
+    const M4 = await until(async () => { const m = await membersOf(worldFrame(page)); return m && !m.note.length && m.rows.length === 6 ? m : null; }, 40000);
+    check('the next poll reads the list again and the sentence goes', !!M4, M4);
+    // the shell's refusals reach the window as sentences: a private constellation that is not on the person's list, a name the host does not hold, something that is not an address
+    for (const [what, address] of [['a private cluster the person is not in (locked)', addr('locked')], ['a constellation the host does not hold', addr('nowhere')], ['something that is not an address', 'not an address']]) {
+      const x = await keoCall(worldFrame(page), 'cx.members', { address });
+      check('cx.members refuses ' + what + ' in words, with no list', x.ok === false && typeof x.e === 'string' && x.e.length > 5 && !/did:keo/.test(x.e), x);
     }
 
     phase = 'Z';

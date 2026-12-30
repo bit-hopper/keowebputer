@@ -602,6 +602,55 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     ok('in the clear there is no line of chat: a card sent to a constellation that is not private is only ever a card (state open), so it stays in the reel (this is how the old lines sent by an earlier build look, and they cannot be told from a postcard)', (() => { const pub = { items: [{ state: 'open', author: B.did, seq: 1, at: 0, id: pid(1), card: card('old line') }], sealed: false, space: res.space, name: 'x', waiting: 0, broken: 0, dropped: 0 }; return FD.feedPage(pub, PX, {}).postcards.length === 1 && FD.chatPage(pub, PX, {}).postcards.length === 1; })());
   });
 
+  // WHO IS IN (the members column of a room window): the log's own list of people, in the order a window draws them, and the list the world is handed.
+  await section('who is in: the roster the log makes (owners, admins, members; a removal, a second owner, a refused add), and the list the world gets (names only where there are some)', async () => {
+    const h = newHost('who-is-in');
+    await take(h, O, 'genesis', { name: 'who-is-in', host: HOST, policy: { join: 'open' } });          // seq 1: O, owner
+    await take(h, O, 'member-add', { did: A.did, role: 'admin' });                                      // seq 2: A, admin
+    await take(h, O, 'member-add', { did: B.did });                                                     // seq 3: B, member
+    await take(h, N, 'member-join', {});                                                                // seq 4: N joins by themselves
+    await take(h, O, 'member-add', { did: C.did });                                                     // seq 5: C, member
+    await take(h, A, 'member-remove', { did: B.did });                                                  // seq 6: an admin takes B off
+    await take(h, B, 'member-add', { did: B.did });                                                     // seq 7: B, no longer in, tries to add themselves back: refused
+    await take(h, O, 'owner-add', { did: C.did });                                                      // seq 8: C becomes an owner (keeps the number they came in with)
+    const g = await readHost(h, 'who-is-in');
+    ok('(setup) the log is read to the end, eight entries, one of them refused', g.ok === true && g.reader.info().seq === 8 && g.reader.info().disputed.length === 1, g.ok ? [g.reader.info().seq, g.reader.info().disputed] : g);
+    const info = g.reader.info(), roster = FD.rosterOf(info);
+    ok('the roster is owners first, then admins, then members; within a role the order they came in (C came in at 5 and is an owner now, so after O and before the admin A who came in at 2)', eq(roster.map((m) => m.did), [O.did, C.did, A.did, N.did]) && eq(roster.map((m) => m.role), ['owner', 'owner', 'admin', 'member']), roster);
+    ok('each entry is the DID, the role and the number of the event that put them in, and nothing else', roster.every((m) => eq(Object.keys(m).sort(), ['did', 'role', 'seq'])) && eq(roster.map((m) => m.seq), [1, 5, 2, 4]), roster);
+    ok('a person who was taken off is not listed, and the refused attempt to come back changed nothing', !roster.some((m) => m.did === B.did) && roster.length === Object.keys(info.members).length);
+    ok('the roster is as long as the count the constellation\'s summary gives (spaceOf)', roster.length === (await FD.gather({ reader: g.reader, keys: { get: async () => null }, post: PX, viewer: O.did })).space.members);
+    // what gather carries, and what it does not put in the summary that goes out on every answer
+    const res = await FD.gather({ reader: g.reader, keys: { get: async () => null }, post: PX, viewer: A.did });
+    ok('gather carries the roster for a constellation that is not private', eq(res.roster, roster) && res.sealed === false);
+    ok('the summary that goes out on every answer holds counts and yes or no only: no DID of anybody in it', !JSON.stringify(res.space).includes('did:keo:') && res.space.members === 4, res.space);
+    ok('the roster is a copy: changing what was handed out changes nothing the reader holds', (() => { const r1 = FD.rosterOf(g.reader.info()); r1[0].role = 'admin'; r1.length = 0; const r2 = FD.rosterOf(g.reader.info()); return r2.length === 4 && r2[0].role === 'owner'; })());
+    // the list the world is handed
+    const page = FD.membersPage(res, {});
+    ok('the list is the roster\'s people with the role and whether it is the viewer, and a total', eq(page.people.map((p) => p.did), [O.did, C.did, A.did, N.did]) && page.total === 4 && eq(Object.keys(page).sort(), ['people', 'total']), page);
+    ok('with no name given, no entry has a name field at all', page.people.every((p) => !('name' in p) && eq(Object.keys(p).sort(), ['did', 'role', 'you'])), page.people);
+    ok('`you` is true for the viewer alone, and for nobody when there is no viewer or the viewer is not in', eq(page.people.map((p) => p.you), [false, false, true, false]) && FD.membersPage({ roster, viewer: undefined }, {}).people.every((p) => p.you === false) && FD.membersPage({ roster, viewer: B.did }, {}).people.every((p) => p.you === false));
+    const named = FD.membersPage(res, { [A.did]: 'amy@tinylil.world', [N.did]: '', [C.did]: 42, [B.did]: 'bob@tinylil.world', [O.did]: 'owen@tinylil.world' });
+    ok('a checked name is put on its person; an empty one, one that is not text and one for somebody who is not in are left out', eq(named.people.map((p) => p.name), ['owen@tinylil.world', undefined, 'amy@tinylil.world', undefined]) && named.people.every((p) => ('name' in p) === (typeof p.name === 'string')) && !JSON.stringify(named).includes('bob@'), named.people);
+    ok('a table of names that is an ordinary object gives nobody a name through its inherited keys', FD.membersPage({ roster: [{ did: 'constructor', role: 'member', seq: 1 }, { did: '__proto__', role: 'member', seq: 2 }, { did: 'toString', role: 'member', seq: 3 }], viewer: 'x' }, {}).people.every((p) => !('name' in p)));
+    ok('the answer is a fresh copy every time: changing one changes nothing in the next', (() => { const a1 = FD.membersPage(res, {}); a1.people[0].role = 'member'; a1.people.pop(); const a2 = FD.membersPage(res, {}); return a2.people.length === 4 && a2.people[0].role === 'owner' && a2.total === 4; })());
+    ok('it holds nothing but people: no constellation id, no key, no sealed member, no host receipt', (() => { const w = JSON.stringify(named); return !w.includes(h.cx) && !/"(ct|salt|suite|sealed|key|copies|receipt|epoch)"/.test(w); })());
+    // hand-made and hostile inputs
+    ok('a missing or empty member table gives an empty list, and a role the reducer does not make is read as a member, a number that is not whole as 0', eq(FD.rosterOf(null), []) && eq(FD.rosterOf({}), []) && eq(FD.rosterOf({ members: {} }), []) && eq(FD.rosterOf({ members: { 'did:keo:x': { role: 'wizard', seq: 'x' }, 'did:keo:y': null } }), [{ did: 'did:keo:x', role: 'member', seq: 0 }, { did: 'did:keo:y', role: 'member', seq: 0 }]));
+    ok('a role named like an inherited key (constructor, toString) is read as a member, not as a rank', eq(FD.rosterOf({ members: { 'did:keo:a': { role: 'constructor', seq: 1 }, 'did:keo:b': { role: 'toString', seq: 2 } } }).map((m) => m.role), ['member', 'member']));
+    ok('with no roster on what was read, the list is empty rather than an error', eq(FD.membersPage({ viewer: 'x' }, {}), { people: [], total: 0 }));
+    const big = { members: {} }; for (let i = 0; i < 300; i++) big.members['did:keo:p' + String(i).padStart(3, '0')] = { role: i === 0 ? 'owner' : i % 50 === 0 ? 'admin' : 'member', seq: 300 - i };
+    const bigList = FD.membersPage({ roster: FD.rosterOf(big), viewer: 'did:keo:p299' }, {});
+    ok('300 people (the most a private constellation holds): all listed once, the owner first, the five admins next, then the members, and the viewer found', bigList.total === 300 && bigList.people[0].role === 'owner' && bigList.people.slice(1, 6).every((p) => p.role === 'admin') && bigList.people.slice(6).every((p) => p.role === 'member') && bigList.people.filter((p) => p.you).length === 1 && new Set(bigList.people.map((p) => p.did)).size === 300, [bigList.total, bigList.people.slice(0, 8).map((p) => p.role)]);
+    // within a role the order is the order they came in (seq), NOT the order of their identities: here the identities run the other way (seq 300 - i), so the admins are p250 ... p050 and the first members p299, p298, ...
+    ok('within a role the people are in the order they came in, not the order of their identities (the five admins p250, p200, p150, p100, p050; the members from p299 down)', eq(bigList.people.slice(1, 6).map((p) => p.did), ['did:keo:p250', 'did:keo:p200', 'did:keo:p150', 'did:keo:p100', 'did:keo:p050']) && eq(bigList.people.slice(6, 9).map((p) => p.did), ['did:keo:p299', 'did:keo:p298', 'did:keo:p297']), bigList.people.slice(0, 9).map((p) => p.did));
+    // a PRIVATE constellation: the same roster, from the same log, and a device with no key still sees who is in (it is the log's list, not a post)
+    const keys3 = await keysFor(A, [1, 2, 3]), sres = await FD.gather({ reader: S.reader, keys: keys3, post: PX, viewer: A.did });
+    ok('a private constellation has its roster too: the same people the reader lists, the owner first, the viewer marked', sres.sealed === true && eq(sres.roster.map((m) => m.did), FD.rosterOf(S.reader.info()).map((m) => m.did)) && sres.roster[0].role === 'owner' && FD.membersPage(sres, {}).people.filter((p) => p.you).map((p) => p.did).join() === A.did, sres.roster);
+    const nokey = await FD.gather({ reader: S.reader, keys: await keysFor(N, []), post: PX, viewer: N.did });
+    ok('a device that holds no key still gets the same list (who is in does not depend on any key), with nobody marked as the viewer', eq(nokey.roster, sres.roster) && FD.membersPage(nokey, {}).people.every((p) => p.you === false) && FD.membersPage(nokey, {}).total === sres.roster.length);
+  });
+
   console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error('the test stopped: ' + (e && e.stack)); process.exit(1); });
