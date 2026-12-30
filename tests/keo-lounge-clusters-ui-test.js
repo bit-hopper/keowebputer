@@ -233,7 +233,7 @@ const readPanel = (frame) => frame.evaluate((GL) => {
     check('cards sharing a row are equally tall and none overlaps another or leaves the panel sideways', !!P && Object.values(rows).every((row) => row.every((c) => Math.abs(c.h - row[0].h) < 1)) &&
       P.cards.every((a, i) => P.cards.every((b, j) => i === j || a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5 || a.y + a.h <= b.y + 0.5 || b.y + b.h <= a.y + 0.5)) && P.cards.every((c) => c.x >= P.panel.x - 0.5 && c.x + c.w <= P.panel.x + P.panel.w + 0.5), P && [P.panel, P.cards.map((c) => [c.name, c.x, c.y, c.w, c.h])]);
     check('"Show my private clusters" is offered, with its ring', !!P && /Show my private clusters/.test(P.text) && !!P.askRing && /inset/.test(P.askRing), P && [P.askRing]);
-    check('the Members panel still says it does not list people yet', !!P && (await frame.evaluate(() => /does not list them yet/.test(document.body.innerText))));
+    check('the Members panel lists people (a heading "Members — N") and no longer says it does not list them', !!P && (await frame.evaluate(() => /Members \u2014 \d+/.test(document.body.innerText) && !/does not list them yet/.test(document.body.innerText))));
     check('opening asked the host only plain GETs (the clusters\' own logs and the list), no POST, no question, and the world frame asked nobody', outside.slice(n0).every((x) => /^GET /.test(x)) && outside.slice(n0).some((x) => /\/c\/plaza\/rooms/.test(x)) && !(await questionUp()) && !q0 && worldSide.slice(w0).filter((x) => !/youtube\.com\/iframe_api/.test(x)).length === 0 && hostShaped.length === 0, [outside.slice(n0), worldSide.slice(w0), hostShaped]);
     await page.screenshot({ path: path.join(WORK, 'lcl-1-plaza.png') });
 

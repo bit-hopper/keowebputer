@@ -17,7 +17,7 @@
 // Usage: [KEO_HEADLESS=1] node tests/keo-lounge-public-ui-test.js <repo root> <package folder, built as it is> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
 // Use a FRESH work dir for every run. The run waits the shell's ten seconds out once, after the "No".
 // NOT shown: a real authenticator, a real network or TLS, a headed run, the "+ Postcard" editor on a public constellation (the editor is tested in tests/keo-cxeditor-local-test.js),
-// a Join refused by the host, an owner's view of a public constellation, a member list (the lounge does not draw one), a narrow window.
+// a Join refused by the host, an owner's view of a public constellation, the member list's own checks (tests/keo-lounge-members-ui-test.js), a narrow window.
 const fs = require('fs');
 const path = require('path');
 const { REPO, EXT, WORK } = require('./args.js')();
@@ -215,7 +215,7 @@ const readWin = (frame) => frame.evaluate((src) => {
     const textRect = (t, nth) => rectOf(frame, (a) => { const hits = []; (function walk(m) { if (typeof m.textString === 'string' && m.textString.trim() === a[0] && m.renderContext && m.renderContext().shapeNode.getBoundingClientRect().width > 0) hits.push(m); (m.submorphs || []).forEach(walk); })($world); return hits[a[1] || 0] || null; }, [t, nth || 0]);
     check('the Join button is there; "+ Postcard" is not; the comment composer is not ("Add a comment", no Comment button)', !!(await joinBtn('Join')) && !hasPill(L) && !/Add a comment/.test(L.thread || '') && L.texts.indexOf('Comment') < 0, L && [L.thread, L.texts]);
     check('the one plain text post is counted and said not to be shown', !!L && L.texts.some((t) => /1 post here is plain text, which is not a postcard and is not shown/.test(t)), L && L.texts);
-    check('the Clusters panel says there are no clusters yet (plaza has none) and offers its button; the members panel still says it does not list people yet', !!L && L.texts.some((t) => t === 'No clusters yet.') && L.texts.some((t) => t === 'Show my private clusters') && !L.texts.some((t) => /Rooms are not available/.test(t)) && L.texts.some((t) => /does not list them yet/.test(t)), L && L.texts);
+    check('the Clusters panel says there are no clusters yet (plaza has none) and offers its button; the members panel lists the two people of plaza (heading "Members — 2", the old sentence gone)', !!L && L.texts.some((t) => t === 'No clusters yet.') && L.texts.some((t) => t === 'Show my private clusters') && !L.texts.some((t) => /Rooms are not available/.test(t)) && L.texts.some((t) => t === 'Members \u2014 2') && !L.texts.some((t) => /does not list them yet|kept in its log/.test(t)), L && L.texts);
     check('the world frame asked no host for anything, and the page\'s requests to the host were GETs only so far', worldSide.slice(n0).filter((x) => !/youtube\.com\/iframe_api/.test(x)).length === 0 && hostShaped.length === 0 && hostPosts().length === 0, [worldSide.slice(n0), hostShaped, hostPosts()]);
     const l1 = await listNow();
     check('and nothing was added to the person\'s list by looking', Array.isArray(l1) && l1.length === 0, l1);
@@ -247,6 +247,8 @@ const readWin = (frame) => frame.evaluate((src) => {
     await ask(true);
     L = await until(async () => { const x = await lng(); return x.texts.indexOf('public · 3 members') >= 0 && x.texts.some((t) => /^You are a member, so you can post/.test(t)) ? x : null; }, 40000);
     check('after a "Yes" the panel says "public · 3 members" and "You are a member, so you can post."', !!L, L && L.texts);
+    const L3 = await until(async () => { const x = await lng(); return x.texts.some((t) => t === 'Members \u2014 3') ? x : null; }, 20000);
+    check('the members panel counts the person who just joined: "Members \u2014 3" (the list is read again by itself)', !!L3, L3 && L3.texts);
     check('the sentence about the refused Join is gone and so is the Join button; "+ Postcard" and the comment composer have come', !!L && !L.texts.some((t) => /^Not joined/.test(t)) && !(await joinBtn('Join')) && hasPill(L) && /Add a comment/.test(L.thread || '') && L.texts.indexOf('Comment') >= 0, L && [L.texts, L.thread]);
     const jp = hostPosts();
     check('the host holds the join: three people, and the page\'s only write was ONE POST to this constellation\'s events', (await summary('plaza')).members === 3 && jp.length === 1 && /\/c\/plaza\/events$/.test(jp[0]), [await summary('plaza'), jp]);
