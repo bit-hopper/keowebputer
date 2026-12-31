@@ -3953,7 +3953,7 @@ module("lively.identity.RoomView")
         btn.setExtent(lively.pt(w, H));
         btn.setPosition(lively.pt(rightEdge - GAP - w, Y));
         label.setExtent(lively.pt(w, 22));
-        btn.toolTip = "Talk with the people of this cluster" + (this._room && this._room.isVideo ? " (sound only: video is not available on this screen yet)" : "");
+        btn.toolTip = "Talk with the people of this cluster" + (this._room && this._room.isVideo ? " (your camera stays off until you turn it on in the call)" : "");
         btn.renderContext().shapeNode.setAttribute("data-room-call", "1");
         btn.onMouseDown = function () { self._localCall(); };
         return rightEdge - GAP - w;

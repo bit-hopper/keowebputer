@@ -3626,9 +3626,11 @@ module("lively.identity.ConstellationLounge")
           yy = this._clusterText(card, "Calls are only made in private clusters for now.", PAD, yy + 4, inW, { color: inkSoft, gap: 6 });
         }
         if (d.callNote) yy = this._clusterText(card, d.callNote, PAD, yy, inW, { color: Color.rgb(150, 95, 10), gap: 6 });
-        var notYet = chatOpen ? (callable || (r && r.voice) ? "Video is not available on this screen yet." : "Voice and video are not available on this screen yet.")
-          : (callable || (r && r.voice) ? "Video and chat are not available on this screen yet." : "Voice, video and chat are not available on this screen yet.");
-        yy = this._clusterText(card, notYet, PAD, yy + 4, inW, { italic: true, color: inkSoft, gap: 6 });
+        // What this screen cannot do yet. Video works wherever a call does (the shell draws the pictures and asks the person before the camera is turned on), so a cluster with voice
+        // has nothing to say about it; only chat and, for a cluster with no voice, the call are left to say.
+        var notYet = chatOpen ? (callable || (r && r.voice) ? null : "Voice and video are not available on this screen yet.")
+          : (callable || (r && r.voice) ? "Chat is not available on this screen yet." : "Voice, video and chat are not available on this screen yet.");
+        if (notYet) yy = this._clusterText(card, notYet, PAD, yy + 4, inW, { italic: true, color: inkSoft, gap: 6 });
         card.setExtent(lively.pt(cardW, yy + PAD - 4));
       },
 
