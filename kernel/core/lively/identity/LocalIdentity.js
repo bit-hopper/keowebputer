@@ -647,6 +647,12 @@ module("lively.identity.LocalIdentity")
       // until sign-out), so the ceremony's timeout applies. The answer is { address, id, seq }: read the chat again with cxChat, which the shell does not answer from memory after a post.
       //   cxSay(address, text, replyTo) -> { address, id, seq }
       cxSay: function cxSay(address, text, replyTo, thenDo) { this._run("cx.say", { address: address, text: text, replyTo: replyTo || undefined }, CEREMONY_TIMEOUT_MS, thenDo); },
+      // What a PRIVATE constellation says about itself (shell/keo-cxwrite.js aboutSet): its description, in the quick info panel of the lounge. Only an owner or an admin may; you send
+      // WORDS (at most 300 characters and 6 lines; empty words take the description away) and the shell seals them with the group's key. The shell refuses in words what it can (not
+      // an owner or an admin, a constellation that is not private, a cluster, a key due or not held: the error's message is the sentence) and puts its own question to the person
+      // EVERY time, so the ceremony's timeout applies. The answer is { address, id, seq }: read the feed again to see the new description (it is `space.about`).
+      //   cxAboutSet(address, text) -> { address, id, seq }
+      cxAboutSet: function cxAboutSet(address, text, thenDo) { this._run("cx.aboutset", { address: address, text: text }, CEREMONY_TIMEOUT_MS, thenDo); },
       loungeGo: function loungeGo(address, thenDo) { this._run("world.go", { kind: "lounge", address: address }, 120000, thenDo || function () {}); },
       profileEnvelope: function profileEnvelope(thenDo) {
         var user = lively.identity.did.currentUser();

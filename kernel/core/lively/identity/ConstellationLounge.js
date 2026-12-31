@@ -2551,8 +2551,9 @@ module("lively.identity.ConstellationLounge")
 
     "quick info", {
       // Read on this device: the same banner, avatar and name as below, then only what is known here (the host named in the address, that the posts are
-      // opened with the keys this device holds, and what the shell said could not be shown). Members, the event card, the map and the settings gear need a
-      // host's page and are not drawn.
+      // opened with the keys this device holds, and what the shell said could not be shown). The event card and the picture rows need a host's page and are not drawn.
+      // A PRIVATE constellation read through a shell that says what it says about itself (`space.about` is a string, even an empty one) gets the fuller panel of
+      // _renderPrivateInfoLocal; an older shell, or a public constellation, gets what follows.
       _renderQuickInfoLocal: function () {
         var self = this;
         (this._quickInfoBox.submorphs || []).slice().forEach(function (m) { m.remove(); });
@@ -2583,6 +2584,11 @@ module("lively.identity.ConstellationLounge")
           return y + lines * 18 + (gap === undefined ? 8 : gap);   // a public constellation's panel has more lines under the name and keeps them close, so all of it fits
         }
         var y = avY + AVATAR + 10, sp = this._space;
+        if (sp && sp.isPrivate && typeof sp.about === "string") {
+          this._renderPrivateInfoLocal(avX, avY, AVATAR, RING, BANNER_H);
+          this._disableDragging(this._quickInfoBox);
+          return;
+        }
         y = put("c/" + this._name, y, 13, 30, 30, 30, true);
         if (this._host) y = put("on " + this._host, y, 10, 110, 110, 118, false, sp && !sp.isPrivate ? 2 : undefined);
         if (sp && sp.isPrivate) y = put("Private. Read on this device with the keys it holds.", y, 10, 110, 110, 118, false);
@@ -2594,6 +2600,195 @@ module("lively.identity.ConstellationLounge")
         }
         if (this._localNote) put(this._localNote, y + (sp && !sp.isPrivate ? 0 : 6), 10, 150, 95, 10, false);
         this._disableDragging(this._quickInfoBox);
+      },
+
+      // The panel of a PRIVATE constellation read on this device (slice a of the quick info panel; the mock is research/constellation-panel in the keo repository): the pills
+      // (Map, then Wiki and Canvas dimmed, which have nothing behind them), under the name the host, how many people, when it began and by whom, then what the constellation
+      // says about itself (`space.about`, at most 300 characters and six lines), and for an owner or an admin (`space.manage`) the gear that opens its settings window. The
+      // shell gives the creator's name only when the host gave one (`space.createdBy`: name@host); it is drawn pink, as plain text. Everything is placed the way the hosted
+      // panel places it (the pills right of the widest of the title and the detail lines, the gear at the bottom right of what is visible before the members column), with room
+      // for the event card that is not drawn yet kept out of the description's width. The description is wrapped here, line by line, so that the lines drawn are the lines
+      // counted: when it does not fit under the details it ends in an ellipsis and its tooltip holds all of it.
+      _renderPrivateInfoLocal: function (avX, avY, AVATAR, RING, BANNER_H) {
+        var self = this, sp = this._space, box = this._quickInfoBox;
+        var h = box.getExtent().y, visibleW = this._quickInfoVisibleW(), rightLimit = visibleW - 28;
+        var FONT = "'Atkinson Hyperlegible', Helvetica, Arial, sans-serif", ctx = document.createElement("canvas").getContext("2d");
+        function measure(str, pt, bold) { ctx.font = (bold ? "bold " : "") + (pt * 4 / 3) + "px " + FONT; return ctx.measureText(str).width; }
+        // one line of plain text, one box as wide as its words; a flat 18 px of height and 6 for the descenders (kernel CLAUDE.md), events ignored so a press reaches what is under it
+        function label(str, x, y, pt, rgb, bold, w) {
+          var t = new lively.morphic.Text(lively.rect(x - 4, y, Math.ceil(w === undefined ? measure(str, pt, bold) * 1.08 : w) + 12, 24), str);
+          t.applyStyle({ allowInput: false, selectable: false, fontSize: pt, textColor: Color.rgb(rgb[0], rgb[1], rgb[2]), fontWeight: bold ? "bold" : "normal",
+            fill: Color.rgba(0, 0, 0, 0), borderWidth: 0, whiteSpaceHandling: "pre" });
+          t.eventsAreIgnored = true;
+          noDrag(t);
+          box.addMorph(t);
+          return t;
+        }
+        var GREY = [110, 110, 118], y = avY + AVATAR + 10;
+        // no line of the details runs past the right limit: the name and the host are cut with an ellipsis, and so is the creator's name (in a narrow window)
+        var maxLineW = Math.max(60, rightLimit - avX);
+        var titleStr = this._fitMemberLabel(ctx, "c/" + this._name, "", maxLineW, 17.3333, true), hostStr = this._host ? this._fitMemberLabel(ctx, "on " + this._host, "", maxLineW, 13.3333, false) : "";
+        var members = typeof sp.members === "number" ? sp.members : 0;
+        var countStr = "private \u00b7 " + members + (members === 1 ? " member" : " members");
+        var createdStr = sp.created ? "Created " + this._formatDate(sp.created) : "";
+        var byName = typeof sp.createdBy === "string" && sp.createdBy ? sp.createdBy : "";
+        var byPrefix = byName && createdStr ? createdStr + " by " : "", NAME_MAX_W = Math.max(60, Math.min(260, maxLineW - (byPrefix ? measure(byPrefix, 10) : 0)));
+        var byShown = byPrefix ? this._fitMemberLabel(ctx, byName, "", NAME_MAX_W, 13.3333, false) : "";
+        var titleW = measure(titleStr, 13, true);
+        var detailW = Math.max(hostStr ? measure(hostStr, 10) : 0, measure(countStr, 10),
+          byPrefix ? measure(byPrefix, 10) + measure(byShown, 10) : createdStr ? measure(createdStr, 10) : 0);
+        var titleRight = avX + titleW, detailRight = avX + detailW;
+
+        label(titleStr, avX, y, 13, [30, 30, 30], true, titleW); y += 18 + 8;
+        if (hostStr) { label(hostStr, avX, y, 10, GREY, false); y += 18 + 2; }
+        label(countStr, avX, y, 10, GREY, false); y += 18 + 2;
+        if (createdStr) {
+          if (byPrefix) {
+            var pw = measure(byPrefix, 10);
+            label(byPrefix, avX, y, 10, GREY, false, pw);
+            var who = label(byShown, avX + pw, y, 10, [232, 73, 126], false);      // #e8497e, the pink of the presence panel; not a link (a person has no page here)
+            who.eventsAreIgnored = false;
+            who.toolTip = byName;
+          } else label(createdStr, avX, y, 10, GREY, false);
+          y += 18 + 6;
+        } else y += 4;
+        var descY = y;
+
+        // the pills: right of the widest of the title and the detail lines, slid left (down to just clear the avatar) when the group would pass the right limit, and left out
+        // one by one when they still would not fit (the hosted panel's rule, with no event card yet to clear)
+        var pillY = BANNER_H + 8, PILL_SPACING = 10;
+        var pillSpecs = [
+          { label: "Map", tooltip: "Show postcards on a map",
+            onClick: function () {
+              var note = self._mapNote = "The map is not ready yet: a postcard cannot carry a place yet.";
+              self._renderQuickInfo();
+              setTimeout(function () { if (self._mapNote === note) { self._mapNote = ""; if (self._quickInfoBox && self._quickInfoBox.world()) self._renderQuickInfo(); } }, 8000);
+            } },
+          { label: "Wiki", tooltip: "Wiki (coming soon)", dimmed: true },
+          { label: "Canvas", tooltip: "Canvas (coming soon)", dimmed: true },
+        ];
+        var pillGroupW = PILL_SPACING * (pillSpecs.length - 1);
+        pillSpecs.forEach(function (spec) { pillGroupW += qiPillWidth(QI_PILL_TEXT_W[spec.label]); });
+        var pillMinX = avX + AVATAR + RING + 16;
+        var pillX = Math.max(pillMinX, Math.min(Math.max(titleRight, detailRight) + 20, rightLimit - 16 - pillGroupW));
+        var pillX0 = pillX, pillsDrawn = 0;
+        pillSpecs.forEach(function (spec) {
+          var pillW = qiPillWidth(QI_PILL_TEXT_W[spec.label]);
+          if (pillX + pillW + 16 <= rightLimit) { box.addMorph(self._buildPillButton(pillX, pillY, spec.label, pillW, spec.tooltip, spec.onClick, spec.dimmed)); pillsDrawn++; }
+          pillX += pillW + PILL_SPACING;
+        });
+        // what a press on Map said (it has nothing to show yet), gone after a few seconds: beside the pills when there is room, else under them when they lie clear of the words
+        // under the name, else on the amber line at the bottom that the shell's note uses (which it then takes over for those seconds)
+        var mapNoteInSlot = false, AMBER = [150, 95, 10];
+        if (this._mapNote) {
+          var sideW = rightLimit - pillX, underW = rightLimit - pillX0;
+          if (sideW >= 120) {
+            var sideLines = this._wrapLocal(this._mapNote, sideW - 8, function (str) { return measure(str, 10); });
+            var mapNoteSide = label(sideLines.slice(0, 2).join("\n"), pillX + 4, pillY + (sideLines.length > 1 ? 0 : 5), 10, AMBER, false, sideW - 8);
+            mapNoteSide.setExtent(lively.pt(sideW, Math.min(sideLines.length, 2) * 18 + 6));
+          } else if (pillsDrawn > 0 && pillX0 >= Math.max(titleRight, detailRight) + 8 && underW >= 160) {
+            var underLines = this._wrapLocal(this._mapNote, underW - 8, function (str) { return measure(str, 10); });
+            var mapNoteUnder = label(underLines.slice(0, 2).join("\n"), pillX0 + 4, pillY + QI_PILL_H + 4, 10, AMBER, false, underW - 8);
+            mapNoteUnder.setExtent(lively.pt(underW, Math.min(underLines.length, 2) * 18 + 6));
+          } else mapNoteInSlot = true;
+        }
+
+        // what it says about itself, as many lines as fit under the details (at most six) and above the shell's note, if there is one; the width keeps clear of where the event
+        // card will be
+        var GEAR_CLEARANCE = 8, MAX_DESC_LINES = 6, DESC_LINE_H = 18, NOTE_H = 24;
+        var about = sp.about || "", note = (mapNoteInSlot ? this._mapNote : this._localNote) || "", bottom = h - GEAR_CLEARANCE - (note ? NOTE_H : 0);
+        if (note) {
+          // what the shell says could not be shown (posts that wait for a key, ...), as its first sentence on one amber line; all of it is the tooltip. It keeps clear of the gear.
+          var firstEnd = note.search(/\.(\s|$)/), first = firstEnd < 0 ? note : note.slice(0, firstEnd + 1), noteMaxW = Math.max(120, visibleW - 36 - 12 - avX - 8);
+          var noteShown = this._fitMemberLabel(ctx, first, "", noteMaxW, 13.3333, false);
+          if (noteShown === first && first.length < note.length) noteShown = this._fitMemberLabel(ctx, first + " \u2026", "", noteMaxW, 13.3333, false);
+          var noteT = label(noteShown, avX, h - GEAR_CLEARANCE - NOTE_H + 2, 10, [150, 95, 10], false);
+          noteT.eventsAreIgnored = false;
+          noteT.toolTip = note;
+        }
+        if (about) {
+          var descW = Math.max(160, Math.min(594, visibleW - avX - 28));
+          var fit = Math.floor((bottom - descY - 6) / DESC_LINE_H), maxLines = Math.max(0, Math.min(MAX_DESC_LINES, fit));
+          var wrapped = this._wrapLocal(about, descW, function (str) { return measure(str, 10); });
+          if (maxLines > 0) {
+            var cut = wrapped.length > maxLines, shown = wrapped.slice(0, maxLines);
+            if (cut) {
+              var last = shown[maxLines - 1];
+              while (last.length > 0 && measure(last + "\u2026", 10) > descW) last = last.slice(0, -1);
+              if (/[\ud800-\udbff]$/.test(last)) last = last.slice(0, -1);
+              shown[maxLines - 1] = last + "\u2026";
+            }
+            var descT = label(shown.join("\n"), avX, descY, 10, [80, 80, 80], false, descW);
+            descT.setExtent(lively.pt(descW + 12, shown.length * DESC_LINE_H + 6));
+            if (cut) { descT.eventsAreIgnored = false; descT.toolTip = about; }
+          }
+        }
+
+        // the gear: owners and admins only (the shell re-checks, and so does every reader of the log: an entry from anybody else is ignored)
+        if (sp.manage === true) {
+          var GEAR = 26, GEAR_GLYPH_PX = 18;
+          var gearBtn = new lively.morphic.Text(lively.rect(visibleW - 10 - GEAR, h - 10 - GEAR, GEAR, GEAR));
+          gearBtn.textString = "settings";
+          gearBtn.applyStyle({
+            fontFamily: "'Material Symbols Rounded'", fontSize: GEAR_GLYPH_PX * 0.75, textColor: Color.rgb(90, 90, 90), fill: Color.rgba(255, 255, 255, 0.92),
+            borderRadius: GEAR / 2, borderWidth: 1, borderColor: Color.rgb(224, 224, 224), align: "center",
+            padding: lively.Rectangle.inset(0, Math.round((GEAR - GEAR_GLYPH_PX) / 2), 0, 0),
+            allowInput: false, selectable: false, clipMode: "hidden", whiteSpaceHandling: "pre", handStyle: "pointer",
+          });
+          noDrag(gearBtn);
+          gearBtn.toolTip = "Constellation settings";
+          gearBtn.onMouseOver = function () { gearBtn.applyStyle({ fill: Color.rgb(238, 238, 238) }); };
+          gearBtn.onMouseOut = function () { gearBtn.applyStyle({ fill: Color.rgba(255, 255, 255, 0.92) }); };
+          gearBtn.onMouseUp = function (evt) { self._openAboutDialog(); evt.stop(); return true; };
+          box.addMorph(gearBtn);
+        }
+      },
+
+      // Wraps `str` into lines no wider than `maxPx` (`width(line)` measures one): at its own line breaks, then at spaces, and a word wider than a line is cut by characters (never
+      // between the two halves of a pair). An empty line stays. -> the lines.
+      _wrapLocal: function (str, maxPx, width) {
+        var out = [];
+        String(str).split(/\r\n?|\n/).forEach(function (para) {
+          if (para === "") { out.push(""); return; }
+          var cur = "";
+          para.split(" ").forEach(function (wd) {
+            var tryS = cur === "" ? wd : cur + " " + wd;
+            if (width(tryS) <= maxPx) { cur = tryS; return; }
+            if (cur !== "") { out.push(cur); cur = ""; }
+            while (wd.length > 1 && width(wd) > maxPx) {
+              var lo = 1, hi = wd.length;
+              while (lo < hi) { var mid = Math.ceil((lo + hi) / 2); if (width(wd.slice(0, mid)) <= maxPx) lo = mid; else hi = mid - 1; }
+              if (lo < wd.length && /[\ud800-\udbff]/.test(wd.charAt(lo - 1)) && /[\udc00-\udfff]/.test(wd.charAt(lo))) lo = Math.max(1, lo - 1);
+              out.push(wd.slice(0, lo));
+              wd = wd.slice(lo);
+            }
+            cur = wd;
+          });
+          out.push(cur);
+        });
+        return out;
+      },
+
+      // The gear of the panel: the settings window of this constellation (what it says about itself). The shell asks the person; when the change was sent the space is read
+      // again, so the panel shows the new words, and the postcards are not read again (the reel stays where it is).
+      _openAboutDialog: function () {
+        var self = this;
+        lively.require("lively.identity.ConstellationAboutDialog").toRun(function () {
+          lively.identity.ConstellationAboutDialog.open({
+            address: self._address, name: self._name, text: (self._space && self._space.about) || "",
+            onSaved: function () { self._refreshSpace(); },
+          });
+        });
+      },
+
+      // Reads what the shell says about the constellation again (one postcard is asked for, the answer's `space` is what is wanted) and draws the panel from it.
+      _refreshSpace: function () {
+        var self = this;
+        lively.identity.localIdentity.cxFeed(this._address, { limit: 1 }, function (err, data) {
+          if (err || !data || !self._quickInfoBox || !self._quickInfoBox.world()) return;
+          self._applySpace(data.space);
+          self._renderQuickInfo();
+        });
       },
 
       // Under the details of a public constellation: whether this person may post, and if not, why. A member is told so. Somebody who is not one is told that only a
@@ -4116,7 +4311,7 @@ module("lively.identity.ConstellationLounge")
       // the constructor rect (CLAUDE.md: setPosition right after addMorph
       // can desync a morph's render tree); decorative children ignore
       // events so a click resolves to the pill itself.
-      _buildPillButton: function (x, y, labelText, pillW, tooltip, onClick) {
+      _buildPillButton: function (x, y, labelText, pillW, tooltip, onClick, dimmed) {
         var ACCENT = QI_PILL_COLORS[labelText].fill, ACCENT_HOVER = QI_PILL_COLORS[labelText].hover;
         var textW = QI_PILL_TEXT_W[labelText];
         var pill = new lively.morphic.Box(lively.rect(x, y, pillW, QI_PILL_H));
@@ -4181,6 +4376,13 @@ module("lively.identity.ConstellationLounge")
         icon.eventsAreIgnored = true;
         pill.addMorph(icon);
 
+        // A pill with nothing behind it yet (Wiki, Canvas in a lounge read on this device) keeps the kernel's own colour, as the hosted panel's Canvas does; what tells it apart is that
+        // it takes the arrow, has no hover and a press does nothing. Its tooltip says "(coming soon)".
+        if (dimmed) {
+          pill.applyStyle({ handStyle: "default" });
+          pill.onMouseUp = function (evt) { evt.stop(); return true; };
+          return pill;
+        }
         pill.onMouseOver = function () { pill.setFill(ACCENT_HOVER); };
         pill.onMouseOut = function () { pill.setFill(ACCENT); };
         pill.onMouseUp = function (evt) {
