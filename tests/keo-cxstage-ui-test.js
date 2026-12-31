@@ -111,6 +111,14 @@ const RIG = `(() => {
     const centre = (b) => ({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
     const press = async (b) => { const c = centre(b); await page.mouse.click(c.x, c.y); await sleep(60); };
     const shot = (name) => page.screenshot({ path: path.join(WORK, 'st-' + name + '.png') });
+    // The ring and outline widths are 3 CSS px in the stylesheet. A headed run on this machine computed them as 2.66667 px while the page said devicePixelRatio 1 (the browser draws a
+    // width in whole DEVICE pixels, and the real display scale is not what the emulated page reports; cause not confirmed), so the expected width is what the browser itself gives a
+    // plain 3 px outline in this page, not the number 3. A rule of another width still differs from it.
+    const dpr = await page.evaluate(() => window.devicePixelRatio);
+    const w3 = await page.evaluate(() => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;left:0;top:0;width:10px;height:10px;outline:3px solid #000'; document.body.appendChild(d); const w = parseFloat(getComputedStyle(d).outlineWidth); d.remove(); return w; });
+    console.log('devicePixelRatio of the shell page ' + dpr + '; a plain 3 px outline computes to ' + w3 + ' px here');
+    const widthOf = (str) => { const m = /(\d+(?:\.\d+)?)px/.exec(String(str)); return m ? parseFloat(m[1]) : NaN; };
+    const ringIs = (str, color) => String(str).indexOf(color) >= 0 && Math.abs(widthOf(str) - w3) < 0.01;
     const give = async (peer, fixture) => page.evaluate(async (p) => { const s = await window.__rig.cam(); window.__c.tiles.set(p, { track: s.getVideoTracks()[0], full: false, producer: 'pr-' + p }); return true; }, peer);
 
     check('the page has the stage and the logic it draws from, and the stage is not shown yet', await ev(() => typeof window.keoCxStage.paint === 'function' && typeof window.keoCxCallLogic.noteLines === 'function') && (await read()) === null);
@@ -148,7 +156,7 @@ const RIG = `(() => {
     await ev(() => { const v = document.querySelector('#keo-cxstage .grid video'); v.__mark = 'kept'; v.srcObject.__mark = 'kept'; const t = document.querySelector('#keo-cxstage .grid .vt'); t.__mark = 'kept'; return true; });
     await ev(() => { window.__c.call.state.speakers = ['p3']; window.__rig.paint(window.__c); return true; });
     s = await read();
-    check('the person speaking gets the green ring and nobody else', eq(s.tiles.map((t) => [t.name, t.sp]), [['You', false], ['emma', true], ['olive', false]]) && /solid 3px rgb\(87, 242, 135\)/.test(s.tiles[1].outline), s.tiles.map((t) => [t.name, t.sp, t.outline]));
+    check('the person speaking gets the green ring and nobody else', eq(s.tiles.map((t) => [t.name, t.sp]), [['You', false], ['emma', true], ['olive', false]]) && /^solid /.test(s.tiles[1].outline) && ringIs(s.tiles[1].outline, 'rgb(87, 242, 135)'), s.tiles.map((t) => [t.name, t.sp, t.outline]));
     check('a speaker comes before those who only have a picture (the order is the stage list\'s)', eq(s.tiles.map((t) => t.name), ['You', 'emma', 'olive']), s.tiles.map((t) => t.name));
     check('and the picture elements are the SAME elements as before the redraw, still playing', await ev(() => { const v = document.querySelector('#keo-cxstage .grid video'); const t = document.querySelector('#keo-cxstage .grid .vt'); return v.__mark === 'kept' && t.__mark === 'kept' && !v.paused && v.srcObject && v.srcObject.__mark === 'kept'; }));
     await ev(() => { window.__c.call.state.speakers = ['p2']; window.__rig.paint(window.__c); return true; });
@@ -305,10 +313,10 @@ const RIG = `(() => {
     s = await read(); await press(s.expand.box); await sleep(100); s = await read(); await press(s.circles.box); await sleep(250);
     await waitPlay('#keo-cxstage .cds video');
     s = await read();
-    check('Circles: one 96 px disc for every person in the call, in the order they came, ringed in the dark accent', s.mode === 'circles' && s.discs.length === 4 && s.discs.every((d) => d.disc.w === 96 && d.disc.h === 96 && /rgb\(79, 11, 67\) 3px/.test(d.ring)) && eq(s.discs.map((d) => d.name).slice(0, 3), ['You', 'olive', 'emma']), s.discs.map((d) => [d.name, d.disc, d.ring]));
+    check('Circles: one 96 px disc for every person in the call, in the order they came, ringed in the dark accent', s.mode === 'circles' && s.discs.length === 4 && s.discs.every((d) => d.disc.w === 96 && d.disc.h === 96 && ringIs(d.ring, 'rgb(79, 11, 67)')) && eq(s.discs.map((d) => d.name).slice(0, 3), ['You', 'olive', 'emma']), s.discs.map((d) => [d.name, d.disc, d.ring]));
     check('the row is at the bottom left of the window, 16 px between discs', s.discs[0].box.x >= 24 && s.discs[0].box.x <= 40 && Math.abs(s.discs[1].box.x - s.discs[0].box.x - 112) <= 1.5 && s.discs[0].box.b <= 800 - 8, s.discs.map((d) => d.box));
     check('the picture is drawn in the disc and the others are their identicons', s.discs[1].video && s.discs[1].video.playing && !s.discs[1].noimg && s.discs[0].noimg && s.discs[0].img.ok && s.discs[2].img.ok, s.discs.map((d) => [d.name, !!d.video, d.noimg]));
-    check('the person speaking has the green outline', s.discs.filter((d) => d.sp).length === 1 && s.discs[2].sp && /rgb\(87, 242, 135\) 3px/.test(s.discs[2].outline), s.discs.map((d) => [d.name, d.sp, d.outline]));
+    check('the person speaking has the green outline', s.discs.filter((d) => d.sp).length === 1 && s.discs[2].sp && ringIs(s.discs[2].outline, 'rgb(87, 242, 135)'), s.discs.map((d) => [d.name, d.sp, d.outline]));
     check('the name pills are under the discs in their colours and a long one is cut to the disc\'s width', s.discs.every((d) => d.pill) && await ev(() => [...document.querySelectorAll('#keo-cxstage .cd .tg')].every((t) => t.getBoundingClientRect().width <= 97)), s.discs.map((d) => d.pill));
     check('a pill of round buttons sits at the end of the row: microphone, camera, open the stage, and Leave in red', !!s.rMic && !!s.rCam && !!s.rOpen && !!s.rHang && s.rHang.text === 'Leave' && s.rMic.box.w === 38 && s.pill.x > s.discs[3].box.r - 1, [s.rMic, s.rHang, s.pill]);
     check('the big and the compact panels are not drawn', s.tiles.length === 0 && s.bar === null && s.compact === null && s.expand === null && s.panelShown === false && s.dockShown === true);
