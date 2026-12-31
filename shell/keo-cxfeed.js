@@ -71,18 +71,38 @@
     return out;
   }
 
-  // The list a window draws its members column from: -> { people: [{ did, role, you, name? }], total }. `names` is { did: 'name@host' } for the people the host gave a checked name
-  // (resolveNames below); a person with none has no `name` field and the window shows their short DID. `you` is whether the person is the viewer, worked out here from the signed-in
-  // identity. Built field by field from the roster, so nothing else the reader holds reaches the world.
-  function membersPage(res, names) {
+  // The list a window draws its members column from: -> { people: [{ did, role, you, name?, out? }], total, parent?, takeover? }. `names` is { did: 'name@host' } for the people the host
+  // gave a checked name (resolveNames below); a person with none has no `name` field and the window shows their short DID. `you` is whether the person is the viewer, worked out here
+  // from the signed-in identity. Built field by field from the roster, so nothing else the reader holds reaches the world.
+  //
+  // `parent` ({ name, dids }: the constellation a CLUSTER belongs to and the people it lists, null for anything else or when it could not be read) adds three things, ONLY for a viewer
+  // who is an owner or an admin of this cluster (nobody else may act on them, so nobody else is told): `parent` (its name), `out: true` on each person who is on the cluster's list and
+  // not on the parent's (the host stops taking anything from such a person there but their leaving, and the cluster's log says nothing of it), and `takeover`, whether the viewer may
+  // make HERSELF an owner now. `takeover` copies the rule keo-cxwrite.js `takeOver` refuses by, so a window offers the button only where the shell would take the press: the viewer is
+  // an ADMIN (an owner already acts, a member cannot) and is still in the parent, there is an owner and EVERY owner is out of the parent, and the cluster has fewer than MAX_OWNERS
+  // owners. The shell checks all of it again on the press, from a fresh read, whatever a window offers.
+  var MAX_OWNERS = 8;     // the host's limit (keo-cxstate.js MAX_OWNERS; tests/keo-cxfeed-test.js compares the two)
+  function membersPage(res, names, parent) {
     names = names || {};
+    var viewer = typeof res.viewer === 'string' ? res.viewer : null;
     var people = (res.roster || []).map(function (m) {
-      var o = { did: m.did, role: m.role, you: typeof res.viewer === 'string' && m.did === res.viewer };
+      var o = { did: m.did, role: m.role, you: viewer !== null && m.did === viewer };
       var n = Object.prototype.hasOwnProperty.call(names, m.did) ? names[m.did] : null;
       if (typeof n === 'string' && n) o.name = n;
       return o;
     });
-    return { people: people, total: people.length };
+    var page = { people: people, total: people.length };
+    var mine = null;
+    people.forEach(function (p) { if (p.you) mine = p.role; });
+    if (parent && typeof parent.name === 'string' && parent.name && Array.isArray(parent.dids) && (mine === 'owner' || mine === 'admin')) {
+      var inside = Object.create(null);
+      parent.dids.forEach(function (d) { if (typeof d === 'string') inside[d] = true; });
+      var owners = people.filter(function (p) { return p.role === 'owner'; });
+      people.forEach(function (p) { if (inside[p.did] !== true) p.out = true; });
+      page.parent = parent.name;
+      page.takeover = mine === 'admin' && inside[viewer] === true && owners.length > 0 && owners.length < MAX_OWNERS && owners.every(function (p) { return inside[p.did] !== true; });
+    }
+    return page;
   }
 
   // Opens every post the reader holds. o: { reader, keys: { get(space, epoch) -> a key (a Uint8Array to overwrite) or null }, post: keo-cxpost.js }.
@@ -342,7 +362,7 @@
     return page;
   }
 
-  var logic = { rosterOf: rosterOf, membersPage: membersPage, roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, chatPage: chatPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, callsOf: callsOf, reactionsOf: reactionsOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE, CHAT_PAGE: CHAT_PAGE, CHAT_MAX: CHAT_MAX };
+  var logic = { rosterOf: rosterOf, membersPage: membersPage, roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, chatPage: chatPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, callsOf: callsOf, reactionsOf: reactionsOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, MAX_OWNERS: MAX_OWNERS, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE, CHAT_PAGE: CHAT_PAGE, CHAT_MAX: CHAT_MAX };
   if (node) { module.exports = logic; return; }
   root.keoCxFeedLogic = logic;
 
@@ -393,7 +413,28 @@
   }
   function answer(r) { return r.error ? Promise.reject(new Error(r.error)) : r; }
   function withAddress(text, r) { var p = root.keoCxView.parse(text); r.address = p.address; return r; }
-  function forget() { cache = null; inflight = null; }
+  function forget() { cache = null; inflight = null; parentMemo = null; }
+
+  // THE PARENT OF A CLUSTER, for the members answer (membersPage above): { name, dids } (the name of the constellation the cluster belongs to and the people it lists), or null for a
+  // constellation that is not a cluster, for a person who is neither an owner nor an admin of it (they are told nothing about the parent, so it is not read for them), and when the
+  // parent could not be read (a host that fails, a key that changed, a session that ended while it was read): then the answer simply carries no `parent`, no `takeover` and no
+  // `out`, as before, and the press on Take over is still checked by the shell. It is a SECOND whole-log read (the parent's), made at most every FRESH_MS and shared by two asks at once.
+  var parentMemo = null;       // { sid, key, at, promise }
+  function parentOf(res) {
+    if (!res.room || typeof res.room.parent !== 'string' || !res.room.parent || !res.space || res.space.manage !== true) return Promise.resolve(null);
+    var p = root.keoCxView.parse(res.address);
+    if (!p.ok) return Promise.resolve(null);
+    var key = p.host + '/c/' + res.room.parent;
+    if (parentMemo && parentMemo.sid === res.sid && parentMemo.key === key && Date.now() - parentMemo.at < FRESH_MS) return parentMemo.promise;
+    var mine = { sid: res.sid, key: key, at: Date.now(), promise: null };
+    mine.promise = root.keoHostClient.readConstellation({ host: p.host, name: res.room.parent }).then(function (got) {
+      var c = who();
+      if (!c || c.did !== mine.sid) return null;
+      return { name: res.room.parent, dids: Object.keys(got.reader.info().members || {}) };
+    }).then(null, function () { if (parentMemo === mine) parentMemo = null; return null; });
+    parentMemo = mine;
+    return mine.promise;
+  }
 
   // The names of the people on a page. What the host said is kept for a while apart from the read above (a post or a join drops that read, not who somebody is): a name
   // for NAME_TTL_MS, "no name there" for NAME_NONE_MS (a person may take one soon), and a host that could not be asked (an old host with no such route, a refusal, a
@@ -442,14 +483,16 @@
         });
       });
     },
-    // WHO IS IN a constellation or a room, for the members column of a room window: { address, people: [{ did, role, you, name? }], total } (membersPage above). The DIDs are the log's own
-    // list, public in it and on every post; `name` is the name@host the constellation's host gave that person, checked (a person with none has no field and is shown by the DID).
-    // Plain GETs of the log and of the host's names route, no question, no passkey, no key; a private constellation only when it is on the person's list, as for its posts.
+    // WHO IS IN a constellation or a room, for the members column of a room window: { address, people: [{ did, role, you, name?, out? }], total, parent?, takeover? } (membersPage above). The
+    // DIDs are the log's own list, public in it and on every post; `name` is the name@host the constellation's host gave that person, checked (a person with none has no field and is
+    // shown by the DID). For an owner or an admin of a CLUSTER the answer also says which people have left the constellation it belongs to (`out`), its name (`parent`) and whether the
+    // viewer may take the cluster over (`takeover`): that needs the parent's log too. Plain GETs of the logs and of the host's names route, no question, no passkey, no key; a private
+    // constellation only when it is on the person's list, as for its posts.
     members: function (a) {
       a = a || {};
       return load(a.address, FRESH_MS).then(function (res) {
         var dids = (res.roster || []).map(function (m) { return m.did; });
-        return resolveNames(res, dids).then(function (m) { return withAddress(a.address, membersPage(res, m)); });
+        return Promise.all([resolveNames(res, dids), parentOf(res)]).then(function (x) { return withAddress(a.address, membersPage(res, x[0], x[1])); });
       });
     },
     // a room's settings and look: { address, parent, join, sealed, voice, video, ephemeral, look, lookState, why?, manage } (roomView above; `manage` is whether the viewer is an

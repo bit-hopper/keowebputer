@@ -913,7 +913,12 @@
                 (w.sealed ? ' and make its key again, so what they hold opens nothing new' : '') + '. Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
             });
           }
-        }).then(function (r) { done(); return { address: r.address }; });
+        }).then(function (r) { done(); return { address: r.address }; }, function (e) {
+          // A refusal is made from a FRESH read of the host, so when the members column offered Take over from an older reading (an owner came back, say) what this page remembers of the
+          // constellation is out of date: it is dropped and the window's next read shows what is true now. A "No" changes nothing and keeps it.
+          if (!(e && /^Not done:/.test(String(e.message || '')))) done();
+          throw e;
+        });
       });
     },
     // READING a private constellation's postcards (keo-cxfeed.js): the log is read from its host with plain GETs (no question, no passkey), the posts are opened
@@ -986,7 +991,9 @@
     // WHO IS IN a constellation or a room (keo-cxfeed.js members), for the members column of a room window: the log's own list of people, owners first, each with their role, whether
     // they are the person at the screen, and the name@host their host gave them when that checked out. The DIDs ARE handed out here (they are public in the log and on every post; the
     // window draws a person without a name by a short form of it); no key, id of a constellation or sealed body is. Plain GETs, no question, no passkey; same reading rules as cx.chat.
-    //   cx.members { address } -> { address, people: [{ did, role: 'owner' | 'admin' | 'member', you, name? }], total }
+    // For an owner or an admin of a CLUSTER the answer also carries `parent` (the name of the constellation it belongs to), `out: true` on each person who has left that constellation and
+    // `takeover` (whether the person, an admin, may make herself an owner now: every owner has left it); it is read from the parent's log too, and is left out when that cannot be read.
+    //   cx.members { address } -> { address, people: [{ did, role: 'owner' | 'admin' | 'member', you, name?, out? }], total, parent?, takeover? }
     'cx.members': function (a) { a = a || {}; return window.keoCxFeed.members({ address: a.address }); },
     // A LINE OF CHAT (keo-cxwrite.js speak). The world sends { address, text, replyTo? }: WORDS, never a card (the shell makes a sealed chat line of them, so a world that was let through
     // once can send nothing but chat lines). A line is sent ONLY in a private constellation, sealed; one that is not private is refused in words and no question is put, because its log

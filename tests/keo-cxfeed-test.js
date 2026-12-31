@@ -651,6 +651,74 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     ok('a device that holds no key still gets the same list (who is in does not depend on any key), with nobody marked as the viewer', eq(nokey.roster, sres.roster) && FD.membersPage(nokey, {}).people.every((p) => p.you === false) && FD.membersPage(nokey, {}).total === sres.roster.length);
   });
 
+  // A CLUSTER'S PEOPLE AGAINST ITS PARENT (the members column's Take over notice and the marks on people who left): membersPage given what the parent lists
+  await section('a cluster\'s people against its parent: who has left it, whether the viewer may take the cluster over, and who is told', async () => {
+    const m = (did, role, seq) => ({ did, role, seq: seq || 0 });
+    const D = (s) => 'did:keo:' + s;
+    const ro = (list) => list.map((x, i) => m(D(x[0]), x[1], i + 1));
+    const page = (roster, viewer, parent) => FD.membersPage({ roster: ro(roster), viewer: viewer ? D(viewer) : undefined }, {}, parent);
+    const par = (...ids) => ({ name: 'plaza', dids: ids.map(D) });
+    const outOf = (p) => p.people.filter((x) => x.out === true).map((x) => x.did.slice(8));
+    // the roster of the scenario: o and a are owners (and have left), b the admin who is looking, c, d members
+    const R = [['o', 'owner'], ['a', 'owner'], ['b', 'admin'], ['c', 'member'], ['d', 'member']];
+    let p = page(R, 'b', par('b', 'c'));
+    ok('the admin who looks, with every owner out of the parent and herself in it, is told the parent, who is out, and that she may take over', p.parent === 'plaza' && p.takeover === true && eq(outOf(p), ['o', 'a', 'd']) && p.total === 5, p);
+    ok('what the answer holds beyond people and total is the parent and the yes or no, and a person is marked `out` only with the value true and never otherwise (no `out: false`)', eq(Object.keys(p).sort(), ['parent', 'people', 'takeover', 'total']) && p.people.every((x) => !('out' in x) || x.out === true), p);
+    ok('the people keep their order, role and `you` (marks add a field and change nothing else)', eq(p.people.map((x) => [x.did.slice(8), x.role, x.you]), [['o', 'owner', false], ['a', 'owner', false], ['b', 'admin', true], ['c', 'member', false], ['d', 'member', false]]), p.people);
+    // the cases that say no
+    p = page(R, 'b', par('b', 'c', 'a'));
+    ok('one owner still in the parent: no takeover, the others are still marked (that owner is the one to ask)', p.takeover === false && p.parent === 'plaza' && eq(outOf(p), ['o', 'd']), p);
+    p = page(R, 'b', par('c'));
+    ok('the admin herself no longer in the parent: no takeover (she can do nothing but leave), and she is marked out like the rest', p.takeover === false && eq(outOf(p), ['o', 'a', 'b', 'd']), p);
+    p = page(R, 'o', par('c', 'd'));
+    ok('an OWNER looking (herself out of the parent) is told the marks and the parent, and never that she may take over: she acts already', p.takeover === false && eq(outOf(p), ['o', 'a', 'b']) && p.parent === 'plaza', p);
+    p = page(R, 'c', par('c'));
+    ok('an ordinary member is told nothing about the parent: no parent, no marks, no takeover, the answer is what it was', eq(Object.keys(p).sort(), ['people', 'total']) && p.people.every((x) => !('out' in x)), p);
+    p = page(R, 'zz', par('c'));
+    ok('a viewer who is not on the cluster\'s list (a visitor of a public one) is told nothing about the parent', eq(Object.keys(p).sort(), ['people', 'total']) && p.people.every((x) => !('out' in x)), p);
+    p = page(R, null, par('c'));
+    ok('with no viewer at all the answer is the plain one', eq(Object.keys(p).sort(), ['people', 'total']) && p.people.every((x) => !('out' in x)), p);
+    // the number of owners: the host takes at most eight
+    const owners = (n) => Array.from({ length: n }, (_, i) => ['own' + i, 'owner']).concat([['b', 'admin']]);
+    ok('with seven owners, all out, she may take over (that makes the eighth)', page(owners(7), 'b', par('b')).takeover === true);
+    ok('with eight owners, all out, she may not: the host takes no ninth, and the shell would refuse (the answer still marks them)', page(owners(8), 'b', par('b')).takeover === false && outOf(page(owners(8), 'b', par('b'))).length === 8);
+    ok('one owner alone, out, is enough', page([['o', 'owner'], ['b', 'admin']], 'b', par('b')).takeover === true);
+    ok('a cluster with no owner in its roster is never offered a takeover (nobody "has left")', page([['b', 'admin'], ['c', 'member']], 'b', par('b', 'c')).takeover === false);
+    ok('the limit the page uses is the host\'s: keo-cxfeed.js and keo-cxstate.js give the same number', FD.MAX_OWNERS === cs.MAX_OWNERS && cs.MAX_OWNERS === 8, [FD.MAX_OWNERS, cs.MAX_OWNERS]);
+    // hostile or missing parents
+    for (const [label, bad] of [['no parent', null], ['undefined', undefined], ['a name that is not text', { name: 7, dids: [D('b')] }], ['an empty name', { name: '', dids: [D('b')] }], ['a list that is not a list', { name: 'plaza', dids: 'did:keo:b' }], ['no list', { name: 'plaza' }]]) {
+      const r = page(R, 'b', bad);
+      ok('a parent that is ' + label + ' changes nothing: the plain answer, no takeover offered', eq(Object.keys(r).sort(), ['people', 'total']) && r.people.every((x) => !('out' in x)), r);
+    }
+    p = FD.membersPage({ roster: [m('constructor', 'owner', 1), m('__proto__', 'owner', 2), m(D('b'), 'admin', 3)], viewer: D('b') }, {}, { name: 'plaza', dids: [D('b')] });
+    ok('people named like an inherited key (constructor, __proto__) are marked out when the parent does not list them: nothing is read through the prototype', p.takeover === true && p.people.filter((x) => x.out === true).length === 2, p);
+    p = FD.membersPage({ roster: ro(R), viewer: D('b') }, {}, { name: 'plaza', dids: [D('b'), 42, null, { did: D('o') }] });
+    ok('entries of the parent\'s list that are not identities (a number, null, an object) vouch for nobody', p.takeover === true && eq(outOf(p), ['o', 'a', 'c', 'd']), p);
+    const given = { name: 'plaza', dids: [D('b'), D('c')] }, snap = JSON.stringify(given);
+    p = FD.membersPage({ roster: ro(R), viewer: D('b') }, {}, given); p.people.pop(); p.parent = 'x';
+    ok('the parent the caller handed in is not changed, and the answer is a fresh copy', JSON.stringify(given) === snap && page(R, 'b', given).parent === 'plaza' && page(R, 'b', given).people.length === 5);
+    ok('the answer holds no list of the parent\'s people: a person who is in the parent and not in the cluster appears nowhere', !JSON.stringify(page(R, 'b', par('b', 'c', 'zz'))).includes('zz'));
+    // the same with REAL logs: plaza (owned by C; O, A, N joined) and studio, a cluster of it (O owner; A admin; B and N members; B was never in plaza), then O leaves plaza
+    const hp = newHost('plaza'), hs = newHost('studio');
+    await take(hp, C, 'genesis', { name: 'plaza', host: HOST, policy: { join: 'open' } });
+    for (const P of [O, A, N]) await take(hp, P, 'member-join', {});
+    await take(hs, O, 'genesis', { name: 'studio', host: HOST, policy: { join: 'open' }, parent: 'plaza', room: {} });
+    await take(hs, O, 'member-add', { did: A.did, role: 'admin' });
+    for (const P of [B, N]) await take(hs, P, 'member-join', {});
+    const parentOf = async () => { const g = await readHost(hp, 'plaza'); return { name: 'plaza', dids: Object.keys(g.reader.info().members) }; };
+    const viewAs = async (P) => { const g = await readHost(hs, 'studio'); return FD.membersPage(await FD.gather({ reader: g.reader, keys: { get: async () => null }, post: PX, viewer: P.did }), {}, await parentOf()); };
+    let v = await viewAs(A);
+    ok('(real logs) while the owner O is still in plaza the admin A is told the parent and that B (never in plaza) is out, and may not take over', v.parent === 'plaza' && v.takeover === false && eq(v.people.filter((x) => x.out).map((x) => x.did), [B.did]), v);
+    const left = await take(hp, O, 'member-remove', { did: O.did });
+    ok('(real logs, setup) O, the only owner of studio, leaves plaza and the log takes it', left && left.ok !== false && !(await readHost(hp, 'plaza')).reader.info().members[O.did]);
+    v = await viewAs(A);
+    ok('(real logs) now every owner of studio is out: A is told so and may take over, and O and B are marked out, N and A are not', v.takeover === true && eq(v.people.filter((x) => x.out).map((x) => x.did).sort(), [O.did, B.did].sort()), v);
+    v = await viewAs(O);
+    ok('(real logs) O, the owner who left, is told the marks and never that she may take over', v.takeover === false && v.parent === 'plaza' && v.people.filter((x) => x.out).length === 2, v);
+    v = await viewAs(N);
+    ok('(real logs) N, an ordinary member of studio (in plaza), is told nothing about plaza', !('parent' in v) && !('takeover' in v) && v.people.every((x) => !('out' in x)), v);
+  });
+
   console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error('the test stopped: ' + (e && e.stack)); process.exit(1); });

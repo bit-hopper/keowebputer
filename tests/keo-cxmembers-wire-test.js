@@ -215,6 +215,74 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     r = await keoCall(frame, 'cx.members', { address: addr('quiet') });
     check('with the names route failing the list is still given, with both people and nobody named', r.ok && r.r.total === 2 && eq(r.r.people.map((p) => p.did), [O.did, E.did]) && r.r.people.every((p) => !('name' in p)), r);
 
+    // ---- a cluster against its parent: who has left it, and whether an admin may take the cluster over (the Take over notice and the marks in the members column) ------------------
+    phase = 'J';
+    const N = await person(), M = await person(), Z = await person();
+    await send('hubx', O, 'genesis', { name: 'hubx', host: H.host, policy: { join: 'open' } });
+    await send('hubx', O, 'member-add', { did: N.did, role: 'admin' });
+    await send('hubx', M, 'member-join', {});
+    await send('hubx', Z, 'member-join', {});
+    await make('cx.join', { address: addr('hubx') }, 'the page joins hubx, a plain constellation of olive\'s, as a member');
+    await send('clubx', N, 'genesis', { name: 'clubx', host: H.host, policy: { join: 'invite' }, parent: 'hubx' });
+    await send('clubx', N, 'member-add', { did: DID, role: 'admin' });
+    await send('clubx', N, 'member-add', { did: M.did, role: 'member' });
+    // a second parent and a cluster of it, for the shell's memory of a parent: N is an admin of hubq and is in it, so the N who is out of hubx (below) is not out of hubq
+    await send('hubq', O, 'genesis', { name: 'hubq', host: H.host, policy: { join: 'open' } });
+    await send('hubq', O, 'member-add', { did: N.did, role: 'admin' });
+    await make('cx.join', { address: addr('hubq') }, 'the page joins hubq');
+    await send('clubq', N, 'genesis', { name: 'clubq', host: H.host, policy: { join: 'invite' }, parent: 'hubq' });
+    await send('clubq', N, 'member-add', { did: DID, role: 'admin' });
+    const j0 = outside.length, jsc0 = await signCount();
+    r = await keoCall(frame, 'cx.members', { address: addr('clubx') });
+    let J = r.ok ? r.r : null;
+    check('the page, an ADMIN of the cluster clubx, whose owner N is still in hubx, is told the parent and that nobody may be taken over: { address, parent, people, takeover: false, total } with nobody marked out', J && eq(Object.keys(J).sort(), ['address', 'parent', 'people', 'takeover', 'total']) && J.parent === 'hubx' && J.takeover === false && J.total === 3 && eq(J.people.map((p) => p.did), [N.did, DID, M.did]) && J.people.every((p) => !('out' in p)), r);
+    const jmine = outside.slice(j0).filter((x) => x.indexOf(origin) >= 0);
+    check('...made of plain GETs of the host (the cluster\'s log and the parent\'s), no POST, no question, no passkey', jmine.length > 0 && jmine.every((x) => /^GET /.test(x)) && jmine.some((x) => /\/c\/hubx/.test(x)) && !(await questionUp()) && (await signCount()) === jsc0, [jmine.slice(0, 8), await signCount(), jsc0]);
+    await send('hubx', O, 'member-remove', { did: N.did });
+    await sleep(5400);
+    const j1 = outside.length;
+    r = await keoCall(frame, 'cx.members', { address: addr('clubx') });
+    J = r.ok ? r.r : null;
+    check('after olive takes N, the cluster\'s only owner, out of hubx, the page is told it may take clubx over, and that N (and nobody else) is out of hubx', J && J.parent === 'hubx' && J.takeover === true && J.total === 3 && eq(J.people.map((p) => [p.did, p.role, p.out === true]), [[N.did, 'owner', true], [DID, 'admin', false], [M.did, 'member', false]]), r);
+    check('a person is marked `out` only with the value true (no `out: false`), and `you` stays on the page\'s own row', J && J.people.every((p) => !('out' in p) || p.out === true) && eq(J.people.map((p) => p.you), [false, true, false]), J && J.people);
+    check('Z, who is in hubx and not in clubx, is nowhere in the answer, and nothing in it holds a key, an epoch, an id or the parent\'s list of people', J && JSON.stringify(J).indexOf(Z.did) < 0 && !/epoch|sealed|receipt|"key"|cx"|"id"|signature|secret|"dids"/i.test(JSON.stringify(J)), J && JSON.stringify(J).slice(0, 300));
+    const j2 = outside.length;
+    r = await keoCall(frame, 'cx.members', { address: addr('clubx') });
+    check('asked again at once the answer is the same, from the shell\'s memory: neither clubx nor hubx is asked again', r.ok && eq(r.r, J) && outside.slice(j2).filter((x) => x.indexOf(origin) >= 0).length === 0, [r.ok && r.r, outside.slice(j2)]);
+    check('the page\'s ask for the Take over notice made only plain GETs and no question', outside.slice(j1).filter((x) => x.indexOf(origin) >= 0).every((x) => /^GET /.test(x)) && !(await questionUp()) && (await signCount()) === jsc0);
+    // the memory of a parent is kept per parent: a second cluster, read within the same few seconds, is judged by ITS parent (where N, who is out of hubx, is in)
+    r = await keoCall(frame, 'cx.members', { address: addr('clubq') });
+    check('a cluster of another constellation (hubq, where N is in), read straight after, is judged by its own parent and not by the memory of hubx: N is not out and nothing may be taken over', r.ok && r.r.parent === 'hubq' && r.r.takeover === false && r.r.total === 2 && r.r.people.every((p) => !('out' in p)), r);
+
+    // an ordinary MEMBER of a cluster is told nothing about the parent, and the parent is not even asked for (a request nobody needs)
+    await send('hubm', O, 'genesis', { name: 'hubm', host: H.host, policy: { join: 'open' } });
+    await send('hubm', M, 'member-join', {});
+    await make('cx.join', { address: addr('hubm') }, 'the page joins hubm (a cluster can be joined only by somebody in its constellation)');
+    await send('clubm', O, 'genesis', { name: 'clubm', host: H.host, policy: { join: 'open' }, parent: 'hubm' });
+    await send('clubm', M, 'member-join', {});
+    await make('cx.join', { address: addr('clubm') }, 'the page joins the cluster clubm as a member');
+    const jm0 = outside.length;
+    r = await keoCall(frame, 'cx.members', { address: addr('clubm') });
+    check('the page, an ordinary member of the cluster clubm, gets the plain answer { address, people, total }: no parent, no marks, no takeover', r.ok && eq(Object.keys(r.r).sort(), ['address', 'people', 'total']) && r.r.total === 3 && r.r.people.every((p) => !('out' in p)), r);
+    check('...and the cluster\'s parent (hubm) was not asked for at all: the cluster\'s own log was read and nothing of the parent\'s', outside.slice(jm0).some((x) => /\/c\/clubm/.test(x)) && !outside.slice(jm0).some((x) => /\/c\/hubm/.test(x)), outside.slice(jm0));
+
+    // an OWNER of a cluster is told the parent and the marks, never that she may take over
+    r = await keoCall(frame, 'cx.members', { address: addr('studio') });
+    check('the page, an OWNER of the cluster studio (its parent is ownland, where everybody is in), gets the parent, nobody marked and takeover false', r.ok && eq(Object.keys(r.r).sort(), ['address', 'parent', 'people', 'takeover', 'total']) && r.r.parent === 'ownland' && r.r.takeover === false && r.r.people.every((p) => !('out' in p)), r);
+
+    // a constellation is no cluster: no parent, however much the page manages it
+    r = await keoCall(frame, 'cx.members', { address: addr('ownland') });
+    check('the page, the owner of the constellation ownland (not a cluster), gets the plain answer { address, people, total }', r.ok && eq(Object.keys(r.r).sort(), ['address', 'people', 'total']) && r.r.people.every((p) => !('out' in p)), r);
+
+    // a parent that cannot be read: the list is still given, with nothing said about the parent
+    await send('hubf', O, 'genesis', { name: 'hubf', host: H.host, policy: { join: 'open' } });
+    await make('cx.join', { address: addr('hubf') }, 'the page joins hubf');
+    await send('clubf', O, 'genesis', { name: 'clubf', host: H.host, policy: { join: 'open' }, parent: 'hubf' });
+    await send('clubf', O, 'member-add', { did: DID, role: 'admin' });
+    await ctx.route((u) => /\/c\/hubf(\/|\?|$)/.test(u), (rt) => rt.abort());
+    r = await keoCall(frame, 'cx.members', { address: addr('clubf') });
+    check('with the PARENT\'s log failing to load the list of the cluster is still given, exactly { address, people, total }, nobody marked and no takeover offered', r.ok && eq(Object.keys(r.r).sort(), ['address', 'people', 'total']) && r.r.total === 2 && eq(r.r.people.map((p) => p.did), [O.did, DID]) && r.r.people.every((p) => !('out' in p)), r);
+
     phase = 'Z';
     check('no request left the package except to the test\'s own hosts', outside.every((x) => /^(GET|POST) http:\/\/(127\.0\.0\.1|localhost):\d+\//.test(x)), outside.filter((x) => !/^(GET|POST) http:\/\/(127\.0\.0\.1|localhost):\d+\//.test(x)).slice(0, 5));
     check('no page error', errors.length === 0, errors.slice(0, 5));
