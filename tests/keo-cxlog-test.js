@@ -681,6 +681,35 @@ const START = Date.now() - HOUR;                              // the host's cloc
     ok('another run of the script (other nonces, so other event ids) is a different history', cl.compareChains(x, (await tryAdd(other)).r.chain()).status === 'fork');
   });
 
+  await section('WHO WROTE A SEALED POST AND AS WHAT: the role the author had when the host took it is kept with the post, and the reader says who began the constellation', async () => {
+    const h = newHost();
+    await take(h, O, 'genesis', { name: 'attic', host: HOST, policy: { join: 'invite', sealed: true } });
+    await take(h, O, 'member-add', { did: A.did }); await take(h, O, 'member-add', { did: B.did, role: 'admin' }); await take(h, O, 'member-add', { did: C.did });
+    const sealTo = (list) => list.slice().sort().map((d) => { const p = Object.values(people).find((q) => q.did === d); return { did: d, encryption: p.state.encryption }; });
+    const m1 = await ep.makeEpoch({ space: h.cx, epoch: 1, prev: null, reason: 'create', history: false, recipients: sealTo([O.did, A.did, B.did, C.did]) });
+    await take(h, O, 'epoch', m1.body, { copies: m1.copies });
+    const say = async (P, text) => take(h, P, 'post', { kind: 'sealed', sealed: await ep.sealBody(m1.key, { space: h.cx, epoch: 1, author: P.did }, enc.encode(text)) });
+    await say(O, 'by the owner'); await say(A, 'by a member'); await say(B, 'by an admin'); await say(C, 'by another member');
+    await take(h, O, 'owner-add', { did: A.did });           // a member who becomes an owner
+    await say(A, 'by the same person, now an owner');
+    const r = (await readAll(h)).r;
+    const kept = r.posts();
+    ok('five posts are kept, in the order the host took them, each with the role its author had THEN: owner, member, admin, member, and the same person as an owner after being made one',
+      kept.length === 5 && eq(kept.map((x) => [x.author, x.role]), [[O.did, 'owner'], [A.did, 'member'], [B.did, 'admin'], [C.did, 'member'], [A.did, 'owner']]), kept.map((x) => [x.author, x.role]));
+    ok('the earlier post of the person made an owner later still says member: a later change does not rewrite what they were', kept[1].role === 'member' && r.info().members[A.did].role === 'owner');
+    ok('the role is one of three words and nothing else', kept.every((x) => x.role === 'owner' || x.role === 'admin' || x.role === 'member'));
+    ok('the posts are copies: changing a role handed out changes nothing inside', (() => { r.posts()[0].role = 'member'; return r.posts()[0].role === 'owner'; })());
+    ok('the reader says who began the constellation: the author of the first statement, as a DID', r.info().createdBy === O.did);
+    ok('that is a copy as well', (() => { const i = r.info(); i.createdBy = 'x'; return r.info().createdBy === O.did; })());
+    ok('a reader that took nothing yet does not know', reader(h).info().createdBy === null);
+    ok('a reader that stopped before the first entry was applied still says nothing about it', (await (async () => { const rr = reader(h); await rr.add(clone(h.entries.slice(0, 1)), clone(h.bundles)); return rr.info().createdBy; })()) === O.did);
+    // a constellation that is not private keeps no sealed posts, and still says who began it
+    const pub = newHost(); await take(pub, C, 'genesis', { name: 'plaza', host: HOST, policy: { join: 'open' } });
+    await take(pub, A, 'member-join', {}); await take(pub, A, 'post', { kind: 'card', card: { v: 1, kind: 'postcard', title: 'Hi', doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello' }] }] } } });
+    const rp = (await readAll(pub)).r;
+    ok('a constellation that is not private says who began it too, and keeps its card as it did (no sealed post, and no role on a card)', rp.info().createdBy === C.did && rp.posts().length === 0 && rp.cards().length === 1 && rp.cards()[0].role === undefined, [rp.info().createdBy, rp.posts().length, rp.cards()]);
+  });
+
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) process.exitCode = 1;
 })().catch((e) => { console.error('FAIL the test stopped on an error: ' + (e && e.stack)); process.exitCode = 1; });

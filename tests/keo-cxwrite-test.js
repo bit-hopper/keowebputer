@@ -709,6 +709,86 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     ok('somebody who is not in a cluster that is not private is told that they are not a member, as before', /Only a member of/.test(await rejected(gx.w.speak({ address: HOST + '/c/gate', text: 'hi', confirm: confirmOf(gx) }))));
   });
 
+  await section('aboutSet: what a private constellation says about itself, sealed by the shell and kept only for an owner or an admin to write (the question is the caller\'s)', async () => {
+    const zero = (b) => !!b && b.length > 0 && b.every((x) => x === 0);
+    const ADDR = HOST + '/c/inner';
+    const confirmOf = (a) => async (what) => { a.asked.push(what); return a.answer; };
+    const w = world('inner'), o = w.actor(O), a = w.actor(A), c = w.actor(C);
+    await o.w.create({ name: 'inner', host: HOST, join: 'open', sealed: true });
+    const k1 = await o.store.get(w.H.cx, 1);
+    const n0 = o.sent.length;
+    o.gotBytes.length = 0;
+    const out = await o.w.aboutSet({ address: ADDR, text: '  Plant swaps\r\nand rotas  ', confirm: confirmOf(o) });
+    const ev = w.H.entries[w.H.entries.length - 1];
+    ok('one post event is sent, a sealed body and nothing else, for this constellation', eq(kinds(o).slice(n0), ['post']) && Object.keys(o.sent[n0].body).sort().join() === 'kind,sealed' && o.sent[n0].cx === w.H.cx && eq(ev.msg.hello.body, o.sent[n0].body));
+    ok('the answer is the address, the id and the number, and nothing else', eq(Object.keys(out).sort(), ['address', 'id', 'seq']) && out.address === ADDR && out.seq === w.H.entries.length && /^[A-Za-z0-9_-]{43}$/.test(out.id), out);
+    const opened = await PX.openAny(ev.msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 });
+    ok('it opens, as the author, to a DESCRIPTION and not a card or a line of chat: the words with the line break kept and the ends trimmed', eq(opened, { about: { text: 'Plant swaps\nand rotas' } }) && opened.card === undefined && opened.chat === undefined, opened);
+    ok('...which is not a card: openPost, which gives cards only, refuses it', /description/.test(await rejected(PX.openPost(ev.msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 }))));
+    ok('the question was asked once, after the checks, with the words as they will be kept and no word about taking them away', o.asked.length === 1 && eq(o.asked[0], { address: ADDR, host: HOST, name: 'inner', text: 'Plant swaps\nand rotas', clearing: false }), o.asked);
+    ok('the key copy read was overwritten and nothing was kept', o.gotBytes.length === 2 && o.gotBytes.every(zero) && o.putBytes.length === 1, [o.gotBytes.length, o.putBytes.length]);
+    let r = await w.read();
+    ok('the real reader applies it, disputes nothing, and keeps the entry with the OWNER as the role its author had when the host took it', r.info().disputed.length === 0 && r.canPost() === true && r.posts().length === 1 && r.posts()[0].role === 'owner' && r.posts()[0].author === O.did, r.posts());
+    const cleared = await o.w.aboutSet({ address: ADDR, text: ' \n ', confirm: confirmOf(o) });
+    const opC = await PX.openAny(w.H.entries[w.H.entries.length - 1].msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 });
+    ok('no words at all take the description away: one more entry that says nothing, and the question says it is being taken away', cleared.seq === out.seq + 1 && eq(opC, { about: { text: '' } }) && o.asked[1].clearing === true && o.asked[1].text === '', [opC, o.asked[1]]);
+
+    const sent0 = o.sent.length, asked0 = o.asked.length, keys0 = o.keyAsks || 0;
+    const bad = [
+      ['words that are not text', { text: 12 }, /Write what the constellation says about itself/], ['no words given', {}, /Write what the constellation says about itself/],
+      ['301 characters', { text: 'x'.repeat(301) }, /at most 300 characters, and this has 301\./], ['seven lines', { text: Array.from({ length: 7 }, (_, i) => 'l' + i).join('\n') }, /at most 6 lines, and this has 7\./],
+      ['a control character in the words', { text: 'a\u0000b' }, /^Those words cannot be kept as a description\.$/], ['an address that is not one', { address: 'nowhere', text: 'hi' }, /./]
+    ];
+    for (const [what, args, re] of bad) { const m = await rejected(o.w.aboutSet(Object.assign({ address: ADDR, confirm: confirmOf(o) }, args))); ok('refused in words before the question: ' + what, !!m && re.test(m), m); }
+    ok('nothing was sent, nothing asked and no key read for any of those', o.sent.length === sent0 && o.asked.length === asked0 && (o.keyAsks || 0) === keys0, [o.sent.length - sent0, o.asked.length - asked0]);
+    ok('300 characters and six lines are taken (the edge is in)', await (async () => { await o.w.aboutSet({ address: ADDR, text: 'y'.repeat(300), confirm: confirmOf(o) }); await o.w.aboutSet({ address: ADDR, text: Array.from({ length: 6 }, () => 'z').join('\n'), confirm: confirmOf(o) }); return true; })());
+    ok('no question function is a refusal, nothing sent', await (async () => { const n = o.sent.length; const m = await rejected(o.w.aboutSet({ address: ADDR, text: 'hi' })); return /^A description is not changed without asking the person first\.$/.test(m) && o.sent.length === n; })());
+    o.answer = false;
+    const n1 = o.sent.length;
+    ok('a "no" sends nothing and says it was not confirmed', /^Not changed: it was not confirmed\.$/.test(await rejected(o.w.aboutSet({ address: ADDR, text: 'no', confirm: confirmOf(o) }))) && o.sent.length === n1);
+    o.answer = true;
+
+    // who may write one: an owner or an admin, nobody else
+    const x = w.actor(X), mx = await rejected(x.w.aboutSet({ address: ADDR, text: 'hi', confirm: confirmOf(x) }));
+    ok('somebody who is not in the constellation is refused in words, nothing asked and nothing sent', /^Only a member of tinylil\.world\/c\/inner may change what it says about itself\.$/.test(mx) && x.asked.length === 0 && x.sent.length === 0, mx);
+    await a.w.join({ address: ADDR });
+    await o.w.keychange({ address: ADDR });
+    const k2 = await o.store.get(w.H.cx, 2);
+    const e2 = (await w.read()).epoch(2), dlA = await ep.copyFor(e2.body, w.H.epochs[2].copies, A.did);
+    await a.store.put(w.H.cx, 2, (await ep.openEpoch(e2.body, A.ctx, { sealedTo: e2.sealedTo, download: dlA })).key);
+    ok('(setup) the member holds the new key, so the only thing between them and a description is their role', !!k2 && same(await a.store.get(w.H.cx, 2), k2));
+    const ma = await rejected(a.w.aboutSet({ address: ADDR, text: 'my words', confirm: confirmOf(a) }));
+    ok('an ordinary member is refused in words that name the address, before the question, nothing sent', /^Only an owner or an admin of tinylil\.world\/c\/inner may change what it says about itself\.$/.test(ma) && a.asked.length === 0 && a.sent.length === 1, ma);
+    // an admin: the owner makes the member one, gives the key again and the admin writes
+    await w.H.take(O, certs[O.did], 'member-add', { did: C.did, role: 'admin' });
+    await o.w.keychange({ address: ADDR });
+    const k3 = await o.store.get(w.H.cx, 3), e3 = (await w.read()).epoch(3), dlC = await ep.copyFor(e3.body, w.H.epochs[3].copies, C.did);
+    await c.store.put(w.H.cx, 3, (await ep.openEpoch(e3.body, C.ctx, { sealedTo: e3.sealedTo, download: dlC })).key);
+    const before = c.sent.length;
+    const outC = await c.w.aboutSet({ address: ADDR, text: 'An admin writes', confirm: confirmOf(c) });
+    ok('an ADMIN may: one post event, sealed under the current key, that the owner\'s own device opens as the admin\'s', kinds(c).slice(before).join() === 'post' && !!outC.id && eq(await PX.openAny(w.H.entries[w.H.entries.length - 1].msg.hello.body, k3, { space: w.H.cx, author: C.did, epoch: 3 }), { about: { text: 'An admin writes' } }));
+    r = await w.read();
+    ok('the reader keeps the admin\'s entry with the role ADMIN, and the member\'s later (never sent here) would not count', r.info().disputed.length === 0 && r.posts().filter((p) => p.role === 'admin').length === 1, r.posts().map((p) => p.role));
+
+    // a cluster, a constellation that is not private, a missing key
+    const cw = world('sub'), co = cw.actor(O);
+    await cw.H.take(O, certs[O.did], 'genesis', { name: 'sub', host: HOST, policy: { join: 'open', sealed: true }, parent: 'inner', room: { voice: true } });
+    const mc = await rejected(co.w.aboutSet({ address: HOST + '/c/sub', text: 'hi', confirm: confirmOf(co) }));
+    ok('a cluster is refused in words that point to its own settings, before the question, nothing sent', /^sub is a cluster\. A cluster says what it is in its own settings \(the gear on its card in the lounge\)\.$/.test(mc) && co.asked.length === 0 && co.sent.length === 0, mc);
+    const pw = world('plain'), po = pw.actor(O);
+    await po.w.create({ name: 'plain', host: HOST, join: 'open' });
+    const pn = pw.H.entries.length, pk = po.keyAsks || 0;
+    const mp = await rejected(po.w.aboutSet({ address: HOST + '/c/plain', text: 'in the clear', confirm: confirmOf(po) }));
+    ok('a constellation that is not private is refused in words, nothing asked, nothing added to the host\'s log, no key asked of the store', /^What a constellation says about itself is only kept in a private one for now\. plain is not private\.$/.test(mp) && po.asked.length === 0 && pw.H.entries.length === pn && (po.keyAsks || 0) === pk, mp);
+    const fresh = w.actor(O), mf = await rejected(fresh.w.aboutSet({ address: ADDR, text: 'hi', confirm: confirmOf(fresh) }));
+    ok('an owner whose device does not hold the current key is told to open the waiting keys first, nothing asked, nothing sent', /does not hold the group's current key/.test(mf) && fresh.asked.length === 0 && fresh.sent.length === 0, mf);
+    const dw = world('due'), dO = dw.actor(O), dA = dw.actor(A);
+    await dO.w.create({ name: 'due', host: HOST, join: 'open', sealed: true });
+    await dA.w.join({ address: HOST + '/c/due' });
+    const md = await rejected(dO.w.aboutSet({ address: HOST + '/c/due', text: 'hi', confirm: confirmOf(dO) }));
+    ok('with a key change due (somebody has just joined) nothing can be kept, and the words say the key must be renewed first', /must be renewed/.test(md) && /Give the key from the Constellations window/.test(md) && dO.asked.length === 0, md);
+  });
+
   await section('speak: how fast one person may send lines of chat (30 in a minute, 1,000 in a day, per person and room)', async () => {
     const ADDR = HOST + '/c/talk', ADDR2 = HOST + '/c/talk2';
     const confirmOf = (a) => async (what) => { a.asked.push(what); return a.answer; };

@@ -21,6 +21,10 @@
 //            question is part of the act (see `post`).
 //   makeRoom  a ROOM in a constellation the person owns or administers (keo-cxroom.js): a constellation of its own whose genesis names the parent, with the
 //             mechanics (voice, video, whether its chat is kept) and, if private, its first key. The question is part of the act, as for `post`.
+//   aboutSet  what a PRIVATE constellation says about itself (its description, shown in the lounge's quick info panel), by an owner or an admin: one sealed post of the kind
+//             'about' (keo-cxpost.js). Readers believe only an entry whose author was an owner or an admin when the host took it (keo-cxfeed.js aboutText), so this refuses anybody
+//             else here in words, but the rule is the readers', not the host's: the host cannot tell this post from any other. The question is part of the act; no rate slot (an
+//             owner changing a description is not a reaction or a line of chat, and each change asks the person).
 //   roomSet   a room's settings and look, all at once, in one `room-set` event: in the clear in a room that is not private, sealed under the room's key in a
 //             private one. The question is part of the act.
 //   archive   a room taken off every list and made read-only, or brought back (`room-archive`): by the room's owner or an admin, nothing deleted, nothing sealed (no
@@ -653,13 +657,55 @@
       } catch (e) { giveBackSpeakSlot(slotKey, slot); throw e; }
     }
 
+    // The words for a description: the ends trimmed, line breaks as \n, nothing for no words (that takes the description away). Throws the sentence for words that cannot be kept.
+    function aboutWords(text) {
+      if (typeof text !== 'string') throw say('Write what the constellation says about itself, or leave it empty to take it away.');
+      var t = text.replace(/\r\n?/g, '\n').replace(/^\s+|\s+$/g, '');
+      if (t.length > d.post.ABOUT_MAX_CHARS) throw say('What it says about itself is at most ' + d.post.ABOUT_MAX_CHARS + ' characters, and this has ' + t.length + '.');
+      var lines = t.split('\n').length;
+      if (lines > d.post.ABOUT_MAX_LINES) throw say('What it says about itself is at most ' + d.post.ABOUT_MAX_LINES + ' lines, and this has ' + lines + '.');
+      if (!d.post.aboutOf({ text: t })) throw say('Those words cannot be kept as a description.');     // control characters and the like: the rule the reader holds an entry to
+      return t;
+    }
+    // Every refusal is made BEFORE the question, in words. A description is kept only in a private constellation that is not a room: in one that is not private the log is readable by
+    // anybody who can reach the host, so it would be public however it is worded, and a room has its own title and activity line (roomSet).
+    async function aboutSet(args) {
+      var me = await d.self(), a = args || {}, p = d.parse(a.address);
+      if (!p.ok) throw say(p.error);
+      if (typeof a.confirm !== 'function') throw say('A description is not changed without asking the person first.');
+      var text = aboutWords(a.text);
+      var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan(), mine = info.members[me.did];
+      if (!mine) throw say('Only a member of ' + p.address + ' may change what it says about itself.');
+      if (info.parent !== undefined) throw say(p.name + ' is a cluster. A cluster says what it is in its own settings (the gear on its card in the lounge).');
+      if (!plan.sealed) throw say('What a constellation says about itself is only kept in a private one for now. ' + p.name + ' is not private.');
+      if (!mayChangeKey(mine)) throw say('Only an owner or an admin of ' + p.address + ' may change what it says about itself.');
+      if (!reader.canPost()) {
+        if (info.epoch.n === 0) throw say('This constellation has no key yet, so nothing can be kept in it. Give the key from the Constellations window.');
+        throw say('People have come or left since the last key was made, so the key must be renewed before anything can be kept in it. Give the key from the Constellations window.');
+      }
+      var n = info.epoch.n, noKey = 'This device does not hold the group\'s current key yet. Open the keys that wait for you first (Approve), then try again.';
+      var held = await d.keys.get(info.cx, n);
+      if (!held) throw say(noKey);
+      wipe(held);
+      // what the question may show: the words as they will be kept, or that they are being taken away
+      var yes = await a.confirm({ address: p.address, host: p.host, name: p.name, text: text, clearing: text === '' });
+      if (yes !== true) throw say('Not changed: it was not confirmed.');
+      var key = await d.keys.get(info.cx, n), body;
+      if (!key) throw say(noKey);
+      try { body = await d.post.sealAbout(key, { space: info.cx, epoch: n, author: me.did }, { text: text }); }
+      catch (e) { throw say(sentenceOf(e, 'That description could not be sealed.')); }
+      finally { wipe(key); }
+      var sent = await d.send({ host: p.host, name: p.name, type: 'post', cx: info.cx, body: body, via: a.via });
+      return { address: p.address, id: sent.id, seq: sent.seq };
+    }
+
     // null, or the sentence for why this person cannot make or join a private constellation (their own identity has no mail key). Reads nothing from a host.
     async function sealProblem() {
       var me = await d.self();
       try { await ownKey(me); return null; } catch (e) { return sentenceOf(e, 'This identity cannot be given a private constellation\'s key.'); }
     }
 
-    return { create: create, join: join, invite: invite, keychange: keychange, dropLeft: dropLeft, makeOwner: makeOwner, takeOver: takeOver, post: post, speak: speak, signal: signal, react: react, makeRoom: makeRoom, roomSet: roomSet, archive: archive, sealProblem: sealProblem };
+    return { create: create, join: join, invite: invite, keychange: keychange, dropLeft: dropLeft, makeOwner: makeOwner, takeOver: takeOver, post: post, speak: speak, aboutSet: aboutSet, signal: signal, react: react, makeRoom: makeRoom, roomSet: roomSet, archive: archive, sealProblem: sealProblem };
   }
 
   // The page's pieces, looked up when they are used (a file that loads later is found then).

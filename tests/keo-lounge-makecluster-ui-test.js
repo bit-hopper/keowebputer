@@ -88,7 +88,7 @@ const readForm = (frame) => frame.evaluate(() => {
 });
 // Whether the lounge for this name is on screen and has applied the summary the shell gave (it says so in its own panel: "Private. Read on this device ..." or "public · N members").
 // The lounge's controller is a plain object nothing keeps, so the summary itself is read from the shell (cx.feed), which is what the lounge reads too.
-const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (function walk(m) { if (title) return; if (typeof m.textString === 'string' && m.textString.trim() === 'c/' + n) title = true; (m.submorphs || []).forEach(walk); })($world); return title && /Private\. Read on this device|public · \d+ members?/.test(document.body.innerText); }, name);
+const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (function walk(m) { if (title) return; if (typeof m.textString === 'string' && m.textString.trim() === 'c/' + n) title = true; (m.submorphs || []).forEach(walk); })($world); return title && /Private\. Read on this device|private · \d+ members?|public · \d+ members?/.test(document.body.innerText); }, name);
 
 (async () => {
   fs.mkdirSync(WORK, { recursive: true });

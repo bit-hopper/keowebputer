@@ -223,7 +223,7 @@
   //      maxPostBytes (how much sealed text of posts to hold; default MAX_POST_BYTES) }
   function createReader(o) {
     if (!o || typeof o.host !== 'string' || typeof o.origin !== 'string' || typeof o.hostKey !== 'string') throw new Error('A reader needs the host, its origin and its pinned key.');
-    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0, created: null, posts: [], postBytes: 0, postsDropped: 0, cards: [], cardBytes: 0, cardsDropped: 0, textPosts: 0, carried: Object.create(null), carriedOrder: [], look: null };
+    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0, created: null, posts: [], postBytes: 0, postsDropped: 0, cards: [], cardBytes: 0, cardsDropped: 0, textPosts: 0, carried: Object.create(null), carriedOrder: [], look: null, createdBy: null };
     var queue = Promise.resolve();
     var postCap = o.maxPostBytes > 0 ? o.maxPostBytes : MAX_POST_BYTES;   // `maxPostBytes` is for tests and callers that want less
     var clock = function () { return typeof o.now === 'function' ? o.now() : o.now === undefined ? Date.now() : o.now; };
@@ -249,11 +249,13 @@
     }
 
     // Keeps a post that was taken. `author` is the verified statement's DID. The body was already judged by the rule (exactly kind and sealed, the sealed body of a
-    // valid shape within the host's cap, under the current key), and is looked at again here because what is kept is what a caller will open.
-    function keepPost(id, rc, author, sealed) {
+    // valid shape within the host's cap, under the current key), and is looked at again here because what is kept is what a caller will open. `role` is what the author WAS
+    // in the constellation when the host took the post ('owner', 'admin' or 'member', worked out from the log as it stood then, never from a later change): the host cannot tell
+    // what a sealed post says, so a rule that depends on who was allowed to say it (a description: keo-cxfeed.js aboutOf) can only be applied from here.
+    function keepPost(id, rc, author, sealed, role) {
       if (ke.bodyError(sealed, SEALED_CAP)) return;
       var s = { v: sealed.v, suite: sealed.suite, epoch: sealed.epoch, salt: sealed.salt, ct: sealed.ct };
-      R.posts.push({ id: id, seq: rc.seq, author: author, receivedAt: rc.receivedAt, epoch: s.epoch, sealed: s });
+      R.posts.push({ id: id, seq: rc.seq, author: author, receivedAt: rc.receivedAt, epoch: s.epoch, role: role === 'owner' || role === 'admin' ? role : 'member', sealed: s });
       R.postBytes += s.ct.length;
       while (R.postBytes > postCap && R.posts.length > 1) { R.postBytes -= R.posts.shift().sealed.ct.length; R.postsDropped++; }
     }
@@ -313,8 +315,9 @@
         if (res.applied) {
           R.applied++;
           noteCarried(v.did, bundle, ev.type);
+          if (ev.type === 'genesis') R.createdBy = v.did;      // who began it: the author of the verified first statement, for a screen to name
           if (ev.type === 'post' && S.policy && isObj(h.body)) {
-            if (S.policy.sealed) { if (h.body.kind === 'sealed' && isObj(h.body.sealed)) keepPost(id, rc, v.did, h.body.sealed); }
+            if (S.policy.sealed) { if (h.body.kind === 'sealed' && isObj(h.body.sealed)) keepPost(id, rc, v.did, h.body.sealed, S.members[v.did] && S.members[v.did].role); }
             else if (h.body.kind === 'card' && isObj(h.body.card)) keepCard(id, rc, v.did, h.body.card);
             else R.textPosts++;
           }
@@ -356,7 +359,7 @@
       chain: function () { return R.chain.slice(); },
       // a copy of what is read of the constellation; `seen` (every event id) is left out
       info: function () {
-        var s = R.state, out = { host: s.host, cx: s.cx, name: s.name, policy: clone(s.policy), seq: s.seq, head: R.head, members: clone(s.members), disputed: clone(s.disputed), created: R.created };
+        var s = R.state, out = { host: s.host, cx: s.cx, name: s.name, policy: clone(s.policy), seq: s.seq, head: R.head, members: clone(s.members), disputed: clone(s.disputed), created: R.created, createdBy: R.createdBy };
         if (s.parent !== undefined) out.parent = s.parent;      // a room: the constellation it belongs to, and its settings that are on (voice, video, ephemeral, look)
         if (s.room) out.room = clone(s.room);
         if (s.archived) out.archived = true;                    // a room that was archived and not restored (`room-archive`)
@@ -371,8 +374,8 @@
       // why each epoch was made, for keo-epochkeys.js `reach` (an object { n: reason } or, as a function, reasonOf)
       reasons: function () { var out = {}; Object.keys(R.epochs).forEach(function (n) { out[n] = R.epochs[n].reason; }); return out; },
       reasonOf: function (n) { return R.epochs[n] ? R.epochs[n].reason : undefined; },
-      // the sealed posts that were taken and are still held, oldest first: { id, seq, author, receivedAt, epoch, sealed } (see POSTS above). Fresh objects every time.
-      posts: function () { return R.posts.map(function (p) { return { id: p.id, seq: p.seq, author: p.author, receivedAt: p.receivedAt, epoch: p.epoch, sealed: { v: p.sealed.v, suite: p.sealed.suite, epoch: p.sealed.epoch, salt: p.sealed.salt, ct: p.sealed.ct } }; }); },
+      // the sealed posts that were taken and are still held, oldest first: { id, seq, author, receivedAt, epoch, role (the author's role when it was taken), sealed } (see POSTS above). Fresh objects every time.
+      posts: function () { return R.posts.map(function (p) { return { id: p.id, seq: p.seq, author: p.author, receivedAt: p.receivedAt, epoch: p.epoch, role: p.role, sealed: { v: p.sealed.v, suite: p.sealed.suite, epoch: p.sealed.epoch, salt: p.sealed.salt, ct: p.sealed.ct } }; }); },
       // how many taken posts were let go because the reader holds only so much (the oldest first)
       get postsDropped() { return R.postsDropped; },
       // the public postcards that were taken and are still held, oldest first: { id, seq, author, receivedAt, card } (see POSTS above). Fresh copies every time.

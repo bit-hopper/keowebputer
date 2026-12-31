@@ -39,6 +39,11 @@
 // of the other kind replaces it (keo-cxfeed.js reactionsOf), which is also how a reaction is taken back without anything being deleted from a log that only grows. A reaction is never drawn as a card and never counted as a
 // broken post; `openPost` refuses it in words as it refuses an announcement.
 //
+// A DESCRIPTION is the fourth: { v: 1, kind: 'about', text }, nothing else. It is what the quick info panel of a private constellation's lounge says about it (at most ABOUT_MAX_CHARS
+// characters in at most ABOUT_MAX_LINES lines; empty text takes the description away). Sealed as a card is, so the host sees only that a post was made. THE HOST CANNOT TELL IT FROM A
+// CARD, so it cannot hold it to who may write one: any member can put one in the log. Whose counts is the READER's rule (keo-cxfeed.js aboutOf): only one whose author was an owner or an
+// admin at the moment the host took it, the latest of those deciding. It is never drawn as a card and never counted as a broken post; `openPost` refuses it in words.
+//
 // `viewEnvelope` makes the object the kernel's PostCardView draws from. It is NOT an envelope anybody signed and says it is public only because that is the
 // kind the view draws without asking for a passkey; it is for drawing, must never be stored, sent on or given to a check of signatures.
 //
@@ -288,6 +293,26 @@
     return card;
   }
 
+  // ---- a description ------------------------------------------------------------------------------------------------------------------
+  // What a private constellation says about itself in the quick info panel of its lounge: { v: 1, kind: 'about', text }. The kernel's hosted panel holds 300 characters and draws at most six
+  // lines, so both are the limit here: what is kept is what can be shown. An empty text is allowed and means "no description" (it is how one is taken away, in a log that only grows). Whose
+  // entry counts is the reader's rule (keo-cxfeed.js aboutOf), not this file's: a member who is not an owner or an admin can seal a well-formed one too, and the host cannot tell.
+  var ABOUT_MAX_CHARS = 300, ABOUT_MAX_LINES = 6;
+  // -> the body object for { text }, or null for anything that is not exactly one: text that is not clean text, over ABOUT_MAX_CHARS characters or ABOUT_MAX_LINES lines. Used both to make
+  // one and to read one, so the two can never differ. Never a copy of what was given: a member that is not listed does not ride along.
+  function aboutOf(a) {
+    if (!isObj(a) || typeof a.text !== 'string') return null;
+    var t = a.text;
+    if (t.length > ABOUT_MAX_CHARS || !cleanText(t) || chatLines(t).length > ABOUT_MAX_LINES) return null;
+    return { v: 1, kind: 'about', text: t };
+  }
+  // -> { text } for a parsed object that is exactly a description, else null
+  function aboutRead(o) {
+    if (!isObj(o) || !only(o, ['v', 'kind', 'text']) || o.v !== 1 || o.kind !== 'about') return null;
+    var b = aboutOf(o);
+    return b ? { text: b.text } : null;
+  }
+
   // ---- sealing and opening -------------------------------------------------------------------------------------------------------------
   // ctx: { space (the constellation's id), epoch, author (the DID of whoever posts) }; key: the group key of that epoch. -> the body of the `post` event.
   async function sealPost(key, ctx, card) {
@@ -331,8 +356,19 @@
     return { kind: 'sealed', sealed: sealed };
   }
 
-  // Opens a sealed post and says which of the four it is. -> { card } (rebuilt, never what was parsed), { signal: 'started' | 'ended' }, { reaction: { post, what, on } } or
-  // { chat: { text, replyTo? } } (the last two rebuilt field by field). Throws as openPost does.
+  // A description as the body of a `post` event. about: { text }. ctx and key as for sealPost. Throws 'input' for anything that is not a description.
+  async function sealAbout(key, ctx, about) {
+    var o = aboutOf(about);
+    if (!o) throw fail('input', 'That is not a description.');
+    var bytes = enc.encode(JSON.stringify(o)), sealed;
+    try { sealed = await ke.sealBody(key, ctx, bytes); } finally { wipe(bytes); }
+    var why = ke.bodyError(sealed, MAX_POST_BYTES);
+    if (why) throw fail('too-big', 'That description is too long to send.');
+    return { kind: 'sealed', sealed: sealed };
+  }
+
+  // Opens a sealed post and says which of the five it is. -> { card } (rebuilt, never what was parsed), { signal: 'started' | 'ended' }, { reaction: { post, what, on } },
+  // { chat: { text, replyTo? } } or { about: { text } } (the last three rebuilt field by field). Throws as openPost does.
   async function openAny(body, key, ctx) {
     if (!isObj(body) || !only(body, ['kind', 'sealed']) || body.kind !== 'sealed' || !isObj(body.sealed)) throw fail('shape', 'That is not a sealed post.');
     var bytes, text, parsed;
@@ -348,6 +384,8 @@
     if (react) return { reaction: react };
     var said = chatRead(parsed);
     if (said) return { chat: said };
+    var told = aboutRead(parsed);
+    if (told) return { about: told };
     var r = check(parsed);
     if (r.error) throw fail('card', r.error);
     return { card: r.card };
@@ -355,12 +393,13 @@
 
   // body: the body of a `post` event as the host holds it; ctx: { space, author }, and epoch when the key given is known to be of that epoch.
   // -> the card, rebuilt (never what was parsed), or throws: 'shape' (not a sealed post), 'wrong-epoch', 'damaged' (does not open: another key, another
-  // group or another author), 'card' (opens, but is not a card this device will draw: the message says why; a call announcement and a reaction are such posts), 'input'.
+  // group or another author), 'card' (opens, but is not a card this device will draw: the message says why; a call announcement, a reaction, a line of chat and a description are such posts), 'input'.
   async function openPost(body, key, ctx) {
     var r = await openAny(body, key, ctx);
     if (r.signal) throw fail('card', 'This post is a call announcement, not a card.');
     if (r.reaction) throw fail('card', 'This post is a reaction, not a card.');
     if (r.chat) throw fail('card', 'This post is a line of chat, not a card.');
+    if (r.about) throw fail('card', 'This post is a description, not a card.');
     return r.card;
   }
 
@@ -382,5 +421,5 @@
     return env;
   }
 
-  return { MAX_POST_BYTES: MAX_POST_BYTES, MAX_TITLE: MAX_TITLE, CHAT_MAX_CHARS: CHAT_MAX_CHARS, CHAT_MAX_LINES: CHAT_MAX_LINES, cardError: cardError, excerpt: excerpt, toBytes: toBytes, sealPost: sealPost, openPost: openPost, sealSignal: sealSignal, sealReaction: sealReaction, sealChat: sealChat, chatOf: chatOf, chatCard: chatCard, REACTIONS: REACTIONS.slice(), openAny: openAny, viewEnvelope: viewEnvelope };
+  return { MAX_POST_BYTES: MAX_POST_BYTES, MAX_TITLE: MAX_TITLE, CHAT_MAX_CHARS: CHAT_MAX_CHARS, CHAT_MAX_LINES: CHAT_MAX_LINES, ABOUT_MAX_CHARS: ABOUT_MAX_CHARS, ABOUT_MAX_LINES: ABOUT_MAX_LINES, cardError: cardError, excerpt: excerpt, toBytes: toBytes, sealPost: sealPost, openPost: openPost, sealSignal: sealSignal, sealReaction: sealReaction, sealChat: sealChat, chatOf: chatOf, chatCard: chatCard, sealAbout: sealAbout, aboutOf: aboutOf, REACTIONS: REACTIONS.slice(), openAny: openAny, viewEnvelope: viewEnvelope };
 });

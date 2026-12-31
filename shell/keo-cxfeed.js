@@ -49,6 +49,9 @@
   // created (the host's own time for the first entry, an ISO text, or null), manage (whether `viewer` is an owner or an admin: the people who may make a room in it), room
   // (whether it is itself a room, which cannot hold rooms) }. Never a DID or an id: only counts and a yes or no. `created` is the host's claim, for display. `manage` and
   // `room` let a screen leave out a button the shell would refuse; the shell still refuses it, whatever a screen offers.
+  // For a PRIVATE constellation that is not a room, `gather` adds `about` (see aboutText): the description the owners and admins gave it, as text ('' when there is none), which is
+  // also how a screen learns that this shell can keep one (an older shell has no such field). `createdBy` (the name@host of whoever began it, checked, when there is one) is added by
+  // `feed`, which is the only answer that carries it. Neither is a DID or an id.
   function spaceOf(info, viewer) {
     var ms = info.members || {}, join = info.policy && info.policy.join, has = typeof viewer === 'string' && Object.prototype.hasOwnProperty.call(ms, viewer), me = has ? ms[viewer] : null;
     return { isPrivate: !!(info.policy && info.policy.sealed), members: Object.keys(ms).length, member: has,
@@ -105,11 +108,22 @@
     return page;
   }
 
+  // THE DESCRIPTION of a private constellation, from what was opened: the text of the LATEST description (state 'about') whose author was an owner or an admin when the host took it
+  // (`role`, kept by the reader from the log as it stood then: a person made an admin later does not bring an old entry of theirs to life, and one who stopped being an admin does not
+  // take theirs away). An entry by anybody else is ignored, because the host cannot tell a description from a card and so lets any member put one in the log. The latest valid one decides
+  // even when it is empty (that is how a description is taken away). Only what this device can OPEN counts: a description under a key it does not hold is not seen, and an older one
+  // that it can read is shown until the key comes (a post that waits is counted by `noteOf`; which of them is a description cannot be known). -> text ('' for none).
+  function aboutText(items) {
+    var best = null;
+    items.forEach(function (it) { if (it.state === 'about' && (it.role === 'owner' || it.role === 'admin') && (!best || it.seq > best.seq)) best = it; });
+    return best ? best.about.text : '';
+  }
+
   // Opens every post the reader holds. o: { reader, keys: { get(space, epoch) -> a key (a Uint8Array to overwrite) or null }, post: keo-cxpost.js }.
   // -> { name, sealed, items, dropped, waiting, broken, texts? }, and for a constellation that is not private (sealed false) the items are its cards in the clear, every one
   //    state 'open' or 'broken' (never 'wait': there is no key to wait for), epoch null, and `texts` is how many plain text posts there are (not cards: not shown)
-  //    items    every post the reader holds, oldest first: { id, seq, author, at (ms), epoch, state: 'open' | 'chat' | 'signal' | 'reaction' | 'wait' | 'broken', card? (state open; or chat: the card a chat window DRAWS the line from, never a postcard), signal? ('started' |
-  //             'ended', state signal: a call announcement, see callsOf), reaction? ({ post, what, on }, state reaction: see reactionsOf), why? (the others) }
+  //    items    every post the reader holds, oldest first: { id, seq, author, at (ms), epoch, state: 'open' | 'chat' | 'signal' | 'reaction' | 'about' | 'wait' | 'broken', card? (state open; or chat: the card a chat window DRAWS the line from, never a postcard), signal? ('started' |
+//             'ended', state signal: a call announcement, see callsOf), reaction? ({ post, what, on }, state reaction: see reactionsOf), about? ({ text }) and role? (the author's role when the host took it), state about: see aboutText), why? (the others) }
   //    viewer   the DID the reading is for (or undefined): what `mine` in a post's reactions is worked out for
   //    waiting  how many are under a key this device does not hold; broken how many are held but do not open to a card; dropped how many older ones the reader let go
   async function gather(o) {
@@ -121,7 +135,7 @@
         if (why) { it.state = 'broken'; it.why = why; bad++; } else { it.card = c.card; it.state = 'open'; }
         open.push(it);
       });
-      return { name: info.name, sealed: false, items: open, dropped: reader.cardsDropped, waiting: 0, broken: bad, texts: reader.textPosts, space: space, roster: rosterOf(info), viewer: o.viewer };
+      return { name: info.name, sealed: false, items: open, dropped: reader.cardsDropped, waiting: 0, broken: bad, texts: reader.textPosts, space: space, roster: rosterOf(info), viewer: o.viewer, creator: typeof info.createdBy === 'string' ? info.createdBy : null };
     }
     var posts = reader.posts(), byEpoch = {}, items = [], waiting = 0, broken = 0, i;
     posts.forEach(function (p) { (byEpoch[p.epoch] = byEpoch[p.epoch] || []).push(p); });
@@ -142,6 +156,7 @@
               if (got.signal) { it.signal = got.signal; it.state = 'signal'; }
               else if (got.reaction) { it.reaction = got.reaction; it.state = 'reaction'; }
               else if (got.chat) { it.chat = got.chat; it.card = P.chatCard(got.chat); it.state = 'chat'; }
+              else if (got.about) { it.about = got.about; it.role = p.role; it.state = 'about'; }
               else { it.card = got.card; it.state = 'open'; }
             }
             catch (err) {
@@ -154,7 +169,9 @@
       } finally { wipe(key); }
     }
     for (i = 0; i < posts.length; i++) items.push(opened[posts[i].id]);
-    return { name: info.name, sealed: true, items: items, dropped: reader.postsDropped, waiting: waiting, broken: broken, space: space, roster: rosterOf(info), viewer: o.viewer };
+    // a private constellation that is not a room says what it says about itself; a room has its look (roomView) and the other kinds have no such text
+    if (space.isPrivate && !space.room) space.about = aboutText(items);
+    return { name: info.name, sealed: true, items: items, dropped: reader.postsDropped, waiting: waiting, broken: broken, space: space, roster: rosterOf(info), viewer: o.viewer, creator: typeof info.createdBy === 'string' ? info.createdBy : null };
   }
 
   // A ROOM's settings and look, as they stand in its log (keo-cxroom.js; the reader keeps the latest `room-set` unopened, keo-cxlog.js `lookEntry`). o: { reader, keys:
@@ -362,7 +379,7 @@
     return page;
   }
 
-  var logic = { rosterOf: rosterOf, membersPage: membersPage, roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, chatPage: chatPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, callsOf: callsOf, reactionsOf: reactionsOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, MAX_OWNERS: MAX_OWNERS, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE, CHAT_PAGE: CHAT_PAGE, CHAT_MAX: CHAT_MAX };
+  var logic = { aboutText: aboutText, rosterOf: rosterOf, membersPage: membersPage, roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, chatPage: chatPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, callsOf: callsOf, reactionsOf: reactionsOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, MAX_OWNERS: MAX_OWNERS, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE, CHAT_PAGE: CHAT_PAGE, CHAT_MAX: CHAT_MAX };
   if (node) { module.exports = logic; return; }
   root.keoCxFeedLogic = logic;
 
@@ -457,14 +474,31 @@
       return out;
     }, function () { nameFail[fk] = Date.now(); return out; });
   }
-  function named(res, r) { return resolveNames(res, authorsOf(r)).then(function (m) { return nameEnvelopes(r, m); }); }
-  function finish(res, a, r) { return (r.error ? answer(r) : named(res, r)).then(function (x) { return withAddress(a.address, x); }); }
+  // `extra` is more people to ask the names of in the SAME request (the feed asks for the creator of a private constellation, once, with the authors on the page)
+  function named(res, r, extra) {
+    var dids = authorsOf(r), seen = Object.create(null);
+    dids.forEach(function (d) { seen[d] = true; });
+    (extra || []).forEach(function (d) { if (typeof d === 'string' && !seen[d]) { seen[d] = true; dids.push(d); } });
+    return resolveNames(res, dids).then(function (m) { return { page: nameEnvelopes(r, m), names: m }; });
+  }
+  function finish(res, a, r, extra) { return (r.error ? answer(r) : named(res, r, extra)).then(function (x) { return withAddress(a.address, r.error ? x : x.page); }); }
+  // WHO BEGAN a private constellation (not a room), as the feed's `space.createdBy`: the name@host the constellation's host gave the author of its first statement, checked, or nothing.
+  // Asked for in the same request as the authors' names, and only for the feed, so the other answers (a room's chat, a card, its replies) ask for no one more.
+  function creatorOf(res) { return res.space && res.space.isPrivate === true && res.space.room !== true && typeof res.creator === 'string' ? [res.creator] : []; }
+  function feedAnswer(res, a, page) {
+    var who = creatorOf(res);
+    if (page.error || !who.length) return finish(res, a, page);
+    return named(res, page, who).then(function (x) {
+      if (x.names[who[0]]) page.space.createdBy = x.names[who[0]];
+      return withAddress(a.address, x.page);
+    });
+  }
   if (root.keoIdentity && root.keoIdentity.onEnd) root.keoIdentity.onEnd(function () { forget(); forgetNames(); });
 
   root.keoCxFeed = {
     forget: forget,
     // a: { address, limit?, cursor? }. The first page (no cursor) is a read of the host at most every FRESH_MS; the next ones come from what that read found.
-    feed: function (a) { a = a || {}; return load(a.address, a.cursor == null ? FRESH_MS : KEEP_MS).then(function (res) { return finish(res, a, feedPage(res, root.keoCxPost, a)); }); },
+    feed: function (a) { a = a || {}; return load(a.address, a.cursor == null ? FRESH_MS : KEEP_MS).then(function (res) { return feedAnswer(res, a, feedPage(res, root.keoCxPost, a)); }); },
     // a room's chat, flat and oldest first (chatPage above). The first page (no cursor) is a read of the host at most every FRESH_MS, like the feed's.
     chat: function (a) { a = a || {}; return load(a.address, a.cursor == null ? FRESH_MS : KEEP_MS).then(function (res) { return finish(res, a, chatPage(res, root.keoCxPost, a)); }); },
     card: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return finish(res, a, cardOf(res, root.keoCxPost, a.id)); }); },

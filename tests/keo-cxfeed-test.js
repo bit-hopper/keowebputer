@@ -602,6 +602,82 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     ok('in the clear there is no line of chat: a card sent to a constellation that is not private is only ever a card (state open), so it stays in the reel (this is how the old lines sent by an earlier build look, and they cannot be told from a postcard)', (() => { const pub = { items: [{ state: 'open', author: B.did, seq: 1, at: 0, id: pid(1), card: card('old line') }], sealed: false, space: res.space, name: 'x', waiting: 0, broken: 0, dropped: 0 }; return FD.feedPage(pub, PX, {}).postcards.length === 1 && FD.chatPage(pub, PX, {}).postcards.length === 1; })());
   });
 
+  await section('what a private constellation says about itself: the latest description an owner or an admin wrote, by the role they had when the host took it', async () => {
+    const h = newHost('attic'), MARK = 2 * MIN;
+    await take(h, O, 'genesis', { name: 'attic', host: HOST, policy: { join: 'invite', sealed: true } });
+    await take(h, O, 'member-add', { did: A.did }); await take(h, O, 'member-add', { did: B.did, role: 'admin' }); await take(h, O, 'member-add', { did: C.did });
+    const cx = h.cx;
+    const m1 = await ep.makeEpoch({ space: cx, epoch: 1, prev: null, reason: 'create', history: false, recipients: sealTo([O.did, A.did, B.did, C.did]) });
+    await take(h, O, 'epoch', m1.body, { copies: m1.copies });
+    const ctx1 = (P) => ({ space: cx, epoch: 1, author: P.did });
+    const id = {};
+    const tell = async (label, P, text) => { h.tick(MARK); id[label] = (await take(h, P, 'post', await PX.sealAbout(m1.key, ctx1(P), { text }))).id; };
+    const cardPost = async (label, P, text) => { h.tick(MARK); id[label] = (await take(h, P, 'post', await PX.sealPost(m1.key, ctx1(P), card(text)))).id; };
+    const keys = { get: async (space, n) => (n === 1 ? new Uint8Array(m1.key) : null) };
+    const now = async (viewer) => { const got = await readHost(h, 'attic'); return FD.gather({ reader: got.reader, keys, post: PX, viewer: viewer || O.did }); };
+    let res = await now();
+    ok('a constellation that has no description says an empty one (a string, so a screen knows this shell can keep one)', res.space.isPrivate === true && res.space.about === '', res.space);
+    await tell('a1', A, 'BY A MEMBER');
+    res = await now();
+    ok('a description by an ordinary member is not the constellation\'s: the answer is still empty, and the entry is an item of its own state, not broken and not waiting', res.space.about === '' && res.items.filter((i) => i.state === 'about').length === 1 && res.broken === 0 && res.waiting === 0, [res.space, res.items.map((i) => i.state)]);
+    await tell('o1', O, 'by the owner');
+    res = await now();
+    ok('the owner\'s description is the constellation\'s', res.space.about === 'by the owner', res.space);
+    await tell('b1', B, 'by the admin\nin two lines');
+    res = await now();
+    ok('an admin\'s later description replaces it (the latest valid one decides), line breaks kept', res.space.about === 'by the admin\nin two lines', res.space);
+    await tell('a2', A, 'MEMBER AGAIN, LATER');
+    await tell('c1', C, 'ANOTHER MEMBER, LATER STILL');
+    res = await now();
+    ok('what members write afterwards does not take its place', res.space.about === 'by the admin\nin two lines', res.space);
+    ok('every description is an item with its words and the role its author had: member, owner, admin, member, member', eq(res.items.filter((i) => i.state === 'about').map((i) => [i.author, i.role, i.about.text]), [[A.did, 'member', 'BY A MEMBER'], [O.did, 'owner', 'by the owner'], [B.did, 'admin', 'by the admin\nin two lines'], [A.did, 'member', 'MEMBER AGAIN, LATER'], [C.did, 'member', 'ANOTHER MEMBER, LATER STILL']]));
+    // a person made an owner later: what they wrote BEFORE stays a member's, what they write after counts
+    await take(h, O, 'owner-add', { did: A.did });
+    res = await now();
+    ok('a person made an owner afterwards does not bring their old description to life', res.space.about === 'by the admin\nin two lines', res.space);
+    await tell('a3', A, 'by a member who is now an owner');
+    res = await now();
+    ok('...and one they write once they are an owner counts', res.space.about === 'by a member who is now an owner', res.space);
+    await tell('o2', O, '');
+    res = await now();
+    ok('an empty description by an owner takes it away: the answer is empty again, and the older ones do not come back', res.space.about === '', res.space);
+    await tell('o3', O, 'the owner again');
+    ok('...and a later one is shown', (await now()).space.about === 'the owner again');
+    // the rule on its own, with items made by hand
+    const I = (seq, role, text, state) => ({ state: state || 'about', seq, role: role, about: { text } });
+    ok('aboutText: the highest seq among owner and admin entries, whatever the order of the list', FD.aboutText([I(5, 'owner', 'five'), I(2, 'admin', 'two'), I(9, 'member', 'nine'), I(4, 'admin', 'four')]) === 'five');
+    ok('aboutText: nothing at all, only members, or other kinds of item give an empty answer', FD.aboutText([]) === '' && FD.aboutText([I(1, 'member', 'x')]) === '' && FD.aboutText([I(1, 'owner', 'x', 'open'), I(2, 'admin', 'x', 'chat')]) === '' && FD.aboutText([I(1, undefined, 'x')]) === '' && FD.aboutText([I(1, 'Owner', 'x')]) === '');
+    ok('aboutText: an empty entry that is the latest gives an empty answer', FD.aboutText([I(1, 'owner', 'one'), I(2, 'admin', '')]) === '');
+    // not shown anywhere a card is
+    const feed = FD.feedPage(res, PX, {}), chat = FD.chatPage(res, PX, {});
+    ok('no description is a row of the reel or of the chat, and the reel\'s note says nothing of them', feed.postcards.length === 0 && chat.postcards.length === 0 && !/description|about/i.test(feed.text || ''), [feed.postcards.length, chat.postcards.length, feed.text]);
+    ok('one card (cardOf) refuses a description in words that say it is not a postcard', /not a postcard/.test(FD.cardOf(res, PX, id.o1).error || ''), FD.cardOf(res, PX, id.o1));
+    await cardPost('card1', B, 'a real card among them');
+    res = await now();
+    ok('a card among the descriptions is still the reel\'s one row, the descriptions change no count', FD.feedPage(res, PX, {}).postcards.length === 1 && res.broken === 0 && res.waiting === 0 && FD.noteOf(res) === '', [FD.feedPage(res, PX, {}).postcards.length, res.broken, res.waiting, FD.noteOf(res)]);
+    ok('the space the world is handed holds the words and no DID, id or key', !/did:keo|"cx"/.test(JSON.stringify(res.space)) && typeof res.space.about === 'string' && !JSON.stringify(res.space).includes(cx));
+    ok('the feed page carries its own copy of the space: changing it changes nothing held', (() => { const pg = FD.feedPage(res, PX, {}); pg.space.about = 'changed'; return FD.feedPage(res, PX, {}).space.about === 'the owner again' && res.space.about === 'the owner again'; })());
+    // who began it: the reader's createdBy goes on the answer as a DID the shell turns into a name; the room and the public cases
+    ok('the answer carries who began the constellation, for the shell to ask the host for a name (the world is never handed it)', res.creator === O.did, res.creator);
+    // a device with no key: nothing can be read, so no description is known, and that is not a failure
+    const none = await FD.gather({ reader: (await readHost(h, 'attic')).reader, keys: { get: async () => null }, post: PX });
+    ok('a device that holds no key says an empty description and says the posts wait: it cannot tell which of them is one', none.space.about === "" && none.waiting === 9 && FD.noteOf(none).length > 0 && none.items.every((i) => i.state === 'wait'), [none.space, none.waiting]);
+    // a device that came later and holds only the second key sees descriptions under that key only
+    // a room has its own look: the description is not kept in one
+    const rm = newHost('attic-room');
+    await take(rm, O, 'genesis', { name: 'attic-room', host: HOST, policy: { join: 'invite', sealed: true }, parent: 'attic' });
+    const rm1 = await ep.makeEpoch({ space: rm.cx, epoch: 1, prev: null, reason: 'create', history: false, recipients: sealTo([O.did]) });
+    await take(rm, O, 'epoch', rm1.body, { copies: rm1.copies });
+    await take(rm, O, 'post', await PX.sealAbout(rm1.key, { space: rm.cx, epoch: 1, author: O.did }, { text: 'words in a room' }));
+    const rres = await FD.gather({ reader: (await readHost(rm, 'attic-room')).reader, keys: { get: async (sp, n) => (n === 1 ? new Uint8Array(rm1.key) : null) }, post: PX, viewer: O.did });
+    ok('a cluster (a room) keeps no description: its space has no such member, whatever its log holds', rres.space.room === true && rres.space.isPrivate === true && !('about' in rres.space), rres.space);
+    // not private: no description, no field
+    const pub = newHost('open-one');
+    await take(pub, O, 'genesis', { name: 'open-one', host: HOST, policy: { join: 'open' } });
+    const pres = await FD.gather({ reader: (await readHost(pub, 'open-one')).reader, keys: {}, post: PX, viewer: O.did });
+    ok('a constellation that is not private has no description member either, and still says who began it', !('about' in pres.space) && pres.creator === O.did, [pres.space, pres.creator]);
+  });
+
   // WHO IS IN (the members column of a room window): the log's own list of people, in the order a window draws them, and the list the world is handed.
   await section('who is in: the roster the log makes (owners, admins, members; a removal, a second owner, a refused add), and the list the world gets (names only where there are some)', async () => {
     const h = newHost('who-is-in');

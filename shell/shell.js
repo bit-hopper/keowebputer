@@ -1161,6 +1161,33 @@
         }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
       });
     },
+    // WHAT A PRIVATE CONSTELLATION SAYS ABOUT ITSELF (keo-cxwrite.js aboutSet): the description of the lounge's quick info panel, by an owner or an admin. The question is put EVERY time (no
+    // grant for a sign-in: a description is rare and public to the members), worded from what this page checked itself (the address as parsed, the words as they will be kept, or that they
+    // are taken away). The words are sealed with the group's key; the host sees that a post was made and its size. The world is given { address, id, seq }.
+    //   cx.aboutset { address, text } -> { address, id, seq }   (text '' takes the description away)
+    'cx.aboutset': function (a) {
+      a = a || {};
+      var p = window.keoCxView.parse(a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        var done = function () { if (window.keoCxFeed) window.keoCxFeed.forget(); };
+        return window.keoCxWrite.aboutSet({
+          address: p.address, text: a.text,
+          confirm: function (w) {
+            return window.keoConfirm.ask({
+              title: w.clearing ? 'Take away what ' + p.address + ' says about itself?' : 'Change what ' + p.address + ' says about itself?', did: s.did, label: s.label,
+              yes: w.clearing ? 'Take it away' : 'Change it', no: 'Cancel', safe: true,
+              text: 'Your webputer asked for this. If you did not just press ' + (w.clearing ? 'Save with nothing written' : 'Save') + ', press Cancel. ' +
+                (w.clearing ? 'keo takes away the description of ' + p.name + '. ' : 'keo sets the description of ' + p.name + ' to: "' + w.text + '". ') +
+                'It is sealed with the key only the members of ' + p.name + ' hold, so the other members will read it in the lounge\'s info panel, and the host ' + p.host + ' sees that you posted, when, and how long it is, and not what it says. ' +
+                'Anybody who joins later without being given the earlier key will not see it. ' +
+                'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
+            });
+          }
+        }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
+      });
+    },
     'prefs.get': function () { return window.keoWorlds.prefsGet(); },
     'prefs.set': function (a) { return window.keoWorlds.prefsSet({ key: a.key, value: a.value }); },
     // A link that leaves keo (keo-links.js): what the address says (nothing is fetched), then opening it in a new tab with no referrer. The world

@@ -94,7 +94,7 @@ const showPrivate = async (page, frame) => {
   await page.mouse.click(off.x + r.x + r.w / 2, off.y + r.y + r.h / 2);
   return true;
 };
-const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (function walk(m) { if (title) return; if (typeof m.textString === 'string' && m.textString.trim() === 'c/' + n) title = true; (m.submorphs || []).forEach(walk); })($world); return title && /Private\. Read on this device|public · \d+ members?/.test(document.body.innerText); }, name);
+const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (function walk(m) { if (title) return; if (typeof m.textString === 'string' && m.textString.trim() === 'c/' + n) title = true; (m.submorphs || []).forEach(walk); })($world); return title && /Private\. Read on this device|private · \d+ members?|public · \d+ members?/.test(document.body.innerText); }, name);
 
 (async () => {
   fs.mkdirSync(WORK, { recursive: true });
