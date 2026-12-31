@@ -86,6 +86,7 @@ module("lively.identity.RoomView")
     var JUMP_HIGHLIGHT = Color.rgba(79, 11, 67, 0.18); // flash fill for "jump to replied-to message"
     var DANGER = Color.rgb(242, 63, 66);
     var NOTE_RED = Color.rgb(255, 170, 170);   // a refusal's sentence on the purple members column (DANGER does not read there)
+    var MARK_AMBER = Color.rgb(238, 205, 140); // "left plaza" under a person's name: the border colour of the kernel's amber notices, which reads on the purple column (6.65:1 by the luminance formula)
     var ONLINE = Color.rgb(35, 165, 89);
 
     // Same accent-chrome fix DMChat.js/Wallet.js/PostCardMailbox.js/
@@ -3499,6 +3500,9 @@ module("lively.identity.RoomView")
         this._localMembersTick = 0;
         this._localMembersError = "";
         this._localOwner = { menu: "", sending: "", note: null };   // making somebody a co-owner: whose menu is open, who is being made one, what the last try said
+        this._localParent = "";        // for a cluster whose owner or admin is looking: the name of the constellation it belongs to (the shell says it with the people), else ""
+        this._localTakeable = false;   // whether the shell says this person, an admin, may make herself an owner now (every owner has left the constellation)
+        this._localTakeSt = { sending: false, note: null };           // taking the cluster over: whether the question is open, what the last try said
         this._localMenu = null;
         this._localMenuOff = null;
         var LI = lively.identity.localIdentity;
@@ -3521,7 +3525,9 @@ module("lively.identity.RoomView")
 
       // Who is in this cluster, read through the shell (cxMembers) and kept as `_participants`, the list the hosted window keeps from its live roster, so the column's heading and rows
       // are drawn from the same place. Each person is { did, handle (the name@host the host gave them, or else the short form of the identity: the same label their messages carry),
-      // role, you, named }. A failed read keeps the people shown before and says so in the column (`_localMembersError`); the next tick of the chat poll tries again.
+      // role, you, named, out }. `out` (an owner's or an admin's view of a cluster only) is a person who has left the constellation the cluster belongs to and is still on its list; with
+      // it the shell says that constellation's name (`parent`) and whether this person may take the cluster over (`takeover`). A failed read keeps the people shown before and says so in
+      // the column (`_localMembersError`); the next tick of the chat poll tries again.
       _localLoadMembers: function (thenDo) {
         var self = this, tick = ++this._localMembersTick, LI = lively.identity.localIdentity;
         LI.cxMembers(this._name, function (err, r) {
@@ -3532,9 +3538,14 @@ module("lively.identity.RoomView")
             self._localMembersError = "";
             self._participants = r.people.map(function (p) {
               var named = typeof p.name === "string" && p.name !== "";
-              return { did: p.did, handle: named ? p.name : LI.shortDid(p.did), role: p.role, you: p.you === true, named: named };
+              return { did: p.did, handle: named ? p.name : LI.shortDid(p.did), role: p.role, you: p.you === true, named: named, out: p.out === true };
             });
             self._localPeople = self._participants.length;
+            var wasTakeable = self._localTakeable;
+            self._localParent = typeof r.parent === "string" ? r.parent : "";
+            self._localTakeable = r.takeover === true && self._localParent !== "";
+            // a sentence of an earlier try (a refusal that said an owner was still there, say) does not stay under a notice that has come back
+            if (self._localTakeable && !wasTakeable) self._localTakeSt.note = null;
           }
           self._renderMembers();
           self._updateParticipantCount();
@@ -3552,7 +3563,11 @@ module("lively.identity.RoomView")
         // is `owner` for each, and "co-owner" is what the screens call it. The words under a row that has a glyph keep their room whether the glyph is drawn or not.
         var owners = this._participants.filter(function (q) { return q.role === "owner"; }).length;
         var iAmOwner = this._participants.some(function (q) { return q.you && q.role === "owner"; });
-        var MORE = 20, MORE_W = MORE + 2;
+        var MORE = 20, MORE_W = MORE + 2, take = this._localTakeSt, parentName = this._localParent;
+        // An admin who may take the cluster over (every owner has left the constellation it belongs to) sees an amber notice with a button at the top of the column, and under it what the
+        // last try said; the people follow. While the question is open the notice stays, with a grey button, even if a reading meanwhile says it no longer applies.
+        if (this._localTakeable || take.sending) y = this._localTakeoverNotice(y, owners);
+        y = this._localDrawNote(take.note, y);
         this._participants.forEach(function (p) {
           var eligible = iAmOwner && !p.you && p.role !== "owner", sendingThis = st.sending === p.did;
           var row = noDrag(new lively.morphic.Box(lively.rect(8, y, MEMBERS_W - 16, 40)));
@@ -3576,7 +3591,10 @@ module("lively.identity.RoomView")
           av.eventsAreIgnored = true;
           row.addMorph(av);
 
-          var role = sendingThis ? "Making co-owner\u2026" : p.role === "owner" ? (owners >= 2 ? "Co-owner" : "Owner") : p.role === "admin" ? "Admin" : "";
+          var word = sendingThis ? "Making co-owner\u2026" : p.role === "owner" ? (owners >= 2 ? "Co-owner" : "Owner") : p.role === "admin" ? "Admin" : "";
+          // a person who has left the constellation the cluster belongs to (only an owner or an admin is told) is marked in amber after the role word, or alone for a member
+          var mark = !sendingThis && p.out === true && parentName ? (word ? "left " : "Left ") + parentName : "";
+          var role = word || mark;
           var textW = MEMBERS_W - 16 - AVATAR_MEMBER - 16 - (eligible ? MORE_W : 0);
           var nameM = noDrag(lively.morphic.Text.makeLabel(
             fitMemberText(self._atName(p.handle), p.you ? " (you)" : "", textW - 12),      // the label's text area is 8 px narrower than its box (measured: 172 of 180)
@@ -3587,11 +3605,26 @@ module("lively.identity.RoomView")
           nameM.setPosition(lively.pt(8 + AVATAR_MEMBER + 8, role ? 2 : 9));
           row.addMorph(nameM);
           if (role) {
-            var roleM = noDrag(lively.morphic.Text.makeLabel(role, { fontSize: 11, textColor: TEXT_FAINT, fixedWidth: true, fixedHeight: true, fontStyle: sendingThis ? "italic" : "normal" }));
-            roleM.eventsAreIgnored = true;
-            roleM.setExtent(lively.pt(textW, 15));
-            roleM.setPosition(lively.pt(8 + AVATAR_MEMBER + 8, 22));
-            row.addMorph(roleM);
+            // the second line: the role word in the column's muted colour and, after " · ", the mark in amber (the colour of the kernel's amber notices' border), as two labels side by
+            // side because one label has one colour; the mark is cut with an ellipsis where it would run past the row (or under a glyph)
+            var ROLE_PX = 11 * 4 / 3, lead = mark ? (word ? word + " \u00b7 " : "") : word;
+            var leadW = mark && lead ? Math.ceil(measureLabelPx(lead, ROLE_PX, false)) : 0;
+            if (lead) {
+              var roleOpts = { fontSize: 11, textColor: TEXT_FAINT, fixedWidth: true, fixedHeight: true, fontStyle: sendingThis ? "italic" : "normal" };
+              if (mark) roleOpts.whiteSpaceHandling = "pre";      // the " · " after the word keeps its trailing space, so the mark can start where the word's width says
+              var roleM = noDrag(lively.morphic.Text.makeLabel(lead, roleOpts));
+              roleM.eventsAreIgnored = true;
+              roleM.setExtent(lively.pt(mark ? leadW + 12 : textW, 18));
+              roleM.setPosition(lively.pt(8 + AVATAR_MEMBER + 8, 22));
+              row.addMorph(roleM);
+            }
+            if (mark) {
+              var markM = noDrag(lively.morphic.Text.makeLabel(fitLabelPx(mark, "", textW - leadW - 10, ROLE_PX, false), { fontSize: 11, textColor: MARK_AMBER, fixedWidth: true, fixedHeight: true, whiteSpaceHandling: "pre" }));
+              markM.eventsAreIgnored = true;
+              markM.setExtent(lively.pt(textW - leadW, 18));
+              markM.setPosition(lively.pt(8 + AVATAR_MEMBER + 8 + leadW, 22));
+              row.addMorph(markM);
+            }
           }
           // The glyph is a SIBLING of the row, added after it: mouse dispatch is capture-first, so a glyph inside the row would lose its press to the row's own (which copies the
           // identity). It lies in the same box, so it scrolls with the rows.
@@ -3603,19 +3636,8 @@ module("lively.identity.RoomView")
           y += 44;
         });
 
-        // what the last try at making a co-owner said, under the rows: the shell's own sentence, in the soft colour for a "No" and in a light red for a refusal (the plain red does
-        // not read on this purple)
-        if (st.note && st.note.text) {
-          // A plain Text (not a label: a label does not wrap), as the lounge's note is; the lines are counted from the measured width with a margin, and the box is made that tall.
-          var NOTE_PX = 11 * 4 / 3, NOTE_LINE = 20, lineW = MEMBERS_W - 40;
-          var lines = Math.max(1, Math.ceil(measureLabelPx(st.note.text, NOTE_PX, false) * 1.08 / lineW));
-          var said = new lively.morphic.Text(lively.rect(16, y + 4, MEMBERS_W - 28, lines * NOTE_LINE + 6), st.note.text);
-          said.applyStyle({ allowInput: false, selectable: false, fontSize: 11, textColor: st.note.tone === "red" ? NOTE_RED : TEXT_FAINT, fill: Color.rgba(0, 0, 0, 0), borderWidth: 0 });
-          said.eventsAreIgnored = true;
-          noDrag(said);
-          this._membersBox.addMorph(said);
-          y += lines * NOTE_LINE + 10;
-        }
+        // what the last try at making a co-owner said, under the rows
+        y = this._localDrawNote(st.note, y);
 
         // what the column says when it has no rows: the read failed (and nothing was shown before), or the log lists nobody
         var empty = this._localMembersError && !this._participants.length ? this._localMembersError : (!this._participants.length ? "Nobody is listed." : "");
@@ -3628,6 +3650,119 @@ module("lively.identity.RoomView")
           note.setPosition(lively.pt(16, y + (this._participants.length ? 4 : 0)));
           this._membersBox.addMorph(note);
         }
+      },
+
+      // A sentence of the shell's at the place `y` of the column (a try at making a co-owner or at taking the cluster over): the shell's own words, in the soft colour for a "No" and in
+      // a light red for a refusal (the plain red does not read on this purple). Returns the `y` below it. A plain Text (not a label: a label does not wrap), as the lounge's note is; the
+      // lines are counted from the measured width with a margin, and the box is made that tall.
+      _localDrawNote: function (note, y) {
+        if (!note || !note.text) return y;
+        var NOTE_PX = 11 * 4 / 3, NOTE_LINE = 20, lineW = MEMBERS_W - 40;
+        var lines = Math.max(1, Math.ceil(measureLabelPx(note.text, NOTE_PX, false) * 1.08 / lineW));
+        var said = new lively.morphic.Text(lively.rect(16, y + 4, MEMBERS_W - 28, lines * NOTE_LINE + 6), note.text);
+        said.applyStyle({ allowInput: false, selectable: false, fontSize: 11, textColor: note.tone === "red" ? NOTE_RED : TEXT_FAINT, fill: Color.rgba(0, 0, 0, 0), borderWidth: 0 });
+        said.eventsAreIgnored = true;
+        noDrag(said);
+        this._membersBox.addMorph(said);
+        return y + lines * NOTE_LINE + 10;
+      },
+
+      // ─── an admin taking the cluster over, from the column ──────────────────────────────────────────────────────────────────────
+      // When every owner of a cluster has left the constellation it belongs to, nobody who owns it can act in it, and an admin who is still in that constellation may make HERSELF an
+      // owner. The shell says when (cxMembers' `takeover`); this draws a notice at the top of the column in the look of the kernel's amber notices (MenuBarEntry showLeftToast: the
+      // fill, the border, the title and the text), with the kernel's green button, and asks the shell (cxTakeover) when it is pressed. The shell refuses in words what it can before it
+      // asks anything, puts its own question, and sends one signed event only after a "Yes". The notice goes when the reading says it no longer applies (she is an owner then).
+      // Returns the `y` below the notice, where the sentence of the last try and then the people follow.
+      _localTakeoverNotice: function (y, owners) {
+        var self = this, take = this._localTakeSt, parent = this._localParent;
+        var m = /\/c\/([^/]+)$/.exec(String(this._name)), cname = m ? m[1] : String(this._name);
+        var W = MEMBERS_W - 16, INNER = W - 24 - 4, TITLE_PX = 11 * 4 / 3, TEXT_PX = 10 * 4 / 3, LINE = 17, TITLE_H = 18, BTN_H = 26, BTN_PX = 12.5 * 4 / 3;
+        var title = fitLabelPx((owners === 1 ? "The owner has left " : "Every owner has left ") + parent, "", INNER, TITLE_PX, true);
+        // The sentence is broken into lines HERE, from measured widths, and drawn with the line breaks in it, so the box is exactly as tall as its words and no word runs past the edge.
+        var words = ("Nobody who owns " + fitLabelPx(cname, "", Math.floor(INNER * 0.6), TEXT_PX, false) + " can act in it now. You are an admin, so you can make yourself an owner.").split(" "), lines = [], cur = "";
+        words.forEach(function (w) {
+          var tryLine = cur ? cur + " " + w : w;
+          if (cur && measureLabelPx(tryLine, TEXT_PX, false) > INNER) { lines.push(cur); cur = w; } else cur = tryLine;
+        });
+        if (cur) lines.push(cur);
+        var H = 10 + TITLE_H + 5 + lines.length * LINE + 9 + BTN_H + 12 + 2;
+        var box = noDrag(new lively.morphic.Box(lively.rect(8, y, W, H)));
+        box.applyStyle({ fill: Color.rgb(255, 247, 230), borderWidth: 1, borderColor: Color.rgb(238, 205, 140), borderRadius: 12 });
+        this._membersBox.addMorph(box);
+        box.renderContext().shapeNode.setAttribute("data-room-takeover-notice", "1");
+
+        var tt = noDrag(lively.morphic.Text.makeLabel(title, { fontSize: 11, fontWeight: "700", textColor: Color.rgb(30, 30, 30), fixedWidth: true, fixedHeight: true }));
+        tt.eventsAreIgnored = true;
+        tt.setExtent(lively.pt(INNER + 8, TITLE_H + 4));
+        tt.setPosition(lively.pt(8, 8));
+        box.addMorph(tt);
+        var tx = noDrag(lively.morphic.Text.makeLabel(lines.join("\n"), { fontSize: 10, textColor: Color.rgb(90, 90, 98), fixedWidth: true, fixedHeight: true, whiteSpaceHandling: "pre" }));
+        tx.eventsAreIgnored = true;
+        tx.setExtent(lively.pt(INNER + 8, lines.length * LINE + 4));
+        tx.setPosition(lively.pt(8, 10 + TITLE_H + 3));
+        box.addMorph(tx);
+
+        // the button: the kernel's primary green with white words (the "Join call" pill of this window's header), grey and "Taking over…" while the shell's question is open
+        var text = take.sending ? "Taking over\u2026" : "Take over";
+        var bw = Math.ceil(measureLabelPx(text, BTN_PX, true)) + 32;
+        var btn = noDrag(new lively.morphic.Box(lively.rect(W - 12 - 2 - bw, H - 12 - 2 - BTN_H, bw, BTN_H)));
+        btn.applyStyle({ fill: take.sending ? Color.rgb(150, 150, 156) : Color.rgb(47, 158, 91), borderWidth: 0, borderRadius: BTN_H / 2 });
+        btn.handStyle = take.sending ? "default" : "pointer";
+        box.addMorph(btn);
+        var label = lively.morphic.Text.makeLabel(text, { fontSize: 12.5, fontWeight: "700", textColor: Color.white, fixedWidth: true, fixedHeight: true });
+        label.setExtent(lively.pt(bw, 22));
+        label.setPosition(lively.pt(0, 2.3));
+        label.applyStyle({ align: "center", borderWidth: 0 });
+        label.eventsAreIgnored = true;
+        btn.addMorph(label);
+        btn.toolTip = "Make yourself an owner of this cluster: " + (owners === 1 ? "its owner has" : "every owner has") + " left " + parent;
+        var node = btn.renderContext().shapeNode;
+        node.setAttribute("data-room-takeover", "1");
+        node.setAttribute("role", "button");
+        node.setAttribute("aria-label", "Take over " + cname);
+        if (!take.sending) {
+          // acts on a release that follows a press on the button itself
+          btn.onMouseDown = function (evt) { btn._pressed = true; evt.stop(); return true; };
+          btn.onMouseUp = function (evt) {
+            var was = btn._pressed === true;
+            btn._pressed = false;
+            evt.stop();
+            if (was) self._localTakeOver();
+            return true;
+          };
+        }
+        return y + H + 8;
+      },
+
+      // Asks the shell to make the person an owner of this cluster. While its question is open the button says so and presses do nothing; a "No" is said under the notice in the soft
+      // colour, a refusal in light red, and nothing changes (after a refusal the list is read again, because the shell's refusal comes from a fresh reading of the host, and the one the
+      // notice was drawn from may be old); after a "Yes" the notice goes, the row says the person is an owner at once, a green sentence says so, and the list is read again.
+      _localTakeOver: function () {
+        var self = this, take = this._localTakeSt, LI = lively.identity.localIdentity;
+        if (take.sending || !this._membersBox) return;
+        take.sending = true;
+        take.note = null;
+        this._localOwner.note = null;
+        this._renderMembers();
+        LI.cxTakeover(this._name, function (err) {
+          if (self._roomLeft || !self._membersBox) return;       // the window was closed meanwhile
+          take.sending = false;
+          if (err) {
+            var say = (err && err.message) || "You could not be made an owner.";
+            var no = /^Not done:/.test(say);
+            take.note = { text: say, tone: no ? "grey" : "red" };
+            self._renderMembers();
+            if (!no) self._localLoadMembers();
+            return;
+          }
+          take.note = null;
+          self._localTakeable = false;
+          self._participants.forEach(function (q) { if (q.you) q.role = "owner"; });
+          var m = /\/c\/([^/]+)$/.exec(String(self._name)), said = "You are now an owner of " + (m ? m[1] : self._name) + ".";
+          $world.setStatusMessage(said, Color.green, 3, null, { extent: lively.pt(Math.min(560, Math.max(280, 24 + Math.ceil(said.length * 8.5))), 68) });
+          self._renderMembers();
+          self._localLoadMembers();
+        });
       },
 
       // ─── an owner making a co-owner, from the column ────────────────────────────────────────────────────────────────────────────
@@ -3768,6 +3903,7 @@ module("lively.identity.RoomView")
         this._localCloseMenu();
         st.sending = did;
         st.note = null;
+        this._localTakeSt.note = null;
         this._renderMembers();
         LI.cxOwner(this._name, did, function (err, r) {
           if (self._roomLeft || !self._membersBox) return;       // the window was closed meanwhile

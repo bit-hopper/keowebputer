@@ -608,6 +608,12 @@ module("lively.identity.LocalIdentity")
       // the key changes. The answer is { address, name } (`name` is what the host calls the person, or "").
       //   cxOwner(address, did) -> { address, name }
       cxOwner: function cxOwner(address, did, thenDo) { this._run("cx.owner", { address: address, did: did }, CEREMONY_TIMEOUT_MS, thenDo); },
+      // An ADMIN of a cluster whose every owner has left the constellation it belongs to makes HERSELF an owner, so that somebody who can act is there again. Same kind of call as
+      // cxOwner: the shell refuses in words what it can before it asks anything (not a cluster, not an admin, already an owner, still in the constellation herself no more, an owner
+      // still in it, the most owners), puts its own question, and sends one signed event only after a "Yes"; a "No" or a refusal is an error whose message is a sentence. Nothing about
+      // the key changes. The answer is { address }. Whether to offer it is cxMembers' `takeover`; the shell checks again.
+      //   cxTakeover(address) -> { address }
+      cxTakeover: function cxTakeover(address, thenDo) { this._run("cx.takeover", { address: address }, CEREMONY_TIMEOUT_MS, thenDo); },
       // Writing a postcard into a private constellation on the person's list (shell/keo-cxwrite.js post). The card is { v: 1, kind: "postcard", title, doc }
       // (plus replyTo: { id } for a reply). The shell checks it, puts a question to the person (drawn by the shell), and only after
       // a "yes" seals it under the group key held on this device and sends it, so the ceremony's timeout applies. A refusal or a "No" comes back as an error
@@ -630,7 +636,10 @@ module("lively.identity.LocalIdentity")
       // WHO IS IN a constellation or a room, from its log (shell/keo-cxfeed.js members): the people the log lists, owners first, then admins, then members in the order they came in.
       // Plain reads, no question. `name` is the name@host the constellation's host gave that person, checked by the shell; a person with none has no `name` and is shown by
       // shortDid(did). `you` is whether the person is the one at the screen. The DIDs are public in the log (they are on every post too).
-      //   cxMembers(address) -> { address, people: [{ did, role: "owner" | "admin" | "member", you, name? }], total }
+      // For an owner or an admin of a CLUSTER the answer also carries `parent` (the name of the constellation the cluster belongs to), `out: true` on each person who has left that
+      // constellation and is still on the cluster's list, and `takeover` (true only for an ADMIN who is still in the parent while every owner has left it: she may make herself an
+      // owner, cxTakeover). They are left out when the parent could not be read, and for anybody else.
+      //   cxMembers(address) -> { address, people: [{ did, role: "owner" | "admin" | "member", you, name?, out? }], total, parent?, takeover? }
       cxMembers: function cxMembers(address, thenDo) { this._run("cx.members", { address: address }, 90000, thenDo); },
       // A LINE OF CHAT in a room (shell/keo-cxwrite.js speak). You send WORDS, never a card: the shell makes a plain-text card of them (a paragraph for each line, at most 2000 characters and 40
       // lines), `replyTo` is the id of the post answered (a row's objId). The shell refuses in words what it can (not a member, a room that keeps no chat, an archived room, a key due or not
