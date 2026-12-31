@@ -15,7 +15,7 @@
 // Usage: node tests/keo-cxcall-test.js [<path of a keo-cxcall.js to test, default the repository's>]   (the single-breakage run points it at a changed copy)
 const path = require('path');
 const FILE = process.argv[2] ? path.resolve(process.argv[2]) : path.join(__dirname, '..', 'shell', 'keo-cxcall.js');
-const { make } = require(FILE);
+const { make, stageList, speakerOf, SIMULCAST, NO_CAMERA, CAMERA_REFUSED } = require(FILE);
 
 let passed = 0, failed = 0, phase = 'start';
 function check(name, ok, detail) { if (ok) passed++; else failed++; console.log((ok ? 'PASS ' : 'FAIL ') + '[' + phase + '] ' + name + (detail !== undefined && !ok ? '  -> ' + JSON.stringify(detail).slice(0, 600) : '')); }
@@ -51,7 +51,7 @@ function rig(over) {
     worker: () => { const w = { ended: 0, terminate() { this.ended++; } }; r.workers.push(w); return w; },
     play: () => () => {},
     busy: () => null,
-    paint: (c) => { r.painted.push(c.state); }
+    paint: (c) => { r.painted.push(c.state); r.c = c; }      // r.c: the call the page would be handed to draw (phase R reads the pictures and the order from it)
   };
   Object.assign(d, typeof over === 'function' ? over(r) : over || {});
   r.d = d; r.logic = make(d);
@@ -437,6 +437,263 @@ const whyOf = (r) => { const s = r.logic.state(); return s && s.why; };
   hold.res();
   const two = await pair, won = two.filter((x) => x.status === 'fulfilled'), lost = two.filter((x) => x.status === 'rejected');
   check('two requests that are both waiting for the key at the same moment still make ONE call: the second is refused in words', won.length === 1 && lost.length === 1 && /already in a call/.test(lost[0].reason.message), two.map((x) => x.status));
+
+  // ---- VIDEO (phase R): the camera and the pictures, every outside thing a stand-in ---------------------------------------------------------------------
+  // What it shows: a cluster with video is joined with sound only and the camera is asked for only after the person's own press; the preview sends nothing; the green button sends
+  // the picture as three layers lowest first; "Not now", "Camera off" and the world's lowering let the camera go at once; the camera is let go on EVERY way a call ends and also
+  // when it is granted or sent AFTER the call ended; a refusal, a missing camera, a camera in use and a relay that takes no video are each said in words and leave the call going;
+  // the camera stopping by itself is noticed; the pictures of others are held from the relay client's flow events and dropped when they stop or when the person leaves; who is
+  // speaking and who is pinned decide the order; the world is told a yes or no for the person's own camera and never a track.
+  // NOT shown: the real relay client, a real camera, anything drawn.
+  phase = 'R';
+  function camStream(r) {
+    const t = { kind: 'video', readyState: 'live', enabled: true, listeners: [], stopped: 0,
+      stop() { this.readyState = 'ended'; this.stopped++; },
+      addEventListener(ev, f) { if (ev === 'ended') this.listeners.push(f); },
+      unplug() { this.readyState = 'ended'; this.listeners.forEach((f) => f()); } };
+    const s = { tracks: [t], getTracks() { return this.tracks; }, getVideoTracks() { return this.tracks; } };
+    r.camStreams.push(s); return s;
+  }
+  function vrig(over, flags) {
+    flags = flags || {};
+    return rig(function (r) {
+      r.camStreams = []; r.cams = 0; r.sent = []; r.stopped = []; r.follows = []; r.events = []; r.sendGate = null; r.sendFail = null; r.ticketVideo = flags.ticketVideo;
+      const base = {
+        read: async () => {
+          r.reads++; await tick();
+          return { reader: { info: () => ({ cx: 'cx1', members: { 'did:keo:me': { role: 'member' } }, policy: { sealed: true }, epoch: { n: 2 }, parent: 'plaza', room: { voice: true, video: flags.clusterVideo !== false } }), plan: () => ({ due: false }) }, names: null };
+        },
+        join: async (o) => {
+          r.joins++;
+          const call = { hello: { peer: 'p1', room: { video: r.ticketVideo !== false, lastN: { audio: 3, video: 4 } } }, state: { peers: new Map([['p1', { peer: 'p1', did: 'did:keo:me' }]]), speakers: [] }, handlers: {}, left: 0,      // the relay lists the person among the peers, as its hello does
+            on(t, f) { this.handlers[t] = f; },
+            send: async (o2) => { r.sent.push(o2); if (r.sendGate) await r.sendGate.p; if (r.sendFail) throw r.sendFail; return {}; },
+            stopSending: async (k) => { r.stopped.push(k); },
+            follow(o2) { const f = { kinds: o2.kinds, handlers: {}, pins: [], stopped: 0, on(t, fn) { this.handlers[t] = fn; }, pin(p) { this.pins.push(p); return Promise.resolve(); }, stop() { this.stopped++; } }; r.follows.push(f); return f; },
+            leave: async function () { call.left++; } };
+          r.calls.push(call); return call;
+        }
+      };
+      if (flags.noCam !== true) base.cam = async () => { r.cams++; return camStream(r); };
+      return Object.assign(base, typeof over === 'function' ? over(r) : over || {});
+    });
+  }
+  async function vjoin(r) {
+    await r.logic.start({ address: 'x' });
+    r.logic.onEvent((v) => r.events.push(v));
+    await r.logic.act('join');
+    return r.calls[0];
+  }
+  const cOf = (x) => x.c;
+  async function dropPeer(r, id) { r.calls[0].state.peers.delete(id); r.calls[0].handlers['peer-left']({ peer: id }); await tick(); await tick(); await tick(); }
+  async function addPeer(r, id, did) { const call = r.calls[0]; call.state.peers.set(id, { peer: id, did: did }); call.handlers['peer-joined']({ peer: id }); await tick(); await tick(); await tick(); }
+  const camLive = (r) => r.camStreams.some((s) => s.tracks.some((t) => t.readyState !== 'ended'));
+  const flow = (r, o) => r.follows[0].handlers.flow(Object.assign({ kind: 'video', flowing: true, full: false }, o));
+
+  // the join, the view and the first press
+  let v = vrig();
+  let call = await vjoin(v);
+  check('a cluster with video is joined with SOUND ONLY: the camera is not asked for and only the audio is sent', stateOf(v) === 'active' && v.cams === 0 && v.sent.length === 1 && !v.sent[0].video && !!v.sent[0].audio, [v.cams, v.sent.length]);
+  check('and pictures are taken from the relay too (follow asks for audio and video)', eq(v.follows[0].kinds, ['audio', 'video']), v.follows[0].kinds);
+  check('the world is told the call has video and that the camera is off: a yes or no', v.logic.state().video === true && v.logic.state().cam === false, v.logic.state());
+  r = rig(); await r.logic.start({ address: 'x' }); await r.logic.act('join');
+  check('a constellation that is not a room has no video: its view is the one it always had, no video or cam member', !('video' in r.logic.state()) && !('cam' in r.logic.state()), r.logic.state());
+  await r.logic.act('pin', 'p1'); await r.logic.act('camera');
+  check('and in such a call a press for the camera or a pin does nothing: only the microphone was ever captured', r.streams.length === 1 && stateOf(r) === 'active', [r.streams.length]);
+  const noCamDep = vrig(null, { noCam: true }); await vjoin(noCamDep); await noCamDep.logic.act('camera');
+  check('a page with no way to ask for a camera offers no video even for a cluster that has it, and takes sound only', !('video' in noCamDep.logic.state()) && eq(noCamDep.follows[0].kinds, ['audio']), noCamDep.logic.state());
+  const noVid = vrig(null, { clusterVideo: false }); await vjoin(noVid); await noVid.logic.act('camera');
+  check('a cluster whose owner did not switch video on offers none, never asks for a camera and takes sound only', noVid.cams === 0 && !('video' in noVid.logic.state()) && eq(noVid.follows[0].kinds, ['audio']), [noVid.cams, noVid.follows[0].kinds]);
+  const nvP = noVid.painted.length; flow(noVid, { peer: 'p2', producer: 'zz', track: { id: 'zz' } });
+  check('a picture the relay should not send to a sound-only call is not held and does not redraw the page', cOf(noVid).tiles.size === 0 && noVid.painted.length === nvP, [cOf(noVid).tiles.size, noVid.painted.length - nvP]);
+  const tk = vrig(null, { ticketVideo: false }); await vjoin(tk); await tk.logic.act('camera');
+  check('a relay that says the ticket carries no video ends the offer: no camera is asked for, no picture is taken, only sound', tk.cams === 0 && !('video' in tk.logic.state()) && eq(tk.follows[0].kinds, ['audio']), [tk.cams, tk.follows[0].kinds]);
+  const askBefore = vrig(); await askBefore.logic.start({ address: 'x' }); await askBefore.logic.act('camera');
+  check('"Camera on" pressed before the call is joined does nothing and asks for no camera', askBefore.cams === 0 && stateOf(askBefore) === 'asking', [askBefore.cams, stateOf(askBefore)]);
+
+  // the preview: for the person alone, nothing sent
+  await v.logic.act('camera');
+  check('"Camera on" turns the camera on for the person alone: one capture, nothing sent, the camera live', v.cams === 1 && v.sent.length === 1 && camLive(v) && v.logic.state().cam === false, [v.cams, v.sent.length]);
+  check('the state is a preview and the camera stream is held by the module only', v.camStreams.length === 1, v.camStreams.length);
+  await v.logic.act('camera');
+  check('a second press while the preview is up does not capture again', v.cams === 1, v.cams);
+  await v.logic.act('camera-no');
+  check('"Not now" lets the camera go at once and sends nothing', !camLive(v) && v.sent.length === 1 && v.stopped.length === 0 && v.logic.state().cam === false, [camLive(v), v.sent.length, v.stopped]);
+  await v.logic.act('camera'); await v.logic.act('camera-yes');
+  const vid = v.sent[1];
+  check('the green button sends the picture: one video track, three layers lowest first (4, 2, 1), the audio not sent again', v.sent.length === 2 && !!vid.video && !vid.audio && eq(vid.simulcast.map((l) => l.rid + ':' + l.scaleResolutionDownBy), ['r0:4', 'r1:2', 'r2:1']) && eq(vid.simulcast, SIMULCAST), [v.sent.length, vid && vid.simulcast]);
+  check('the first picture is started at a high bitrate so that it is not blurred at first', !!vid.codecOptions && vid.codecOptions.videoGoogleStartBitrate === 2400, vid.codecOptions);
+  check('the track sent is the camera\'s own and the world is told the camera is on',vid.video === v.camStreams[1].tracks[0] && v.logic.state().cam === true, v.logic.state());
+  check('nothing the world is told holds a track, a stream or a picture: the view has exactly its eight members', !/track|stream|MediaStream|producer/i.test(JSON.stringify(v.logic.state())) && eq(Object.keys(JSON.parse(JSON.stringify(v.logic.state()))).sort(), ['address', 'cam', 'mic', 'names', 'people', 'state', 'type', 'video']), Object.keys(v.logic.state()));
+  await v.logic.act('camera-yes');
+  check('the green button pressed again sends nothing more', v.sent.length === 2, v.sent.length);
+  await v.logic.act('camera-off');
+  check('"Camera off" lets the camera go at once and closes the picture at the relay once', !camLive(v) && eq(v.stopped, ['video']) && v.logic.state().cam === false, [camLive(v), v.stopped]);
+  await v.logic.act('camera'); await v.logic.act('camera-yes');
+  check('the camera can be turned on again: a new capture and a new picture', v.cams === 3 && v.sent.length === 3 && v.logic.state().cam === true, [v.cams, v.sent.length]);
+
+  // the world can only lower
+  let lo = null, loErr = null; try { lo = v.logic.lower({ what: 'cam' }); } catch (e) { loErr = e.message; }
+  check('the world may turn the camera OFF (it is let go and the answer says so)', !!lo && lo.cam === false && !camLive(v) && v.stopped.length === 2, [lo, loErr, v.stopped]);
+  let refused = null; try { v.logic.lower({ what: 'camera-on' }); } catch (e) { refused = e.message; }
+  check('the world has no word that turns it on, and is told so in words', /may only turn the microphone or the camera off/.test(refused || '') && v.cams === 3, refused);
+  // a list of the words a page might try (not a proof that no other word works): none may ask the browser for a camera, and the answer to each is a refusal in words
+  const tried = [];
+  for (const w of ['camera', 'cam-on', 'camon', 'cam_on', 'video', 'on', 'camera-yes', 'unmute', 'CAM', ' cam']) { let m = null; try { v.logic.lower({ what: w }); } catch (e) { m = e.message; } tried.push(m && /may only turn/.test(m)); }
+  let withOn = null; try { withOn = v.logic.lower({ what: 'cam', on: true }); } catch (e) { withOn = null; }
+  check('no other word raises the camera either: ten words refused in words, and "cam" with on: true still only lowers', tried.every(Boolean) && v.cams === 3 && !camLive(v) && !!withOn && withOn.cam === false, [tried, v.cams]);
+  const mic = v.logic.lower({ what: 'mic' });
+  check('the world may still mute the microphone in a call with video', mic.mic === false, mic);
+  let nov = null; try { noVid.logic.lower({ what: 'cam' }); } catch (e) { nov = e.message; }
+  check('in a call without video the old sentence stands', nov === 'The world may only turn the microphone off.', nov);
+
+  // a second press while the browser is asking
+  const g1 = gate();
+  r = vrig({ cam: async () => { r.cams++; return g1.p; } }); await vjoin(r);
+  const p1 = r.logic.act('camera'); const p2 = r.logic.act('camera'); await tick();
+  check('two presses while the browser asks for the camera ask once', r.cams === 1, r.cams);
+  g1.res(camStream(r)); await p1; await p2;
+  check('and the one answer makes one preview', r.camStreams.length === 1 && camLive(r), r.camStreams.length);
+
+  // every way a call ends lets the camera go
+  async function endsWith(label, setup, end) {
+    const x = vrig(); await vjoin(x);
+    await setup(x);
+    check(label + ': the camera is live before the call ends (control)', camLive(x), x.camStreams.length);
+    await end(x); await tick(); await tick();
+    // after a reset there is no call to ask about (state() is null): the camera is what is checked, and the call object the page was last given says it ended
+    check(label + ': the camera is let go and the call is over', !camLive(x) && x.c.state === 'ended' && x.c.cam === 'off', [camLive(x), x.c.state, x.c.cam]);
+    return x;
+  }
+  const sendOn = async (x) => { await x.logic.act('camera'); await x.logic.act('camera-yes'); };
+  const previewOn = async (x) => { await x.logic.act('camera'); };
+  await endsWith('Leave with the camera on', sendOn, (x) => x.logic.act('hang'));
+  await endsWith('Leave while only the preview is up', previewOn, (x) => x.logic.act('hang'));
+  await endsWith('the relay ends the call', sendOn, async (x) => x.calls[0].handlers.closed({ reason: 'relay-stopping' }));
+  await endsWith('the relay says the person was removed', sendOn, async (x) => x.calls[0].handlers.closed({ reason: 'removed' }));
+  await endsWith('the connection is lost', sendOn, async (x) => x.calls[0].handlers.lost({ reason: 'broke' }));
+  await endsWith('the session ends', sendOn, async (x) => x.logic.reset());
+  await endsWith('the world ends the call', sendOn, async (x) => x.logic.end());
+  await endsWith('the preview is up and the session ends', previewOn, async (x) => x.logic.reset());
+
+  // a camera granted AFTER the call ended, and a send that is still going when it ends
+  const g2 = gate();
+  r = vrig({ cam: async () => { r.cams++; return g2.p; } }); await vjoin(r);
+  const pending = r.logic.act('camera'); await tick();
+  await r.logic.act('hang');
+  const lateStream = camStream(r); g2.res(lateStream); await pending; await tick();
+  check('a camera the browser grants AFTER Leave is let go at once and nothing is sent', lateStream.tracks[0].readyState === 'ended' && r.sent.length === 1 && stateOf(r) === 'ended', [lateStream.tracks[0].readyState, r.sent.length]);
+  r = vrig(); await vjoin(r); r.sendGate = gate();
+  await r.logic.act('camera');
+  const sending = r.logic.act('camera-yes'); await tick();
+  check('while the relay is being asked to take the picture the camera is live and the panel is busy', camLive(r), camLive(r));
+  await r.logic.act('hang'); r.sendGate.res(); await sending; await tick();
+  check('Leave in that moment lets the camera go, and the picture that arrives late is not kept as "on"', !camLive(r) && r.logic.state().cam === false, [camLive(r), r.logic.state()]);
+  r = vrig(); await vjoin(r); r.sendGate = gate();
+  await r.logic.act('camera');
+  const sending2 = r.logic.act('camera-yes'); await tick();
+  await r.logic.act('camera-no'); r.sendGate.res(); await sending2; await tick();
+  check('"Not now" while the picture is being opened lets the camera go and closes the picture the relay just opened', !camLive(r) && eq(r.stopped, ['video']) && r.logic.state().cam === false && stateOf(r) === 'active', [camLive(r), r.stopped, r.logic.state()]);
+
+  // a camera that cannot be had, said in words, the call goes on
+  async function camFails(err) { const x = vrig({ cam: async () => { throw err; } }); await vjoin(x); await x.logic.act('camera'); return x; }
+  let f = await camFails(Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }));
+  check('a camera the browser refuses leaves the person in the call with sound, the state "denied" and the shell\'s own words (not the browser\'s)', stateOf(f) === 'active' && f.sent.length === 1 && f.logic.state().mic === true && cOf(f).cam === 'denied' && cOf(f).camNote === CAMERA_REFUSED && !/Permission denied/.test(cOf(f).camNote), [stateOf(f), cOf(f).cam, cOf(f).camNote]);
+  f = await camFails(Object.assign(new Error('Requested device not found'), { name: 'NotFoundError' }));
+  check('a device with no camera: the state "none", the words say so and the call goes on', stateOf(f) === 'active' && cOf(f).cam === 'none' && cOf(f).camNote === NO_CAMERA && /no camera/.test(NO_CAMERA), [stateOf(f), cOf(f).cam]);
+  f = await camFails(Object.assign(new Error('Could not start video source'), { name: 'NotReadableError' }));
+  check('a camera another program holds is said in the shell\'s words (not "Could not start video source") and the call goes on', stateOf(f) === 'active' && cOf(f).cam === 'off' && /Another program may be using it/.test(cOf(f).camNote) && !/video source/.test(cOf(f).camNote), [stateOf(f), cOf(f).camNote]);
+  f = await camFails(new Error('Something odd.'));
+  check('any other failure is said with its own sentence', cOf(f).cam === 'off' && cOf(f).camNote === 'Something odd.', cOf(f).camNote);
+  // pressing again after a refusal asks again (the person may have changed the browser's setting)
+  let calls2 = 0; const retry = vrig({ cam: async () => { calls2++; if (calls2 === 1) throw Object.assign(new Error('x'), { name: 'NotAllowedError' }); return camStream(retry); } }); await vjoin(retry);
+  await retry.logic.act('camera'); const afterRefusal = camLive(retry), noteRefused = cOf(retry).camNote;
+  await retry.logic.act('camera');
+  check('after a refusal the next press asks the browser again, and a camera that is granted then goes to the preview', calls2 === 2 && !afterRefusal && camLive(retry), [calls2, afterRefusal]);
+  check('and the sentence about the refusal is gone once the camera works', noteRefused === CAMERA_REFUSED && cOf(retry).camNote === null && cOf(retry).cam === 'preview', [noteRefused, cOf(retry).camNote]);
+
+  // the relay takes no picture
+  r = vrig(); await vjoin(r); r.sendFail = Object.assign(new Error('This call carries no video.'), { status: 403 });
+  await r.logic.act('camera'); await r.logic.act('camera-yes');
+  check('a relay that refuses the picture: the camera is let go, the call goes on and the person\'s state is camera off', !camLive(r) && stateOf(r) === 'active' && r.logic.state().cam === false, [camLive(r), stateOf(r)]);
+  check('and the panel is given the relay\'s own sentence to show', cOf(r).camNote === 'This call carries no video.', cOf(r).camNote);
+  await r.logic.act('camera');
+  check('and the person may try again: a new preview', camLive(r) && r.cams === 2, [camLive(r), r.cams]);
+
+  // the camera stops by itself
+  r = vrig(); await vjoin(r); await sendOn(r);
+  r.camStreams[0].tracks[0].unplug(); await tick(); await tick();
+  check('a camera that stops by itself (unplugged) turns the camera off and closes the picture at the relay', r.logic.state().cam === false && eq(r.stopped, ['video']) && stateOf(r) === 'active', [r.stopped, r.logic.state()]);
+  check('and the panel says so in words', cOf(r).camNote === 'Your camera stopped, so it was turned off.', cOf(r).camNote);
+  r = vrig(); await vjoin(r); await r.logic.act('camera'); const oldS = r.camStreams[0]; await r.logic.act('camera-no'); await r.logic.act('camera');
+  oldS.tracks[0].unplug(); await tick(); await tick();
+  check('the end of an OLD camera stream is not taken for the new camera stopping', cOf(r).cam === 'preview' && camLive(r) && cOf(r).camNote === null, [cOf(r).cam, cOf(r).camNote]);
+  r = vrig(); await vjoin(r); await sendOn(r); await r.logic.act('camera-off');
+  check('a camera the module stopped itself never counts as having stopped by itself (one close at the relay, no note)', eq(r.stopped, ['video']), r.stopped);
+
+  // the pictures of others
+  r = vrig(); await vjoin(r); await addPeer(r, 'p2', 'did:keo:emma'); await addPeer(r, 'p3', 'did:keo:kai');
+  const before = r.painted.length, ev0 = r.events.length;
+  const tr2 = { id: 'v2' }; flow(r, { peer: 'p2', producer: 'pr2', track: tr2 });
+  check('a picture that starts to flow is held for its person and the page is told to redraw', stageList(cOf(r)).list.some((e) => e.peer === 'p2' && e.tile && e.tile.track === tr2) && r.painted.length > before, [r.painted.length, before]);
+  check('the world is NOT told when a picture starts (what it is told did not change)', r.events.length === ev0, [r.events.length, ev0]);
+  flow(r, { peer: 'p2', producer: 'pr2b', track: { id: 'v2b' } });
+  flow(r, { peer: 'p2', producer: 'pr2', flowing: false });
+  check('a stop for an OLD picture of a person does not remove their newer one', ((stageList(cOf(r)).list.find((e) => e.peer === 'p2') || {}).tile || {}).producer === 'pr2b', stageList(cOf(r)).list.find((e) => e.peer === 'p2'));
+  flow(r, { peer: 'p2', producer: 'pr2b', flowing: false });
+  check('a picture that stops flowing is dropped: the person is drawn without one', stageList(cOf(r)).list.find((e) => e.peer === 'p2').tile === null, null);
+  flow(r, { peer: 'p3', producer: 'pr3', track: { id: 'v3' } });
+  await dropPeer(r, 'p3');
+  check('a person who leaves loses their picture and their place', !stageList(cOf(r)).list.some((e) => e.peer === 'p3') && !cOf(r).tiles.has('p3'), stageList(cOf(r)).list.map((e) => e.peer));
+  r = vrig(); await vjoin(r); await addPeer(r, 'p2', 'did:keo:emma'); flow(r, { peer: 'p2', producer: 'pr2', track: { id: 'v2' } });
+  const held0 = cOf(r).tiles.size; await r.logic.act('hang');
+  check('when the call ends the pictures held for others are let go', held0 === 1 && cOf(r).tiles.size === 0, [held0, cOf(r).tiles.size]);
+
+  // sound still works in a call with video
+  r = vrig({ play: (t) => { r.played = (r.played || []).concat(t.id); return () => { r.unplayed = (r.unplayed || 0) + 1; }; } }); await vjoin(r); await addPeer(r, 'p2', 'did:keo:emma');
+  r.follows[0].handlers.flow({ kind: 'audio', flowing: true, peer: 'p2', producer: 'pa', track: { id: 'a2' } });
+  check('the sound of others is still played in a call with video', eq(r.played, ['a2']), r.played);
+  r.logic.reset();
+  check('and a sound is let go when the call ends', r.unplayed === 1, r.unplayed);
+
+  // who is drawn, and in what order
+  r = vrig(); await vjoin(r); for (const [id, d] of [['p2', 'did:keo:a'], ['p3', 'did:keo:b'], ['p4', 'did:keo:c'], ['p5', 'did:keo:d'], ['p6', 'did:keo:e']]) await addPeer(r, id, d);
+  const order = (x) => stageList(cOf(x), 99).list.map((e) => e.peer);
+  check('with nobody speaking everybody is in the order they came in, the person first', eq(order(r), ['p1', 'p2', 'p3', 'p4', 'p5', 'p6']), order(r));
+  flow(r, { peer: 'p5', producer: 'x5', track: {} });
+  check('those with a picture come before those without', eq(order(r), ['p1', 'p5', 'p2', 'p3', 'p4', 'p6']), order(r));
+  r.calls[0].state.speakers = ['p4', 'p2'];
+  check('the people speaking come before those with only a picture, in the relay\'s order', eq(order(r), ['p1', 'p4', 'p2', 'p5', 'p3', 'p6']), order(r));
+  check('who is speaking is the first of the relay\'s list who is in the call', speakerOf(cOf(r)) === 'p4', speakerOf(cOf(r)));
+  r.calls[0].state.speakers = ['p9', 'p3'];
+  check('a speaker the relay names who is not in the call is skipped', speakerOf(cOf(r)) === 'p3', speakerOf(cOf(r)));
+  const painted0 = r.painted.length, events0 = r.events.length;
+  r.calls[0].handlers.speakers({ peers: ['p3'] });
+  check('a change of speaker redraws the page and tells the world nothing', r.painted.length === painted0 + 1 && r.events.length === events0, [r.painted.length - painted0, r.events.length - events0]);
+  const pp0 = r.painted.length, pe0 = r.events.length;
+  await r.logic.act('pin', 'p6');
+  check('pinning redraws the page at once and tells the world nothing', r.painted.length > pp0 && r.events.length === pe0, [r.painted.length - pp0, r.events.length - pe0]);
+  check('pinning a person puts them right after the person, ahead of the speakers, and asks the relay for their picture', eq(order(r).slice(0, 3), ['p1', 'p6', 'p3']) && eq(r.follows[0].pins, ['p6']), [order(r), r.follows[0].pins]);
+  await r.logic.act('pin', 'p6');
+  check('pinning the same person again lets go', eq(r.follows[0].pins, ['p6', null]) && cOf(r).pinned === null, r.follows[0].pins);
+  await r.logic.act('pin', 'p1'); await r.logic.act('pin', 'nobody'); await r.logic.act('pin', { peer: 'p2' }); await r.logic.act('pin', 7);
+  check('the person themselves, somebody who is not in the call, and anything that is not a person\'s id cannot be pinned', eq(r.follows[0].pins, ['p6', null]), r.follows[0].pins);
+  await r.logic.act('pin', 'p2'); const pinnedBefore = cOf(r).pinned; await dropPeer(r, 'p2');
+  check('a pinned person who leaves is let go', pinnedBefore === 'p2' && cOf(r).pinned === null, [pinnedBefore, cOf(r).pinned]);
+  const lim = stageList(cOf(r), 3);
+  check('with room for three pictures the rest are counted, not drawn', lim.list.length === 3 && lim.more === 2 && lim.speaking === 'p3', [lim.list.length, lim.more]);
+  check('every entry carries the person\'s identity for the picture and their own entry says so', lim.list[0].you === true && lim.list[0].did === 'did:keo:me' && lim.list[1].did && !lim.list[1].you, lim.list.map((e) => e.did));
+
+  // ---- what a call has to say once it is on, shared by the card and the stage (noteLines): the card shows the good news ("were told") in the same list, the stage as a quiet line of its own
+  phase = 'S';
+  const NL = require(FILE).noteLines, TOLDW = require(FILE).TOLD, act0 = { state: 'active', address: 'h.example/c/talk' }, on0 = (o) => Object.assign({}, act0, o);
+  check('a call that is not on says nothing, whatever else is set (asking, joining, ended)', ['asking', 'joining', 'ended'].every((s) => eq(NL({ state: s, address: 'a/c/b', keyDue: { mine: true }, needsKey: true, keyNote: 'x', told: true }), [])));
+  check('a call that is on with nothing to say says nothing', eq(NL(act0), []));
+  check('the others were told: the card says it; the stage leaves it out (it shows it as a quiet line of its own)', eq(NL(on0({ told: true })), [TOLDW]) && eq(NL(on0({ told: true }), true), [TOLDW]) && eq(NL(on0({ told: true }), false), []) && TOLDW === 'The other members were told.');
+  check('the others were not told: the reason is said in both, and leaving out the good news does not hide it', eq(NL(on0({ told: 'a key change is due.' })), ['The other members were not told: a key change is due.']) && eq(NL(on0({ told: 'a key change is due.' }), false), ['The other members were not told: a key change is due.']));
+  check('somebody left: the address and why it matters; the person who can renew is not told to find one, anybody else is', NL(on0({ keyDue: { mine: true } })).length === 1 && /^Somebody left h\.example\/c\/talk and the key has not been renewed yet, so they could still hear this call until it is\.$/.test(NL(on0({ keyDue: { mine: true } }))[0]) && /until it is\. An owner or an admin has to renew it\.$/.test(NL(on0({ keyDue: { mine: false } }))[0]));
+  check('a newer key, the key note and the told line come in that order, each once', eq(NL(on0({ needsKey: true, keyNote: 'Not approved.', told: true })), ['A newer key has been made. Until you approve it you cannot hear the people who already use it.', 'Not approved.', TOLDW]));
+  check('a told value that is neither true nor text says nothing', eq(NL(on0({ told: false })), []) && eq(NL(on0({ told: undefined })), []) && eq(NL(on0({ told: 5 })), []) && eq(NL(on0({ told: null })), []));
 
   console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);

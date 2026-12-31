@@ -29,7 +29,15 @@
 //    can hold somebody whose device died (up to the two-hour limit) and miss somebody whose announcement was refused: a hint to look at, never a roster, which is why the card says
 //    "In the call" with when it started and never "right now" or who is speaking. It is bounded (PRIME_MS): a read that is slow or fails leaves the card without the list, with a
 //    sentence, and the join is still offered.
-// Not done in this slice: video, last-N beyond what the relay enforces, a call that survives the page reloading, a removal from a PARENT constellation reaching the calls of its rooms.
+//  - VIDEO (a cluster whose owner switched video on, and nothing else: a constellation that is not a room has none, and the relay itself refuses a picture where the ticket says no
+//    video). The call is joined with SOUND ONLY, exactly as before; the camera stays off until the person turns it on inside the call. Pressing "Camera on" in the panel this page draws
+//    turns the camera on FOR THE PERSON ALONE (a local preview, nothing sent) and asks "Turn on your camera?"; only the green button in that question starts sending, sealed under the
+//    same group key as the sound (frame encryption in the relay client's worker). "Not now" lets the camera go again. The world may turn the camera OFF (cx.call.lower, what 'cam')
+//    and may never turn it on, and it is never handed a picture, a track or a stream: the pictures are drawn by THIS page (keo-cxstage.js) from tracks held here, and the world is
+//    told no more than a yes or no for the person's own camera. The camera is let go on every way a call ends, like the microphone, and when the camera itself stops (unplugged).
+//    The pictures of others come from the relay client's follow() (at most the relay's last-N video streams flow at once: the speaker, the pinned person and the last ones who spoke);
+//    a person whose picture is not flowing, or who has no camera, is drawn as their picture-less tile.
+// Not done in this slice: a call that survives the page reloading, a removal from a PARENT constellation reaching the calls of its rooms, 1080p, a pop-out window.
 //
 // `make(d)` holds the logic with every outside thing handed in, so a test can drive it with stand-ins; the page's own wiring and the panel are at the end and run only in
 // the browser.
@@ -37,6 +45,7 @@
 //   d.read({ host, name }) -> { reader, names(dids) } (hostclient readConstellation)           d.ticket({ host, name }) -> { ticket, relay, expires }
 //   d.keys.epochs(cx) -> [n], d.keys.get(cx, n) -> Uint8Array | null
 //   d.mic() -> Promise<MediaStream>         d.join({ relay, ticket, e2ee }) -> call (the relay client's joinCall)      d.worker() -> Worker     d.play(track) -> stop()
+//   d.cam() -> Promise<MediaStream>         the camera (video only), asked for only after the person's click on "Camera on" (optional: with none a cluster's video is not offered)
 //   d.busy() -> sentence | null (another call is going)
 //   d.announce({ address, what: 'started' | 'ended' }) -> Promise (optional: keo-cxwrite.js signal; a rejection is a sentence for the panel)
 //   d.every(fn, ms) -> stop()               (optional: with none the call does not watch the constellation)
@@ -55,6 +64,12 @@
   var JOIN_MS = 30000;                              // the time the join may take before it is called failed
   var PRIME_MS = 6000;                              // the time the card may wait to learn who is in the call; after it the card is shown without (and says so)
   var PICTURES = 6;                                 // the row of pictures: five people and a "+N" tile when there are more
+  // The picture is sent as three layers (a 1280x720 camera: 320x180, 640x360 and the whole), lowest first, so the relay can give a small tile the small one and the speaker the big
+  // one (the relay client's follow() chooses). The bit rates are the ones the relay's own browser test used (sfu/tests/real-call.mjs); not measured on a real network.
+  var SIMULCAST = [{ rid: 'r0', scaleResolutionDownBy: 4, maxBitrate: 300000 }, { rid: 'r1', scaleResolutionDownBy: 2, maxBitrate: 900000 }, { rid: 'r2', scaleResolutionDownBy: 1, maxBitrate: 2400000 }];
+  var CAM_START_KBPS = 2400;                        // codecOptions.videoGoogleStartBitrate, as in that test, so the biggest layer starts at once
+  var NO_CAMERA = 'This device has no camera, so you are in with sound only. The others see your picture tile.';
+  var CAMERA_REFUSED = 'The browser did not allow the camera, so you are in with sound only. You can change that in the browser\'s settings for this page, then press Camera on.';
 
   function say(msg) { var e = new Error(msg); e.name = 'CallError'; return e; }
   function sentenceOf(e, fallback) { return e && typeof e.message === 'string' && e.message ? e.message : fallback; }
@@ -110,16 +125,56 @@
       people: people, startedAt: started, members: Object.keys(info.members || {}).length };
   }
 
+  // ---- who is drawn when the call has pictures (pure: used by the page and tested in Node) ---------------------------------------------------------------
+  // The person who is speaking now: the first of the relay's list (newest first) who is in this call, or null.
+  function speakerOf(c) {
+    var sp = (c.call && c.call.state && c.call.state.speakers) || [];
+    for (var i = 0; i < sp.length; i++) if (c.people.has(sp[i])) return sp[i];
+    return null;
+  }
+  // The people to draw when there is room for `limit` pictures: the person first, then the one they pinned, then whoever is speaking (in the relay's order), then those whose picture is
+  // flowing, then everybody else in the order they came in. `more` counts those left out. An entry is { peer, did, you, name, tile } where `tile` is the held picture or null.
+  function stageList(c, limit) {
+    var sp = (c.call && c.call.state && c.call.state.speakers) || [], all = [], i = 0;
+    c.people.forEach(function (p, peer) {
+      var tile = c.tiles && c.tiles.get(peer) || null, rank = p.you ? 0 : peer === c.pinned ? 1 : sp.indexOf(peer) >= 0 ? 2 + sp.indexOf(peer) : tile ? 50 : 100;
+      all.push({ peer: peer, did: p.did || null, you: !!p.you, name: p.name || null, tile: tile, rank: rank, at: i++ });
+    });
+    all.sort(function (a, b) { return a.rank - b.rank || a.at - b.at; });
+    var n = limit > 0 ? limit : all.length;
+    return { list: all.slice(0, n), more: Math.max(0, all.length - n), speaking: speakerOf(c), pinned: c.pinned || null };
+  }
+
+  // The sentences under the controls while the call is on, in order: a key change that is due, a newer key that waits for the passkey, what went wrong handing a key over, and
+  // whether the other members were told. Shared by the card and by the stage (keo-cxstage.js), so both say the same words. The stage shows the good news ("were told") as a quiet
+  // line of its own and asks for the rest only: `withTold` false leaves that one sentence out.
+  var TOLD = 'The other members were told.';
+  function noteLines(c, withTold) {
+    var out = [];
+    if (c.state !== 'active') return out;
+    if (c.keyDue) out.push('Somebody left ' + c.address + ' and the key has not been renewed yet, so they could still hear this call until it is.' + (c.keyDue.mine ? '' : ' An owner or an admin has to renew it.'));
+    if (c.needsKey) out.push('A newer key has been made. Until you approve it you cannot hear the people who already use it.');
+    if (c.keyNote) out.push(c.keyNote);
+    var told = c.told === true ? (withTold === false ? '' : TOLD) : typeof c.told === 'string' ? 'The other members were not told: ' + c.told : '';
+    if (told) out.push(told);
+    return out;
+  }
+
   function make(d) {
     var cur = null, listener = null;
 
-    // What the world is told: text, counts and names. No DID, no key, no ticket, no stream.
+    // What the world is told: text, counts and names. No DID, no key, no ticket, no stream. For a cluster with video, whether the person's OWN camera is on (a yes or no).
     function view(c) {
       var names = [];
       c.people.forEach(function (p) { names.push(p.you ? 'You' : (p.name || 'Someone')); });
-      return { type: 'cxcall', address: c.address, state: c.state, mic: c.state === 'active' ? c.mic : false, people: c.people.size, names: names.slice(0, 50), why: c.why || undefined };
+      var v = { type: 'cxcall', address: c.address, state: c.state, mic: c.state === 'active' ? c.mic : false, people: c.people.size, names: names.slice(0, 50), why: c.why || undefined };
+      if (c.video) { v.video = true; v.cam = c.state === 'active' && c.cam === 'on'; }
+      return v;
     }
     function emit(c) { if (listener && cur === c) { try { listener(view(c)); } catch (e) { /* the listener's fault */ } } if (c.paint) c.paint(c); }
+    // The pictures or the speaker changed: the page redraws, and the world is told nothing (what it is told did not change).
+    function repaint(c) { if (c.paint && cur === c && !c.done) c.paint(c); }
+    function stopStream(s) { if (s) s.getTracks().forEach(function (t) { try { t.stop(); } catch (e) { /* stopped */ } }); }
     function set(c, state, why) { c.state = state; if (why !== undefined) c.why = why; emit(c); }
 
     function finish(c, why) {
@@ -129,7 +184,10 @@
       if (c.follow) { try { c.follow.stop(); } catch (e) { /* stopped */ } }
       Object.keys(c.plays).forEach(function (k) { try { c.plays[k](); } catch (e) { /* gone */ } });
       c.plays = {};
-      if (c.stream) { c.stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) { /* stopped */ } }); c.stream = null; }
+      if (c.stream) { stopStream(c.stream); c.stream = null; }
+      // the camera goes the same way as the microphone, on EVERY ending (also while it is only being previewed, or being asked for), and the held pictures with it
+      camStop(c); c.camToken = (c.camToken || 0) + 1;
+      if (c.tiles) c.tiles.clear();
       // the others are told the person has left, once the announcement that they came has been settled (it may still be on its way); never waited for and never an error
       if (c.announcing || c.announced) {
         var settled = c.announcing || Promise.resolve();
@@ -148,8 +206,8 @@
       c.call.state.peers.forEach(function (p) { if (typeof p.did === 'string' && p.peer !== c.call.hello.peer) { mapped.set(p.peer, p.did); if (c.known[p.did] === undefined) dids.push(p.did); } });
       // the relay's list of people holds the others; the person is always there first
       var mine = c.call.hello.peer;
-      c.people = new Map(); c.people.set(mine, { you: true, name: null });
-      mapped.forEach(function (did, peer) { if (peer !== mine) c.people.set(peer, { you: false, name: c.known[did] || null }); });
+      c.people = new Map(); c.people.set(mine, { you: true, name: null, did: me });
+      mapped.forEach(function (did, peer) { if (peer !== mine) c.people.set(peer, { you: false, name: c.known[did] || null, did: did }); });
       emit(c);
       if (dids.length && c.names && !c.askedNames) {
         c.askedNames = true;
@@ -215,9 +273,13 @@
       var raw = await readPrime(got, reader, info, me.did);
       // checked again HERE, after every wait above and right before the call is made: two requests made at the same moment (the reads above take time) must make one call
       if (cur && !cur.done) throw say('You are already in a call.');
+      var prime = primeOf({ name: p.name, host: p.host, info: info }, raw);
       var c = { address: p.address, host: p.host, name: p.name, cx: info.cx, epoch: n, me: me.did, state: 'asking', why: '', mic: true, people: new Map(), known: {}, plays: {}, done: false,
         call: null, worker: null, stream: null, follow: null, names: got.names ? function (dids) { return got.names(dids); } : null, paint: d.paint || null,
-        prime: primeOf({ name: p.name, host: p.host, info: info }, raw) };
+        prime: prime,
+        // video: only a cluster that has it, and only where this page has a way to ask for a camera. cam: 'off' | 'preview' (on for the person alone, nothing sent) | 'on' | 'none' (no
+        // camera on this device) | 'denied' (the browser refused). tiles: relay peer id -> { track, full, producer } for the pictures that are flowing now.
+        video: !!(prime.video && typeof d.cam === 'function'), cam: 'off', camStream: null, camNote: null, camBusy: false, camToken: 0, tiles: new Map(), pinned: null };
       cur = c;
       c.people.set('self', { you: true, name: null });
       emit(c);
@@ -225,7 +287,7 @@
     }
 
     // The person's click in the panel.
-    async function act(what) {
+    async function act(what, arg) {
       var c = cur;
       if (c && what === 'close' && c.state === 'ended') { cur = null; if (listener) { try { listener(null); } catch (e) { /* ignore */ } } if (d.hide) d.hide(); return; }
       if (!c || c.done) return;
@@ -233,6 +295,10 @@
       if (what === 'hang') return finish(c, 'You left the call.');
       if (what === 'mute') return setMic(c, !c.mic);
       if (what === 'renew' || what === 'approve') return doKey(c, what);
+      if (what === 'camera') return camPreview(c);
+      if (what === 'camera-yes') return camSend(c);
+      if (what === 'camera-no' || what === 'camera-off') return camOff(c);
+      if (what === 'pin') return pin(c, arg);
       if (what !== 'join' || c.state !== 'asking') return;
       set(c, 'joining');
       var timer = setTimeout(function () { if (!c.done && c.state === 'joining') finish(c, 'The call did not start in time.'); }, JOIN_MS);
@@ -252,7 +318,14 @@
         var call = await d.join({ relay: tk.relay, ticket: tk.ticket, e2ee: { worker: c.worker, space: c.cx, epoch: c.epoch, keys: keys } });
         if (c.done) { try { await call.leave(); } catch (e) { /* gone */ } try { c.worker.terminate(); } catch (e) { /* ended */ } c.worker = null; return; }
         c.call = call;
-        ['peer-joined', 'peer-left'].forEach(function (t) { call.on(t, function () { refreshPeople(c); }); });
+        // the relay's own word beats the log's: a ticket that says no video means no picture is taken or sent, whatever the cluster's settings say
+        if (c.video && call.hello && call.hello.room && call.hello.room.video === false) c.video = false;
+        ['peer-joined', 'peer-left'].forEach(function (t) { call.on(t, function (x) {
+          if (t === 'peer-left' && x && c.tiles) { c.tiles.delete(x.peer); if (c.pinned === x.peer) c.pinned = null; }
+          refreshPeople(c);
+        }); });
+        // who is speaking changed: only the picture's ring moves, the world hears nothing
+        call.on('speakers', function () { repaint(c); });
         // 'removed' is the host's word, passed on by the relay, that this person is no longer a member: said in plain words, not as a fault of the relay
         call.on('closed', function (x) {
           if (x && x.reason === 'removed') return finish(c, 'You are no longer a member of ' + c.address + ', so the call was ended for you.');
@@ -261,8 +334,15 @@
         call.on('lost', function () { finish(c, 'The connection to the call was lost.'); });
         var out = await call.send({ audio: c.stream.getAudioTracks()[0] });
         void out;
-        c.follow = call.follow({ kinds: ['audio'] });
+        // a page that draws no pictures asks for sound only: the other kind is then never taken from the relay at all
+        c.follow = call.follow({ kinds: c.video ? ['audio', 'video'] : ['audio'] });
         c.follow.on('flow', function (f) {
+          if (f.kind === 'video') {
+            if (!c.video || c.done) return;
+            if (f.flowing) c.tiles.set(f.peer, { track: f.track, full: !!f.full, producer: f.producer });
+            else if (c.tiles.get(f.peer) && c.tiles.get(f.peer).producer === f.producer) c.tiles.delete(f.peer);
+            return repaint(c);
+          }
           if (f.kind !== 'audio') return;
           if (c.plays[f.producer]) { try { c.plays[f.producer](); } catch (e) { /* gone */ } delete c.plays[f.producer]; }
           if (f.flowing && !c.done) c.plays[f.producer] = d.play(f.track);
@@ -361,12 +441,84 @@
       emit(c);
     }
 
+    // ---- the camera -----------------------------------------------------------------------------------------------------------------------------------
+    // Every way in starts from the person's click in the panel this page draws (keo-cxstage.js passes only real clicks); the world has none (it may only lower, below).
+    // Lets the camera go: the tracks stop (the light goes out at once, without waiting for the relay) and the state falls back to 'off'. Safe to call at any time and twice.
+    function camStop(c) {
+      var s = c.camStream; c.camStream = null;
+      if (s) stopStream(s);
+      if (c.cam === 'preview' || c.cam === 'on') c.cam = 'off';
+    }
+    // The camera went away by itself (unplugged, or taken by the system): said once in the panel, and the relay's copy of the picture is closed.
+    function camLost(c, s) {
+      if (c.done || c.camStream !== s) return;
+      var wasOn = c.cam === 'on';
+      camStop(c); c.camToken++; c.camNote = 'Your camera stopped, so it was turned off.';
+      emit(c);
+      if (wasOn && c.call) c.call.stopSending('video').catch(function () { /* the relay is gone: the track has stopped */ });
+    }
+    // "Camera on": the camera is turned on for the person ALONE and the panel asks "Turn on your camera?". Nothing is sent. A refusal by the browser or a device that is not
+    // there is said in words and leaves the person in the call with sound only.
+    async function camPreview(c) {
+      if (!c.video || c.done || c.state !== 'active' || c.camBusy || c.cam === 'preview' || c.cam === 'on') return;
+      c.camBusy = true; c.camNote = null; var token = ++c.camToken;
+      emit(c);
+      try {
+        var s = await d.cam();
+        if (c.done || c.camToken !== token) { stopStream(s); return; }     // the call ended while the browser asked: the camera is let go at once
+        c.camStream = s; c.cam = 'preview';
+        s.getTracks().forEach(function (t) { if (t.addEventListener) t.addEventListener('ended', function () { camLost(c, s); }); });
+      } catch (e) {
+        if (c.done || c.camToken !== token) return;
+        var nm = e && e.name;
+        if (nm === 'NotAllowedError' || nm === 'SecurityError' || nm === 'PermissionDeniedError') { c.cam = 'denied'; c.camNote = CAMERA_REFUSED; }
+        else if (nm === 'NotFoundError' || nm === 'DevicesNotFoundError' || nm === 'OverconstrainedError') { c.cam = 'none'; c.camNote = NO_CAMERA; }
+        else if (nm === 'NotReadableError') { c.cam = 'off'; c.camNote = 'The camera could not be started. Another program may be using it.'; }
+        else { c.cam = 'off'; c.camNote = sentenceOf(e, 'The camera could not be turned on.'); }
+      } finally { c.camBusy = false; if (!c.done) emit(c); }
+    }
+    // The green button in the question: the picture starts to be sent, sealed like the sound. A relay or a ticket that takes no video says so and the camera is let go.
+    async function camSend(c) {
+      if (c.cam !== 'preview' || !c.camStream || !c.call || c.done || c.state !== 'active' || c.camBusy) return;
+      c.camBusy = true; var token = c.camToken, s = c.camStream, tr = s.getVideoTracks()[0];
+      emit(c);
+      try {
+        if (!tr) throw say('The camera gave no picture.');
+        await c.call.send({ video: tr, simulcast: SIMULCAST, codecOptions: { videoGoogleStartBitrate: CAM_START_KBPS } });
+        if (c.done) return;
+        // the camera was let go while the relay was being asked ("Not now", or the camera stopped): the picture that was just opened is closed again
+        if (c.camToken !== token || c.camStream !== s) { c.call.stopSending('video').catch(function () { /* gone */ }); return; }
+        c.cam = 'on';
+      } catch (e) {
+        if (c.camStream === s) camStop(c);
+        if (!c.done) c.camNote = sentenceOf(e, 'The camera could not be turned on.');
+      } finally { c.camBusy = false; if (!c.done) emit(c); }
+    }
+    // "Not now" in the question, "Camera off" in the bar, and the world's own lowering: the camera goes, at once.
+    function camOff(c) {
+      if (c.done || (c.cam !== 'preview' && c.cam !== 'on')) return;
+      var wasOn = c.cam === 'on';
+      camStop(c); c.camToken++; c.camNote = null;
+      emit(c);
+      if (wasOn && c.call) return c.call.stopSending('video').catch(function () { /* the relay is gone: the track has stopped */ });
+    }
+    // Hold one person's picture big (click again to let go). Only a person who is in this call may be pinned, and never the person themselves.
+    function pin(c, peer) {
+      if (!c.video || c.done || c.state !== 'active' || !c.follow || typeof c.follow.pin !== 'function') return;
+      var next = peer === null || peer === undefined ? null : peer;
+      if (next !== null && !(typeof next === 'string' && c.call && c.call.state.peers.has(next) && next !== c.call.hello.peer)) return;
+      c.pinned = next !== null && c.pinned === next ? null : next;
+      repaint(c);
+      return c.follow.pin(c.pinned);
+    }
+
     return {
       start: start, act: act,
-      // the world may only lower: mute. Never unmute.
+      // the world may only lower: mute, and (in a call with video) turn the camera off. Never unmute and never turn a camera on.
       lower: function (args) {
         var c = cur; if (!c || c.done) throw say('There is no call.');
-        if (!args || args.what !== 'mic') throw say('The world may only turn the microphone off.');
+        if (args && args.what === 'cam' && c.video) { camOff(c); return view(c); }
+        if (!args || args.what !== 'mic') throw say(c.video ? 'The world may only turn the microphone or the camera off.' : 'The world may only turn the microphone off.');
         setMic(c, false); return view(c);
       },
       end: function () { var c = cur; if (c && !c.done) finish(c, 'You left the call.'); return c ? view(c) : null; },
@@ -380,7 +532,8 @@
     };
   }
 
-  var api = { make: make, primeOf: primeOf, whoLine: whoLine, startedText: startedText, shortName: shortName, PRIME_MS: PRIME_MS, PICTURES: PICTURES };
+  var api = { make: make, primeOf: primeOf, whoLine: whoLine, startedText: startedText, shortName: shortName, stageList: stageList, speakerOf: speakerOf, noteLines: noteLines, TOLD: TOLD, PRIME_MS: PRIME_MS, PICTURES: PICTURES,
+    SIMULCAST: SIMULCAST, NO_CAMERA: NO_CAMERA, CAMERA_REFUSED: CAMERA_REFUSED };
   if (typeof module === 'object' && module.exports) return api;
   if (!root.document) return api;
   root.keoCxCallLogic = api;
@@ -416,6 +569,7 @@
     var top = el('div', 'top'), tile = el('div', 'tile'), names = el('div', 'names');
     var title = el('div', 'title'), activity = el('div', 'activity'), where = el('div', 'where');
     tile.appendChild(icon('mic'));
+    // the card's picture follows the kind of call (set in paint)
     [title, activity, where].forEach(function (x) { names.appendChild(x); });
     top.appendChild(tile); top.appendChild(names);
     var chips = el('div', 'chips'), there = el('div', 'there');
@@ -430,18 +584,17 @@
       if (!b || !ev.isTrusted) return;
       logic.act(b.getAttribute('data-act'));
     });
-    ui = { box: box, title: title, activity: activity, where: where, chips: chips, there: there, status: status, micIcon: micIcon, statusText: statusText, people: people, note: note, btns: btns };
+    ui = { box: box, tile: tile, title: title, activity: activity, where: where, chips: chips, there: there, status: status, micIcon: micIcon, statusText: statusText, people: people, note: note, btns: btns };
     return ui;
   }
   var LABELS = { join: 'Join call', cancel: 'Cancel', hang: 'Leave', mute: 'Mute', unmute: 'Unmute', close: 'Close', renew: 'Renew key', approve: 'Approve new key' };
   function chip(name, text, cls) { var c = el('span', 'chip' + (cls ? ' ' + cls : '')); c.appendChild(icon(name)); c.appendChild(root.document.createTextNode(text)); return c; }
-  // What kind of call this is, in the card's own words (never the owner's): the call here is sound only, whatever the cluster has.
+  // What kind of call this is, in the card's own words (never the owner's). A cluster with video is joined with sound only; the camera is turned on inside the call.
   function paintChips(u, pr) {
     u.chips.textContent = '';
     u.chips.appendChild(pr.video ? chip('video', 'Voice and video') : chip('mic', 'Voice only'));
     u.chips.appendChild(chip('lock', 'Private'));
     if (pr.kind === 'cluster') u.chips.appendChild(pr.noChat ? chip('nochat', 'No chat kept') : chip('chat', 'Chat kept'));
-    if (pr.video) u.chips.appendChild(chip('info', 'Sound only on this screen', 'warn'));
   }
   // Who has said they are in the call: pictures, a sentence, and when it began. All of it from members' own announcements (see the head of this file).
   function paintThere(u, c) {
@@ -466,17 +619,22 @@
     if (bits.length) t.appendChild(el('div', 'sub', bits.join(' \u00b7 ')));
   }
   function paint(c) {
+    // A call with pictures that is going is drawn by the stage (keo-cxstage.js); before it starts, while it joins and once it is over the card says it, as for a call of sound only.
+    var S = root.keoCxStage;
+    if (c.video && c.state === 'active' && S && typeof S.paint === 'function') { if (ui) ui.box.hidden = true; S.paint(c); return; }
+    if (S && typeof S.hide === 'function') S.hide();
     var u = build(), pr = c.prime, asking = c.state === 'asking';
     // The header names the cluster. The title is the owner's own words, so the tooltip and the line under it keep the real name and host as this page parsed them.
     u.title.textContent = pr ? pr.title : c.name;
     u.title.title = c.address;
+    var wantVideo = !!(pr && pr.video); if (u.tile._video !== wantVideo) { u.tile._video = wantVideo; u.tile.replaceChild(icon(wantVideo ? 'video' : 'mic'), u.tile.firstChild); }
     u.activity.textContent = pr ? pr.activity : ''; u.activity.hidden = !(pr && pr.activity);
     u.where.textContent = pr ? pr.where : c.host;
     u.chips.hidden = !(asking && pr);
     if (asking && pr) paintChips(u, pr);
     u.there.hidden = !(asking && pr && pr.people !== undefined);
     if (!u.there.hidden) paintThere(u, c);
-    var text = c.state === 'asking' ? 'Pressing Join turns on your microphone. What you say is sealed with a key only this ' + (pr && pr.kind === 'cluster' ? 'cluster\'s' : 'group\'s') + ' members hold. Members are told when you join and when you leave.'
+    var text = c.state === 'asking' ? 'Pressing Join turns on your microphone. What you say is sealed with a key only this ' + (pr && pr.kind === 'cluster' ? 'cluster\'s' : 'group\'s') + ' members hold. Members are told when you join and when you leave.' + (c.video ? ' Your camera stays off until you turn it on inside the call.' : '')
       : c.state === 'joining' ? 'Joining…' : c.state === 'active' ? 'In the call — microphone ' + (c.mic ? 'on' : 'off') : (c.why || 'The call is over.');
     u.statusText.textContent = text;
     u.micIcon.style.display = asking ? '' : 'none';
@@ -484,12 +642,7 @@
     u.people.textContent = '';
     if (c.state === 'active') c.people.forEach(function (p) { u.people.appendChild(el('div', 'person', p.you ? 'You' : (p.name || 'Someone'))); });
     // whether the others were told, once the call is going (a sentence when they were not: the call goes on either way)
-    var told = c.state === 'active' ? (c.told === true ? 'The other members were told.' : typeof c.told === 'string' ? 'The other members were not told: ' + c.told : '') : '';
-    var lines = [];
-    if (c.state === 'active' && c.keyDue) lines.push('Somebody left ' + c.address + ' and the key has not been renewed yet, so they could still hear this call until it is.' + (c.keyDue.mine ? '' : ' An owner or an admin has to renew it.'));
-    if (c.state === 'active' && c.needsKey) lines.push('A newer key has been made. Until you approve it you cannot hear the people who already use it.');
-    if (c.state === 'active' && c.keyNote) lines.push(c.keyNote);
-    if (told) lines.push(told);
+    var lines = noteLines(c);
     u.note.textContent = lines.join(' '); u.note.hidden = !lines.length;
     u.btns.textContent = '';
     var acts = c.state === 'asking' ? ['join', 'cancel'] : c.state === 'joining' ? ['cancel'] : c.state === 'active' ? ['mute', 'hang'] : ['close'];
@@ -512,6 +665,8 @@
     ticket: function (a) { return root.keoHostClient.callTicket(a); },
     keys: { epochs: function (cx) { return root.keoEpochKeys.epochs(cx); }, get: function (cx, n) { return root.keoEpochKeys.get(cx, n); } },
     mic: function () { return root.navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false }); },
+    // The camera is asked for only after a real click on "Camera on" in the panel (keo-cxstage.js): 1280x720 at 30 frames, a picture and no sound (the microphone is its own stream).
+    cam: function () { return root.navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false }); },
     join: function (o) { if (!root.keoRelayClient) return Promise.reject(say('This build has no call client.')); return root.keoRelayClient.joinCall(o); },
     worker: function () { return new root.Worker('keo-callworker.js'); },
     play: function (track) {
@@ -556,7 +711,7 @@
       });
     },
     paint: paint,
-    hide: function () { if (ui) ui.box.hidden = true; pics = {}; }
+    hide: function () { if (ui) ui.box.hidden = true; if (root.keoCxStage && root.keoCxStage.hide) root.keoCxStage.hide(); pics = {}; }
   };
   var logic = make(deps);
   root.keoCxCall = logic;

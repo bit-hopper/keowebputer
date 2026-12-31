@@ -232,7 +232,7 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     check('the lounge of plaza lists studio, gallery and fleeting (attic is archived and not listed)', !!S && eq(S.p.cards.map((c) => c.name).sort(), ['fleeting', 'gallery', 'studio']), S && S.p.cards.map((c) => c.name));
     await click(page, await cardRect(frame, 'studio'), 'the studio card');
     let D = await until(async () => { const d = await detailsOf(frame); return d && /You are in this cluster/.test(d.text) ? d : null; }, 30000);
-    check('the page of studio (the person is in it) offers an Open chat button and says only voice and video are missing', !!D && D.chat === 'Open chat' && /Video is not available on this screen yet\./.test(D.text) && !/chat are not available/.test(D.text), D);
+    check('the page of studio (the person is in it) offers an Open chat button and says nothing about video not being available (the shell draws it)', !!D && D.chat === 'Open chat' && !/not available on this screen yet/.test(D.text), D);
     await page.screenshot({ path: path.join(WORK, 'room-1-details.png') });
     await click(page, await rectOfSel(frame, '[data-cluster-back]'), 'All clusters');
     await until(async () => (await readPanel(frame)) && (await cardRect(frame, 'gallery')), 15000);
@@ -243,7 +243,7 @@ const loungeReady = (fr, name) => fr.evaluate((n) => { let title = false; (funct
     await until(async () => (await readPanel(frame)) && (await cardRect(frame, 'fleeting')), 15000);
     await click(page, await cardRect(frame, 'fleeting'), 'the fleeting card');
     D = await until(async () => { const d = await detailsOf(frame); return d && /chat not kept/.test(d.text) ? d : null; }, 30000);
-    check('the page of fleeting (its chat is not kept) offers no Open chat and keeps the old sentence about chat', !!D && D.chat === null && /not available on this screen yet/.test(D.text) && /chat/.test((D.text.match(/[^.]*not available on this screen yet\./) || [''])[0]), D);
+    check('the page of fleeting (its chat is not kept) offers no Open chat and says chat is not available', !!D && D.chat === null && /not available on this screen yet/.test(D.text) && /chat/i.test((D.text.match(/[^.]*not available on this screen yet\./) || [''])[0]), D);
     await click(page, await rectOfSel(frame, '[data-cluster-back]'), 'All clusters');
     await until(async () => (await readPanel(frame)) && (await cardRect(frame, 'studio')), 15000);
     await click(page, await cardRect(frame, 'studio'), 'the studio card');

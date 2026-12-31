@@ -43,6 +43,7 @@
     "test:cxlog": "node tests/keo-cxlog-test.js",
     "test:cxlist": "node tests/keo-cxlist-test.js",
     "test:cxcall": "node tests/keo-cxcall-test.js",
+    "test:cxstage": "node tests/keo-cxstage-test.js",
     "test:cxcalls": "node tests/keo-cxcalls-test.js",
     "test:cxleft": "node tests/keo-cxleft-test.js",
     "test:cxopen": "node tests/keo-cxopen-test.js",

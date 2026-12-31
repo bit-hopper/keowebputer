@@ -82,7 +82,7 @@ const hex = (b) => Buffer.from(b).toString('hex');
 const COUNTERS = `(() => {
   if (window.__cc) return; window.__cc = { gum: [], streams: [], pcs: [] };
   const md = navigator.mediaDevices, gum = md && md.getUserMedia && md.getUserMedia.bind(md);
-  if (gum) md.getUserMedia = async (c) => { window.__cc.gum.push(JSON.stringify(c)); const s = await gum(c); window.__cc.streams.push(s); return s; };
+  if (gum) md.getUserMedia = async (c) => { window.__cc.gum.push(JSON.stringify(c)); if (window.__cc.failVideo && c && c.video) { const n = window.__cc.failVideo; window.__cc.failVideo = null; throw new DOMException('made to fail by the test', n); } const s = await gum(c); window.__cc.streams.push(s); return s; };
   const PC = window.RTCPeerConnection;
   if (PC) window.RTCPeerConnection = function (...a) { const pc = new PC(...a); window.__cc.pcs.push(pc); return pc; }, window.RTCPeerConnection.prototype = PC.prototype;
 })();`;
@@ -123,7 +123,7 @@ const COUNTERS = `(() => {
   // ---- the browser ----------------------------------------------------------------------------------------------------------------------
   phase = 'C';
   const ctx = await chromium.launchPersistentContext(path.join(WORK, 'cc-profile-' + process.pid), Object.assign({ headless, viewport: { width: 1100, height: 760 },
-    args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required',
+    args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--disable-gpu',
       '--allow-loopback-in-peer-connection', '--disable-features=WebRtcHideLocalIpsWithMdns'] }, headless ? { channel: 'chromium' } : {}));
   console.log('browser ' + (ctx.browser() ? ctx.browser().version() : 'unknown'));
   const outside = [], worldSide = [];
@@ -718,13 +718,170 @@ const COUNTERS = `(() => {
     await page.click('#keo-cxcall button.close').catch(() => {});
     await tabRE.evaluate(() => window.leave()).catch(() => {});
 
+    // ---- VIDEO: a cluster with video, the stage, the camera question and the pictures sealed under the group key ------------------------------------------------------------
+    // The page joins with sound only. Nothing of its camera is asked for or sent until a real click on the stage's Camera on and then on the green button of its question. The other
+    // person is a tab made in Node that sends a drawn camera (the same encoders and RTP path as a real camera) under the cluster's key; a third, with a wrong key, sees nothing.
+    phase = 'V';
+    const PARV = 'vault-v', CLV = 'vault-v-c';
+    await postX(PARV, O, 'genesis', { name: PARV, host: H.host, policy: { join: 'invite', sealed: true } });
+    for (const P of [DID, E.did, S.did]) await postX(PARV, O, 'member-add', { did: P });
+    const v1p = await ep.makeEpoch({ space: cxOf[PARV], epoch: 1, prev: null, reason: 'create', history: false, recipients: sealQ([O.did, DID, E.did, S.did]) });
+    await postX(PARV, O, 'epoch', v1p.body, v1p.copies);
+    await postX(CLV, O, 'genesis', { name: CLV, host: H.host, policy: { join: 'invite', sealed: true }, parent: PARV, room: { voice: true, video: true, ephemeral: false } });
+    for (const P of [DID, E.did, S.did]) await postX(CLV, O, 'member-add', { did: P });
+    const v1c = await ep.makeEpoch({ space: cxOf[CLV], epoch: 1, prev: null, reason: 'create', history: false, recipients: sealQ([O.did, DID, E.did, S.did]) });
+    await postX(CLV, O, 'epoch', v1c.body, v1c.copies);
+    const KV1 = hex(v1c.key);
+    p1 = keoCall(frame, 'cx.add', { address: H.host + '/c/' + CLV }); await ask(true); r = await p1;
+    check('(setup) the page puts the private cluster with video on its list', r.ok, r);
+    p1 = keoCall(frame, 'cx.approve', {}); await ask(true); r = await p1;
+    check('(setup) the page opens the cluster\'s key, the one Node made', r.ok && (await inPage(page, async (cx) => Array.from(await window.keoEpochKeys.get(cx, 1), (x) => x.toString(16).padStart(2, '0')).join(''), cxOf[CLV])).r === KV1, r);
+
+    const stageNow = () => page.evaluate(() => {
+      const s = document.querySelector('#keo-cxstage'), c = document.querySelector('#keo-cxcall');
+      if (!s) return null;
+      const vis = (e) => !!e && !e.hidden && e.getBoundingClientRect().width > 0;
+      return { shown: vis(s), mode: s.getAttribute('data-mode'), cardShown: vis(c), text: s.innerText, tiles: [...s.querySelectorAll('.panel .grid .vt')].map((t) => ({ name: (t.querySelector('.nm') || {}).textContent, mine: t.classList.contains('mine'), pic: !!t.querySelector('video'), sp: t.classList.contains('sp') })),
+        discs: s.querySelectorAll('.dock .cd').length, asking: !!s.querySelector('.panel .confirm') && !s.querySelector('.panel .confirm').hidden, banner: (s.querySelector('.banner') || {}).hidden === false ? s.querySelector('.banner').innerText : '' };
+    });
+    const pics = () => page.evaluate(() => [...document.querySelectorAll('#keo-cxstage video')].filter((v) => v.srcObject && !v.closest('.confirm')).map((v) => {
+      let colors = 0; try { const c = document.createElement('canvas'); c.width = 64; c.height = 36; const g = c.getContext('2d'); g.drawImage(v, 0, 0, 64, 36); const d = g.getImageData(0, 0, 64, 36).data, u = new Set(); for (let i = 0; i < d.length; i += 16) u.add((d[i] >> 4) + ',' + (d[i + 1] >> 4) + ',' + (d[i + 2] >> 4)); colors = u.size; } catch (e) { /* not drawable */ }
+      return { mine: !!v.closest('.mine'), w: v.videoWidth, h: v.videoHeight, frames: v.getVideoPlaybackQuality().totalVideoFrames, colors, live: v.srcObject.getVideoTracks().length > 0 && v.srcObject.getVideoTracks().every((t) => t.readyState === 'live') };
+    }));
+    const rtp = () => page.evaluate(async () => { const o = { inV: 0, outV: 0, outRids: [], decoded: 0 }; for (const pc of window.__cc.pcs) { if (pc.connectionState === 'closed') continue; for (const x of (await pc.getStats()).values()) { if (x.type === 'inbound-rtp' && x.kind === 'video' && x.ssrc !== 1234) { o.inV++; o.decoded += x.framesDecoded || 0; } if (x.type === 'outbound-rtp' && x.kind === 'video') { o.outV++; o.outRids.push(x.rid || ''); } } } return o; });
+    const camTracks = () => page.evaluate(() => window.__cc.streams.flatMap((s) => s.getVideoTracks()).map((t) => t.readyState));
+    const videoAsks = async () => (await gums()).filter((g) => { try { const c = JSON.parse(g); return !!c.video; } catch (e) { return false; } });
+    const stageClick = (sel) => page.click('#keo-cxstage ' + sel);
+
+    const gumsV0 = (await gums()).length;
+    r = await keoCall(frame, 'cx.call', { address: H.host + '/c/' + CLV });
+    check('asking to join the cluster with video raises the shell\'s card, with nothing captured', r.ok && r.r.state === 'asking' && (await gums()).length === gumsV0, r);
+    const cardV = await page.evaluate(() => { const e = document.querySelector('#keo-cxcall'); return e && !e.hidden ? { text: e.innerText, chips: [...e.querySelectorAll('.chip')].map((c) => c.textContent.trim()) } : null; });
+    check('the card says Voice and video, Private and Chat kept, no longer warns that only sound is possible, and says the camera stays off until it is turned on inside the call',
+      !!cardV && cardV.chips.includes('Voice and video') && cardV.chips.includes('Private') && !/Sound only on this screen/.test(cardV.text) && /Your camera stays off until you turn it on inside the call\./.test(cardV.text), cardV);
+    check('the stage is not up while the card asks', (await stageNow()) === null || (await stageNow()).shown === false, await stageNow());
+    await page.click('#keo-cxcall button.join');
+    check('the page joined the call', await until(async () => { const x = (await keoCall(frame, 'cx.call.state')).r; return x && x.state === 'active'; }, 30000), (await keoCall(frame, 'cx.call.state')).r);
+    check('joining asked the browser for the microphone and NOT for a camera', (await gums()).length === gumsV0 + 1 && (await videoAsks()).length === 0, await gums());
+    let sg = await until(async () => { const s = await stageNow(); return s && s.shown && !s.cardShown; }, 10000) && await stageNow();
+    check('the compact stage is up in place of the card, with a tile for the person and Camera on in the bar', !!sg && sg.mode === 'compact' && sg.tiles.length === 1 && sg.tiles[0].name === 'You' && /In the call · 1 person/.test(sg.text) && /Camera on/.test(sg.text) && /Mute/.test(sg.text) && /Leave/.test(sg.text), sg);
+    const rt0 = await rtp();
+    check('the page sends no video yet (no outgoing video stream)', rt0.outV === 0, rt0);
+    check('the world is told the call has video and that the camera is off, and nothing else of it', eq(Object.keys((await keoCall(frame, 'cx.call.state')).r).filter((k) => k !== 'why').sort(), ['address', 'cam', 'mic', 'names', 'people', 'state', 'type', 'video']) && (await keoCall(frame, 'cx.call.state')).r.cam === false && (await keoCall(frame, 'cx.call.state')).r.video === true, (await keoCall(frame, 'cx.call.state')).r);
+
+    // the other person joins with a camera: the page shows their picture
+    const tabVE = await mkTab(), tkVE = await ticketFor(E, CLV);
+    check('the host gives the other member a ticket for the video cluster', !!tkVE.ok && !!tkVE.ticket, tkVE);
+    const jVE = await tabVE.evaluate((o) => window.go(o), { relay: relay.url, ticket: tkVE.ticket, who: 'E', send: true, w: 640, h: 360, kbps: [300, 900, 2400], sim: true, e2ee: { space: cxOf[CLV], epoch: 1, keyHex: KV1 }, follow: {} }).catch((e) => ({ error: String(e).slice(0, 200) }));
+    check('the tab joined and sends a drawn camera in three layers and sound, sealed under the cluster\'s key', !!jVE && jVE.sending === true, jVE);
+    let ps = [];
+    const gotPic = await until(async () => { ps = (await pics()).filter((p) => !p.mine); return ps.length === 1 && ps[0].w > 0 && ps[0].frames > 5 && ps[0].colors > 8 && ps[0].live; }, 30000);
+    check('the page draws the other person\'s picture in the stage: a <video> that plays live frames (width, frames and colours read from the element)', gotPic, ps);
+    const f1 = ps[0] && ps[0].frames; await sleep(1500); ps = (await pics()).filter((p) => !p.mine);
+    check('  and it keeps playing: more frames a moment later', ps.length === 1 && ps[0].frames > f1, [f1, ps]);
+    sg = await stageNow();
+    check('  the tile carries the person as "Someone" with a picture, and the person\'s own tile is the identicon', sg.tiles.length === 2 && sg.tiles[0].name === 'You' && sg.tiles[0].pic === false && sg.tiles[1].name === 'Someone' && sg.tiles[1].pic === true, sg.tiles);
+    const rt1 = await rtp();
+    check('  the page\'s receiver decoded video from the relay (under the group key), and still sends none', rt1.inV >= 1 && rt1.decoded > 5 && rt1.outV === 0, rt1);
+
+    // the camera: a real click, a question, then a second real click
+    const askC0 = (await videoAsks()).length;
+    await stageClick('.panel .bar button[data-act="camera"]');
+    check('a real click on Camera on turns the camera on for the person ALONE: the browser is asked for a camera (one request) and the question comes', await until(async () => (await stageNow()).asking, 15000) && (await videoAsks()).length === askC0 + 1, [await stageNow(), await videoAsks()]);
+    sg = await stageNow();
+    check('  the question is "Turn on your camera?", names the cluster, says nothing is shown to the others until the green button, and offers Turn on camera and Not now', /Turn on your camera\?/.test(sg.text) && /Nothing is shown to them until you press the green button/.test(sg.text) && /Turn on camera/.test(sg.text) && /Not now/.test(sg.text) && /vault-v-c/.test(sg.text), sg.text);
+    const prev = await page.evaluate(() => { const v = document.querySelector('#keo-cxstage .panel .confirm video'); return v && v.srcObject ? { w: v.videoWidth, live: v.srcObject.getVideoTracks().every((t) => t.readyState === 'live') } : null; });
+    check('  the person sees their own camera in it', !!prev && prev.live && await until(async () => (await page.evaluate(() => { const v = document.querySelector('#keo-cxstage .panel .confirm video'); return v.videoWidth; })) > 0, 10000), prev);
+    await sleep(3000);
+    const rtQ = await rtp(), tabSeesQ = await tabVE.evaluate(async () => (await window.stats()).inV.length);
+    check('  while the question is open NOTHING is sent: the page has no outgoing video stream and the other person receives none', rtQ.outV === 0 && tabSeesQ === 0, [rtQ, tabSeesQ]);
+    check('  the world is told nothing of the question: the camera is still off', (await keoCall(frame, 'cx.call.state')).r.cam === false);
+    await stageClick('.panel .confirm button[data-act="camera-yes"]');
+    check('the green button starts sending: the page has an outgoing video stream', await until(async () => (await rtp()).outV >= 1, 20000), await rtp());
+    const rtS = await rtp();
+    check('  in layers (rids r0, r1, r2 as far as the camera is large enough; this fake camera is 640 x 480 or smaller)', rtS.outRids.length >= 1 && rtS.outRids.every((x) => /^r[0-2]$/.test(x)), rtS);
+    let tabPic = null;
+    const tabGotPic = await until(async () => { tabPic = await tabVE.evaluate(async () => (await window.stats()).inV); return tabPic.length >= 1 && tabPic.some((x) => x.dec > 5 && x.w > 0); }, 30000);
+    check('the other person decodes the page\'s picture: their receiver has decoded frames (the picture was sealed under the key they hold)', tabGotPic, tabPic);
+    sg = await stageNow();
+    check('  the question has gone, the button reads Camera off and the person\'s own tile now shows their camera, mirrored', !sg.asking && /Camera off/.test(sg.text) && sg.tiles[0].pic === true && sg.tiles[0].mine === true, sg);
+    check('  the world is told the camera is on, as a yes or no and nothing more', (await keoCall(frame, 'cx.call.state')).r.cam === true && !/stream|track|MediaStream|blob:/.test(JSON.stringify((await keoCall(frame, 'cx.call.state')).r)));
+    // a member with the WRONG key is given the packets and decodes nothing
+    const tabVW = await mkTab(), tkVW = await ticketFor(S, CLV), wrongV = crypto.randomBytes(32).toString('hex');
+    const jVW = await tabVW.evaluate((o) => window.go(o), { relay: relay.url, ticket: tkVW.ticket, who: 'W', send: false, e2ee: { space: cxOf[CLV], epoch: 1, keyHex: wrongV }, follow: {} }).catch((e) => ({ error: String(e).slice(0, 200) }));
+    check('(control) a member who was not given the key joins from another tab with a WRONG key', !!jVW && !jVW.error, jVW);
+    await sleep(8000);
+    const wV = await tabVW.evaluate(async () => { const f = await window.followState(); const c = await window.workerCounts(); return { f, c: c.counts }; });
+    const wVid = wV.f.filter((x) => x.kind === 'video');
+    check('  it is given the pictures\' packets and decodes no frame: its worker drops what it cannot open', wVid.length >= 1 && wVid.some((x) => x.packets > 20) && wVid.every((x) => (x.dec || 0) === 0) && (wV.c.dropped.tag || 0) > 20, wV);
+    await tabVW.evaluate(() => window.leave()).catch(() => {});
+
+    // the world may turn the camera off and never on
+    const badV = await keoCall(frame, 'cx.call.lower', { what: 'camera' });
+    check('the world may only turn the microphone or the camera off: another word is refused in the shell\'s words', badV.ok === false && /only turn the microphone or the camera off/.test(badV.e), badV);
+    const lowV = await keoCall(frame, 'cx.call.lower', { what: 'cam' });
+    check('the world turns the camera off and is told so', lowV.ok && lowV.r.cam === false && lowV.r.video === true, lowV);
+    check('  the camera is let go (its tracks end) and the page sends no video', await until(async () => (await camTracks()).length > 0 && (await camTracks()).every((x) => x === 'ended'), 10000) && await until(async () => (await rtp()).outV === 0, 10000), [await camTracks(), await rtp()]);
+    check('  the other person is told the picture stopped (the flow ends in their follower)', await until(async () => (await logOf(tabVE)).some((l) => /^flow video \S+ false$/.test(l)), 15000), await logOf(tabVE));
+    const raiseV = await keoCall(frame, 'cx.call.lower', { what: 'cam', on: true });
+    check('  asking with "on" lowers all the same: the world cannot raise the camera', raiseV.ok && raiseV.r.cam === false && (await videoAsks()).length === askC0 + 1, [raiseV, await videoAsks()]);
+    sg = await stageNow();
+    check('  the person\'s own tile is the identicon again and the bar says Camera on', sg.tiles[0].pic === false && /Camera on/.test(sg.text), sg);
+
+    // Not now lets the camera go again
+    await stageClick('.panel .bar button[data-act="camera"]');
+    check('Camera on again: the question comes again with a new request to the browser', await until(async () => (await stageNow()).asking, 15000) && (await videoAsks()).length === askC0 + 2, await videoAsks());
+    await stageClick('.panel .confirm button[data-act="camera-no"]');
+    check('Not now: the question goes, the camera is let go and nothing was sent', await until(async () => !(await stageNow()).asking, 10000) && await until(async () => (await camTracks()).every((x) => x === 'ended'), 10000) && (await rtp()).outV === 0, [await stageNow(), await camTracks(), await rtp()]);
+
+    // a device with no camera: the call goes on and says so
+    await page.evaluate(() => { window.__cc.failVideo = 'NotFoundError'; });
+    await stageClick('.panel .bar button[data-act="camera"]');
+    check('a device with no camera (the browser answers "not found", made to by the test for one request): the stage says so in words and the call goes on',
+      await until(async () => /This device has no camera, so you are in with sound only\. The others see your picture tile\./.test((await stageNow()).banner), 10000) && (await keoCall(frame, 'cx.call.state')).r.state === 'active', await stageNow());
+    check('  Camera on can be pressed again (a camera may be plugged in)', (await page.evaluate(() => { const b = document.querySelector('#keo-cxstage .panel .bar button[data-act="camera"]'); return b && !b.disabled; })) === true);
+
+    // the big stage: a real click on Expand, a pin by a real click, the circles
+    await stageClick('.panel .hd button[data-act="size-big"]');
+    sg = await stageNow();
+    check('Expand makes the big stage: about 760 px wide, the cluster and where it is, and the layout buttons', sg.mode === 'big' && /cluster|vault-v/.test(sg.text) && /Gallery/.test(sg.text) && /Speaker/.test(sg.text) && /sealed/.test(sg.text) && /Compact/.test(sg.text), sg);
+    const wBig = await page.evaluate(() => Math.round(document.querySelector('#keo-cxstage .panel').getBoundingClientRect().width));
+    check('  its width is about 760 px', wBig >= 700 && wBig <= 800, wBig);
+    const tileE = await page.evaluate(() => { const t = [...document.querySelectorAll('#keo-cxstage .panel .grid .vt')].find((x) => !x.classList.contains('mine') && (x.querySelector('.nm') || {}).textContent === 'Someone'); if (!t) return null; const r = t.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+    await page.mouse.move(tileE.x, tileE.y);
+    await page.click('#keo-cxstage .panel .grid .vt:not(.mine) button.pin');
+    check('pointing at the other person\'s tile shows a pin and a real click on it pins them', await until(async () => await page.evaluate(() => !!document.querySelector('#keo-cxstage .panel .grid .vt:not(.mine) button.pin.pinned')), 10000));
+    check('  the picture keeps playing after the pin (the same element, more frames)', await until(async () => { const q = (await pics()).filter((p) => !p.mine); return q.length === 1 && q[0].frames > ps[0].frames && q[0].live; }, 20000), await pics());
+    await stageClick('.panel .hd button[data-act="size-circles"]');
+    sg = await stageNow();
+    check('Circles: the panel is gone, there is a round picture for each of the two people and the other person\'s is playing', sg.mode === 'circles' && sg.discs === 2 && await until(async () => { const q = (await pics()).filter((p) => !p.mine); return q.length === 1 && q[0].w > 0 && q[0].live; }, 20000), [sg, await pics()]);
+    check('  the big stage\'s pictures were let go (no <video> left among its tiles, and the question\'s preview holds no stream)', (await page.evaluate(() => document.querySelectorAll('#keo-cxstage .panel .grid video').length)) === 0 && (await page.evaluate(() => [...document.querySelectorAll('#keo-cxstage .confirm video, #keo-cxstage .dconfirm video')].filter((v) => v.srcObject).length)) === 0);
+
+    // the camera is turned on again from the circles and the question is left open, so that Leave has a camera to let go that was only being previewed (the earlier steps had turned it off; a camera that is being SENT is stopped by the call client itself, a camera that is only previewed is stopped by the shell alone)
+    const vAsksBefore = (await videoAsks()).length, outBefore = (await rtp()).outV;
+    await stageClick('.dock .ctlpill button[data-act="camera"]');
+    check('in the circles, Camera on asks the browser for the camera again and the question comes above the pill, with nothing sent yet',
+      await until(async () => await page.evaluate(() => { const q = document.querySelector('#keo-cxstage .dconfirm'); return !!q && !q.hidden; }), 15000) && (await videoAsks()).length === vAsksBefore + 1 && (await rtp()).outV === outBefore, [vAsksBefore, (await videoAsks()).length, outBefore, (await rtp()).outV]);
+    check('  the camera is on for the person alone: one live camera track, the preview in the question, and still nothing sent',
+      (await camTracks()).filter((s) => s === 'live').length === 1 && await page.evaluate(() => { const v = document.querySelector('#keo-cxstage .dconfirm video'); return !!v && !!v.srcObject; }) && (await rtp()).outV === outBefore, [await camTracks(), outBefore, await rtp()]);
+
+    // Leave: everything is let go
+    await stageClick('.dock .ctlpill button.hang');
+    check('Leave in the circles ends the call: the stage is gone and the call holds only the other person', await until(async () => { const s = await stageNow(); return s && !s.shown; }, 15000) && await until(async () => relay.rooms.get(cxOf[CLV]) && relay.rooms.get(cxOf[CLV]).size === 1, 15000), [await stageNow(), relay.rooms.get(cxOf[CLV]) && relay.rooms.get(cxOf[CLV]).size]);
+    check('  every picture is let go: no <video> with a stream in the stage, the camera (that was only being previewed) and microphone tracks are ended', (await page.evaluate(() => [...document.querySelectorAll('#keo-cxstage video')].filter((v) => v.srcObject).length)) === 0 && await page.evaluate(() => window.__cc.streams.every((s) => s.getTracks().every((t) => t.readyState === 'ended'))), await camTracks());
+    await page.click('#keo-cxcall button.close').catch(() => {});
+    await tabVE.evaluate(() => window.leave()).catch(() => {});
+    check('  and when the other person has left too the relay holds no room', await until(async () => relay.rooms.size === 0, 15000), relay.rooms.size);
+    const evsV = (await frame.evaluate(() => window.__ev.slice())).join('');
+    check('nothing the world was told in the video call holds an identity, a key, a ticket, a stream or a picture', !/did:keo|k1\.|MediaStream|blob:|data:image/.test(evsV) && evsV.indexOf(KV1) < 0, evsV.slice(0, 200));
+
     phase = 'L';
     p1 = keoCall(frame, 'cx.create', { name: 'vault-b', host: H.host, join: 'invite', sealed: true }); await ask(true); r = await p1;
     check('(setup) the page makes a second private constellation, vault-b', r.ok && r.r.keyed === true, r);
     r = await keoCall(frame, 'cx.call', { address: H.host + '/c/vault-b' });
     await page.click('#keo-cxcall button.join');
     const again2 = await until(async () => { const s = (await keoCall(frame, 'cx.call.state')).r; return s && s.state === 'active'; }, 30000);
-    check('a second call is joined with a new ticket', again2 && eq(tickets().slice(tL).filter((x) => !/vault-(p-)?r\/call$/.test(x)).map((x) => x.replace(origin, '')), ['POST /c/vault-b/call']), tickets().slice(tL));
+    check('a second call is joined with a new ticket', again2 && eq(tickets().slice(tL).filter((x) => !/vault-(p-r|r|v-c)\/call$/.test(x)).map((x) => x.replace(origin, '')), ['POST /c/vault-b/call']), tickets().slice(tL));
     await inPage(page, () => window.keoIdentity.signOut());
     await sleep(1500);
     check('signing out ends the call: the panel is gone and the microphone is let go', (await panel()) === null && await page.evaluate(() => window.__cc.streams.every((s) => s.getTracks().every((t) => t.readyState === 'ended'))));
@@ -733,7 +890,7 @@ const COUNTERS = `(() => {
     // ---- what the page did and what the world was told --------------------------------------------------------------------------------------
     phase = 'M';
     const own = hostReqs();
-    const okReq = (x) => /^GET /.test(x) || /^POST \S+\/c\/[a-z0-9-]+\/events$/.test(x) || /^POST \S+\/c\/vault(-b|-r|-p-r)?\/call$/.test(x);
+    const okReq = (x) => /^GET /.test(x) || /^POST \S+\/c\/[a-z0-9-]+\/events$/.test(x) || /^POST \S+\/c\/vault(-b|-r|-p-r|-v-c)?\/call$/.test(x);
     check('the page asked the host only for plain reads, event posts and the tickets of its calls', own.length > 0 && own.every(okReq), own.filter((x) => !okReq(x)));
     const relayReqs = outside.filter((x) => x.indexOf(relay.url) >= 0);
     check('the page talked to the relay only with the relay client\'s own requests (the event stream and the calls)', relayReqs.length > 0 && relayReqs.every((x) => /^(GET|POST) \S+\/v1\/(events|rpc)$/.test(x)), relayReqs.filter((x) => !/^(GET|POST) \S+\/v1\/(events|rpc)$/.test(x)));

@@ -145,7 +145,7 @@
   function roomOpenText(who, room, member) {
     var out = ['Your webputer asked for this. If you did not just press Open, press Cancel.'];
     out.push(who.name + ' is a cluster of ' + room.parent + ' on ' + who.host + '.');
-    out.push(room.video ? 'It has voice and video. Video is not available on this screen yet, so only sound can be used.' : room.voice ? 'It has voice.' : 'It has no voice or video.');
+    out.push(room.video ? 'It has voice and video.' : room.voice ? 'It has voice.' : 'It has no voice or video.');
     out.push(room.ephemeral ? 'It does not keep its chat, so there is no chat to read in it.' : 'It keeps its chat.');
     out.push(room.sealed
       ? 'It is private: its messages are sealed with a key that only its members hold, and keo opens them with the keys this device holds.'
@@ -156,7 +156,7 @@
     out.push('Opening it shows it in a window here. keo reads its log from the host with plain requests that carry no passkey and no signature, and again every ten seconds while ' +
       'the window is open. Opening turns on no microphone or camera and writes nothing.');
     if (room.voice) out.push(room.sealed && member === true && room.archived !== true
-      ? 'A call starts only if you press Join call in that window, and keo asks you again then.'
+      ? 'A call starts only if you press Join call in that window, and keo asks you again then.' + (room.video ? ' You join with sound only: your camera stays off until you turn it on inside the call, and keo asks you again before it is turned on.' : '')
       : 'No call can be made from there: a call needs a private cluster that you are in and that is not archived.');
     return out.join(' ');
   }

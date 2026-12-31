@@ -155,7 +155,7 @@ const COUNTERS = `(() => { if (window.__cc) return; window.__cc = { gum: [], str
     await until(async () => /What it has/.test(await detailWords()), 20000);
     const jb = await until(() => rectOfButton(frame, 'Join call', '.lounge-cluster-detail'), 20000);
     words = await detailWords();
-    check('a private cluster with voice, for a member, offers a Join call button, and now says only video is not available', !!jb && /Video is not available on this screen yet/.test(words) && !/Voice, video and chat/.test(words), words);
+    check('a private cluster with voice, for a member, offers a Join call button, and no longer says that video is not available (the shell draws it)', !!jb && !/not available on this screen yet/.test(words) && !/Voice, video and chat/.test(words), words);
     await page.screenshot({ path: path.join(WORK, 'cu-1-detail.png') });
 
     // ---- the button asks the shell; the shell's panel takes the click that starts the sound --------------------------------------------------------
@@ -226,8 +226,8 @@ const COUNTERS = `(() => { if (window.__cc) return; window.__cc = { gum: [], str
     check('(setup) asking to join talk gives the card', r.ok && r.r.state === 'asking' && !!cardT, r);
     check('the card is headed with the title the owner gave and the line about what is going on, and the tooltip and the line under keep the real name, the place and the host',
       !!cardT && cardT.title === 'Game club' && cardT.activity === 'Playing on Tuesday' && cardT.address === H.host + '/c/talk' && cardT.where === 'talk \u00b7 cluster of hall \u00b7 ' + H.host, cardT);
-    check('the chips say what kind of call and cluster it is: Voice only, Private, Chat kept (and no sound-only warning: it has no video)',
-      !!cardT && eq(cardT.chips, [{ text: 'Voice only', warn: false }, { text: 'Private', warn: false }, { text: 'Chat kept', warn: false }]), cardT);
+    check('the chips say what kind of call and cluster it is: Voice only, Private, Chat kept (it has no video: no warning chip, and its consent sentence says nothing of a camera)',
+      !!cardT && eq(cardT.chips, [{ text: 'Voice only', warn: false }, { text: 'Private', warn: false }, { text: 'Chat kept', warn: false }]) && !/camera/i.test(cardT.consent || ''), cardT);
     check('nobody has announced a call here, so it says nobody is in it; the sentence names the CLUSTER\'s members; the buttons are Join call and Cancel',
       !!cardT && cardT.label === 'In the call' && cardT.liveOff && /^Nobody is in the call yet/.test(cardT.empty || '') && cardT.pics === 0 && /only this cluster's members hold/.test(cardT.consent || '') && eq(cardT.buttons, ['Join call', 'Cancel']), cardT);
     check('laid out as designed and inside the screen: header, chips, who is there, consent, buttons, nothing overflowing, nothing outside the card, nothing cut',
@@ -245,8 +245,8 @@ const COUNTERS = `(() => { if (window.__cc) return; window.__cc = { gum: [], str
     r = await keoCall(frame, 'cx.call', { address: H.host + '/c/vid' });
     const cardV = await callCard.snapshot(page);
     check('(setup) asking to join vid gives the card', r.ok && r.r.state === 'asking' && !!cardV, r);
-    check('a cluster with video says Voice and video and that no chat is kept, and warns in its own chip that only sound is possible on this screen',
-      !!cardV && eq(cardV.chips, [{ text: 'Voice and video', warn: false }, { text: 'Private', warn: false }, { text: 'No chat kept', warn: false }, { text: 'Sound only on this screen', warn: true }]), cardV);
+    check('a cluster with video says Voice and video and that no chat is kept, has no amber chip about sound only any more, and its consent sentence says the camera stays off until it is turned on inside the call',
+      !!cardV && eq(cardV.chips, [{ text: 'Voice and video', warn: false }, { text: 'Private', warn: false }, { text: 'No chat kept', warn: false }]) && /Your camera stays off until you turn it on inside the call\./.test(cardV.consent), cardV);
     check('the 80-character title and the 40-character line are drawn cut with an ellipsis inside the card (the title is the full text in the element), and the real name stays on the line below',
       !!cardV && cardV.title === LONG && cardV.cut.length >= 1 && eq(cardV.outside, []) && eq(cardV.over, []) && cardV.inScreen && cardV.where === 'vid \u00b7 cluster of hall \u00b7 ' + H.host && cardV.order, cardV);
     await page.screenshot({ path: path.join(WORK, 'cu-4-card-vid.png') });
