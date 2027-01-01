@@ -130,6 +130,17 @@ module("lively.identity.PlaceNames")
       return p2 ? "Near " + p2.n : null;
     }
 
+    function plainWord(s) { return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase(); }
+
+    // The other way round: the square a town lies in, from its name as somebody wrote it ("Lisbon, PT": what follows the comma is for people and is not read; capitals and accents do not
+    // matter). Of several towns of one name, the most populous. -> { name, code }, or null when none is listed or the places are not loaded (yet). Sync: call ready() first.
+    function find(text) {
+      var want = plainWord(String(text || "").split(",")[0]), best = null, i;
+      if (!want || !list) return null;
+      for (i = 0; i < list.length; i++) if ((!best || list[i].pop > best.pop) && plainWord(list[i].n) === want) best = list[i];
+      return best ? { name: best.n, code: codeOf(best.lat, best.lng) } : null;
+    }
+
     // What a screen writes for a square when it has no name: the code in words
     function plainName(code) { return "Location " + code; }
 
@@ -145,7 +156,7 @@ module("lively.identity.PlaceNames")
     lively.identity.placeNames = {
       RE: RE, STEP: STEP, NEAR_KM: NEAR_KM,
       cellOf: cellOf, codeOf: codeOf, sizeWords: sizeWords,
-      ready: ready, nameOf: nameOf, plainName: plainName, label: label,
+      ready: ready, nameOf: nameOf, find: find, plainName: plainName, label: label,
     };
 
   }); // end module('lively.identity.PlaceNames')

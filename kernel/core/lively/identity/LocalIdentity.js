@@ -426,6 +426,20 @@ module("lively.identity.LocalIdentity")
       //   badgesSet(list)  -> the same, after the save   the WHOLE list as it should now be; the shell checks it as a whole.
       badgesGet: function badgesGet(thenDo) { this._run("badges.get", {}, 30000, thenDo); },
       badgesSet: function badgesSet(list, thenDo) { this._run("badges.set", { badges: list }, 30000, thenDo); },
+      // ─── the postcard Studio: the card being made, kept sealed on this device (shell/keo-studio.js). Nothing is sent from here. ───────
+      //   studioOpen()            -> { draft, stamps, limits, pictures, note }   the card or null, the ids of the stamps the person has, what a card is held to, their own
+      //                              photos and stickers ({ id, role, tray, mime, w, h, bytes }), and a sentence when something kept could not be read
+      //   studioSave(draft)       -> true   the whole card as it is now; null forgets it
+      //   studioAdd(role, bytes)  -> { id, role, tray, mime, w, h }   role: "photo" or "sticker"; the shell checks that it is a picture and nothing besides
+      //   studioRemove(id)        -> whether the card still holds the picture (it then stays until it is taken off the card)
+      //   studioHere(view)        where a refresh comes back to; only the postcards page may say it
+      //   postcardsGo(view)       moves to the postcards page ("studio" or "stamps"), a world of its own like the wiki's index
+      studioOpen: function studioOpen(thenDo) { this._run("studio.open", {}, 30000, thenDo); },
+      studioSave: function studioSave(draft, thenDo) { this._run("studio.save", { draft: draft }, 30000, thenDo); },
+      studioAdd: function studioAdd(role, bytes, thenDo) { this._run("studio.add", { role: role, bytes: bytes }, 30000, thenDo); },
+      studioRemove: function studioRemove(id, thenDo) { this._run("studio.remove", { id: id }, 30000, thenDo); },
+      studioHere: function studioHere(view, thenDo) { this._run("studio.here", { view: view }, 30000, thenDo); },
+      postcardsGo: function postcardsGo(view, thenDo) { this._run("world.go", { kind: "postcards", view: view }, 120000, thenDo); },
       // ─── webIDs: names a keo-server host keeps for this identity, written name@host (shell/keo-hostclient.js) ───────
       // The shell talks to the host and keeps the host's signed record sealed on this device. The world can only ASK: claiming and leaving
       // each put a question to the person (drawn by the shell, not by this window) and then ask for their passkey, so the timeout is the

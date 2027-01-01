@@ -764,6 +764,7 @@ module("lively.identity.MenuBarEntry")
               ["My files",           function () { self.openMyFiles(); }],
               ["Wiki",               function () { self.openWiki(); }],
               ["Diary",              function () { self.openDiary(); }],
+              ["Postcards",          function () { self.openPostcards(); }],
               ["Messages",           function () { self.openMessages(); }],
               ["Connect a device ...", function () { self.openPeerDialog(); }],
             ].concat(lively.identity.localIdentity && lively.identity.localIdentity.phoneReady
@@ -948,6 +949,13 @@ module("lively.identity.MenuBarEntry")
         // it), and a move that cannot save it stops, with the reason in the status line.
         openWiki: function openWiki() {
           lively.identity.localIdentity.wikiIndexGo({}, function (err) {
+            if (err) $world.setStatusMessage(err.message || String(err), Color.red, 5);
+          });
+        },
+
+        // The person's postcards (a local identity): goes to the page where they are made, a world of its own like the wiki's index.
+        openPostcards: function openPostcards() {
+          lively.identity.localIdentity.postcardsGo("studio", function (err) {
             if (err) $world.setStatusMessage(err.message || String(err), Color.red, 5);
           });
         },
