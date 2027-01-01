@@ -223,7 +223,7 @@
   //      maxPostBytes (how much sealed text of posts to hold; default MAX_POST_BYTES) }
   function createReader(o) {
     if (!o || typeof o.host !== 'string' || typeof o.origin !== 'string' || typeof o.hostKey !== 'string') throw new Error('A reader needs the host, its origin and its pinned key.');
-    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0, created: null, posts: [], postBytes: 0, postsDropped: 0, cards: [], cardBytes: 0, cardsDropped: 0, textPosts: 0, carried: Object.create(null), carriedOrder: [], look: null, createdBy: null };
+    var R = { state: cs.emptyState(o.host), head: null, lastReceived: 0, chain: [], epochs: {}, logs: {}, fault: null, cache: new Map(), applied: 0, created: null, posts: [], postBytes: 0, postsDropped: 0, cards: [], cardBytes: 0, cardsDropped: 0, notes: [], noteBytes: 0, notesDropped: 0, textPosts: 0, carried: Object.create(null), carriedOrder: [], look: null, createdBy: null };
     var queue = Promise.resolve();
     var postCap = o.maxPostBytes > 0 ? o.maxPostBytes : MAX_POST_BYTES;   // `maxPostBytes` is for tests and callers that want less
     var clock = function () { return typeof o.now === 'function' ? o.now() : o.now === undefined ? Date.now() : o.now; };
@@ -266,6 +266,16 @@
       R.cards.push({ id: id, seq: rc.seq, author: author, receivedAt: rc.receivedAt, card: copy, size: size });
       R.cardBytes += size;
       while (R.cardBytes > postCap && R.cards.length > 1) { R.cardBytes -= R.cards.shift().size; R.cardsDropped++; }
+    }
+
+    // Keeps a public note (a description, an event or an answer to one, in the clear: keo-cxpost.js noteRead) that was taken. `role` is what the author WAS when the host took it, as for
+    // keepPost: the host already refuses a description or an event from anybody but an owner or an admin (keo-cxstate.js), and keo-cxfeed.js applies the same rule from this role again.
+    // Copied through JSON, so what is kept is plain data. The same bound as the cards, counted apart (`notesDropped`).
+    function keepNote(id, rc, author, note, role) {
+      var copy = JSON.parse(JSON.stringify(note)), size = JSON.stringify(copy).length;
+      R.notes.push({ id: id, seq: rc.seq, author: author, receivedAt: rc.receivedAt, role: role === 'owner' || role === 'admin' ? role : 'member', note: copy, size: size });
+      R.noteBytes += size;
+      while (R.noteBytes > postCap && R.notes.length > 1) { R.noteBytes -= R.notes.shift().size; R.notesDropped++; }
     }
 
     // Keeps the latest `room-set` that was taken: a room's settings and look. `author` is the verified statement's DID (an owner or an admin, by the rule). The body is
@@ -319,6 +329,7 @@
           if (ev.type === 'post' && S.policy && isObj(h.body)) {
             if (S.policy.sealed) { if (h.body.kind === 'sealed' && isObj(h.body.sealed)) keepPost(id, rc, v.did, h.body.sealed, S.members[v.did] && S.members[v.did].role); }
             else if (h.body.kind === 'card' && isObj(h.body.card)) keepCard(id, rc, v.did, h.body.card);
+            else if (h.body.kind === 'note' && isObj(h.body.note)) keepNote(id, rc, v.did, h.body.note, S.members[v.did] && S.members[v.did].role);
             else R.textPosts++;
           }
           if (ev.type === 'room-set' && isObj(h.body)) keepLook(rc, v.did, h.body);
@@ -381,6 +392,10 @@
       // the public postcards that were taken and are still held, oldest first: { id, seq, author, receivedAt, card } (see POSTS above). Fresh copies every time.
       cards: function () { return R.cards.map(function (c) { return { id: c.id, seq: c.seq, author: c.author, receivedAt: c.receivedAt, card: JSON.parse(JSON.stringify(c.card)) }; }); },
       get cardsDropped() { return R.cardsDropped; },
+      // the public notes (descriptions, events and answers in the clear) that were taken and are still held, oldest first: { id, seq, author, receivedAt, role (the author's role when it was
+      // taken), note }. Fresh copies every time. A constellation that is private holds none (its are sealed posts).
+      notes: function () { return R.notes.map(function (n) { return { id: n.id, seq: n.seq, author: n.author, receivedAt: n.receivedAt, role: n.role, note: JSON.parse(JSON.stringify(n.note)) }; }); },
+      get notesDropped() { return R.notesDropped; },
       // how many plain text posts were taken (a constellation that is not private; they are not cards and nothing here holds them)
       get textPosts() { return R.textPosts; },
       // the name record this author last carried (a fresh copy), or null. It is what the author SAID, not checked: see NAMES below and keo-hostclient.js `names`.

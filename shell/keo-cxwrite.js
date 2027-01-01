@@ -54,6 +54,9 @@
   function sentenceOf(e, fallback) { return e && typeof e.message === 'string' && e.message ? e.message : fallback; }
   function wipe(b) { if (b && b.fill) b.fill(0); }
   function mayChangeKey(me) { return !!me && (me.role === 'owner' || me.role === 'admin'); }
+  // A host that was made before a constellation could keep a description, an event or an answer in the clear refuses the whole post as "That is not a post." (its only rule for a body it
+  // does not know). It is the one reply that says the host is behind, not the person, so it is told in words; every other refusal is the host's own sentence, as it always was.
+  var HOST_BEHIND = 'This host does not keep a description, an event or answers to one yet (it refused them as "That is not a post."). Whoever runs it has to update it first. Nothing was changed.';
 
   // d: the pieces this file works with (the page's are in pageDeps; the tests give stand-ins).
   //   self() -> { did, label }         parse(text) -> { ok, host, name, address } | { ok: false, error }        nameError(n), hostError(h) -> sentence | null
@@ -691,8 +694,13 @@
       if (!d.post.aboutOf({ text: t })) throw say('Those words cannot be kept as a description.');     // control characters and the like: the rule the reader holds an entry to
       return t;
     }
-    // Every refusal is made BEFORE the question, in words. A description is kept only in a private constellation that is not a room: in one that is not private the log is readable by
-    // anybody who can reach the host, so it would be public however it is worded, and a room has its own title and activity line (roomSet).
+    // Every refusal is made BEFORE the question, in words. A description is kept in a constellation that is not a room (a room has its own title and activity line, roomSet). In a PRIVATE one
+    // it is sealed with the group's key; in one that is NOT private it is a note in the clear (keo-cxpost.js noteBody), which anybody who can reach the host can read and which the host
+    // itself refuses from anybody but an owner or an admin. The question says which (`public`).
+    async function sendClear(o) {
+      try { return await d.send(o); }
+      catch (e) { if (e && e.message === 'That is not a post.') throw say(HOST_BEHIND); throw e; }
+    }
     async function aboutSet(args) {
       var me = await d.self(), a = args || {}, p = d.parse(a.address);
       if (!p.ok) throw say(p.error);
@@ -701,8 +709,14 @@
       var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan(), mine = info.members[me.did];
       if (!mine) throw say('Only a member of ' + p.address + ' may change what it says about itself.');
       if (info.parent !== undefined) throw say(p.name + ' is a cluster. A cluster says what it is in its own settings (the gear on its card in the lounge).');
-      if (!plan.sealed) throw say('What a constellation says about itself is only kept in a private one for now. ' + p.name + ' is not private.');
       if (!mayChangeKey(mine)) throw say('Only an owner or an admin of ' + p.address + ' may change what it says about itself.');
+      if (!plan.sealed) {
+        // in the clear: no key is read or made, and nothing waits for one
+        var yesPublic = await a.confirm({ address: p.address, host: p.host, name: p.name, text: text, clearing: text === '', public: true });
+        if (yesPublic !== true) throw say('Not changed: it was not confirmed.');
+        var sentPublic = await sendClear({ host: p.host, name: p.name, type: 'post', cx: info.cx, body: d.post.noteBody(d.post.aboutOf({ text: text })), via: a.via });
+        return { address: p.address, id: sentPublic.id, seq: sentPublic.seq };
+      }
       if (!reader.canPost()) {
         if (info.epoch.n === 0) throw say('This constellation has no key yet, so nothing can be kept in it. Give the key from the Constellations window.');
         throw say('People have come or left since the last key was made, so the key must be renewed before anything can be kept in it. Give the key from the Constellations window.');
@@ -769,20 +783,26 @@
       }
       var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan(), mine = info.members[me.did];
       if (!mine) throw say('Only a member of ' + p.address + ' may change its next event.');
-      if (info.parent !== undefined) throw say(p.name + ' is a cluster. The next event belongs to a private constellation, not to a cluster in it.');
-      if (!plan.sealed) throw say('The next event is only kept in a private constellation for now. ' + p.name + ' is not private.');
+      if (info.parent !== undefined) throw say(p.name + ' is a cluster. The next event belongs to a constellation, not to a cluster in it.');
       if (!mayChangeKey(mine)) throw say('Only an owner or an admin of ' + p.address + ' may change its next event.');
-      if (!reader.canPost()) throw say(keyProblem(info, plan, mine, 'anything can be kept in it'));
-      var n = info.epoch.n, noKey = 'This device does not hold the group\'s current key yet. Open the keys that wait for you first (Approve), then try again.';
-      var held = await d.keys.get(info.cx, n);
-      if (!held) throw say(noKey);
-      wipe(held);
+      var clear = !plan.sealed, n = 0, noKey = 'This device does not hold the group\'s current key yet. Open the keys that wait for you first (Approve), then try again.';
+      if (!clear) {
+        if (!reader.canPost()) throw say(keyProblem(info, plan, mine, 'anything can be kept in it'));
+        n = info.epoch.n;
+        var held = await d.keys.get(info.cx, n);
+        if (!held) throw say(noKey);
+        wipe(held);
+      }
       var cur = await d.eventNow(p.address), live = cur && cur.at >= nowMs() ? cur : null;
       if (typeof a.of === 'string' && (!live || live.root !== a.of)) throw say(EVENT_STALE);
       if (typeof a.of !== 'string' && live) throw say('Somebody has already set the next event (' + live.title + '). ' + EVENT_STALE);
       var yes = await a.confirm({ address: p.address, host: p.host, name: p.name, remove: remove, editing: typeof a.of === 'string', title: remove ? live.title : title, start: remove ? live.start : a.start, where: remove ? live.where : (where === undefined ? '' : where),
-        answers: remove || typeof a.of === 'string' ? live.answers.length : 0 });
+        answers: remove || typeof a.of === 'string' ? live.answers.length : 0, public: clear });
       if (yes !== true) throw say('Not changed: it was not confirmed.');
+      if (clear) {
+        var sentClear = await sendClear({ host: p.host, name: p.name, type: 'post', cx: info.cx, body: d.post.noteBody(d.post.eventOf(body)), via: a.via });
+        return { address: p.address, id: sentClear.id, seq: sentClear.seq };
+      }
       var key = await d.keys.get(info.cx, n);
       if (!key) throw say(noKey);
       var sealed;
@@ -807,21 +827,27 @@
       if (typeof a.event !== 'string' || !EVENT_ID_RE.test(a.event)) throw say('That is not the id of an event.');
       var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan(), mine = info.members[me.did];
       if (!mine) throw say('Only a member of ' + p.address + ' may answer its events. Join it first, or ask an owner or an admin to add you.');
-      if (info.parent !== undefined) throw say(p.name + ' is a cluster. The next event belongs to a private constellation, not to a cluster in it.');
-      if (!plan.sealed) throw say('The next event is only kept in a private constellation for now. ' + p.name + ' is not private.');
-      if (!reader.canPost()) throw say(keyProblem(info, plan, mine, 'anybody can answer'));
+      if (info.parent !== undefined) throw say(p.name + ' is a cluster. The next event belongs to a constellation, not to a cluster in it.');
+      var clearAnswer = !plan.sealed;
+      if (!clearAnswer && !reader.canPost()) throw say(keyProblem(info, plan, mine, 'anybody can answer'));
       // the place is taken first, before any key is read or any question asked, and given back if nothing is sent (as for a reaction)
       var slotKey = me.did + '|' + info.cx, slot = rsvpLimit.take(slotKey, p.address);
       try {
-        var n = info.epoch.n, noKey = 'This device does not hold the group\'s current key yet. Open the keys that wait for you first (Approve), then try again.';
-        var held = await d.keys.get(info.cx, n);
-        if (!held) throw say(noKey);
-        wipe(held);
+        var n = clearAnswer ? 0 : info.epoch.n, noKey = 'This device does not hold the group\'s current key yet. Open the keys that wait for you first (Approve), then try again.';
+        if (!clearAnswer) {
+          var held = await d.keys.get(info.cx, n);
+          if (!held) throw say(noKey);
+          wipe(held);
+        }
         var cur = await d.eventNow(p.address);
         if (!cur || cur.at < nowMs()) throw say('There is no next event to answer.');
         if (cur.root !== a.event) throw say(EVENT_STALE);
-        var yes = await a.confirm({ address: p.address, host: p.host, name: p.name, what: a.what, title: cur.title, start: cur.start, where: cur.where });
+        var yes = await a.confirm({ address: p.address, host: p.host, name: p.name, what: a.what, title: cur.title, start: cur.start, where: cur.where, public: clearAnswer });
         if (yes !== true) throw say('Not sent: it was not confirmed.');
+        if (clearAnswer) {
+          var sentAnswer = await sendClear({ host: p.host, name: p.name, type: 'post', cx: info.cx, body: d.post.noteBody(d.post.rsvpOf({ event: a.event, what: a.what })), via: a.via });
+          return { address: p.address, id: sentAnswer.id, seq: sentAnswer.seq, what: a.what };
+        }
         var key = await d.keys.get(info.cx, n), body;
         if (!key) throw say(noKey);
         try { body = await d.post.sealRsvp(key, { space: info.cx, epoch: n, author: me.did }, { event: a.event, what: a.what }); }

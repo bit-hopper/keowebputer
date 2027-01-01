@@ -6,7 +6,7 @@
 // of tests/cxlog-fixtures.js) is an ordinary member who answers, and who also tries to set an event (which readers must ignore: only an owner or an admin counts, by the role the host saw).
 //
 // What it shows: the files are in the package; nobody signed in is refused; what cannot be done (an address that is a webID, no or too long a title, a time that is not a time or has passed,
-// a constellation that is not private, one the person is not in, one the host does not hold, an id that is not an event's, taking away with no event named, answering with no event or a
+// one the person is not in, one the host does not hold, an id that is not an event's, taking away with no event named, answering with no event or a
 // wrong word) is refused in words with NO question and NO POST; the first event puts the shell's question (its words checked), a "no" sends nothing and asks the authenticator nothing, a
 // "yes" sends ONE POST and the host holds a sealed post with not one word of the event in its log, which Node opens, as the page's identity, to exactly that event; cx.feed carries `event`
 // with the card's fields (id, title, startsAt, location, attendees, attendeeCount, maybeCount, myRsvp) and a post is no row of the reel; a member's answer made in Node is counted; the page's
@@ -182,7 +182,7 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
     let feed = await feedOf('ring');
     check('a private constellation with no event: the feed carries event: null (a shell that keeps events says so) and the space has no word of it', feed.event === null && feed.postcards.length === 0 && !('event' in (feed.space || {})), [feed.event, feed.space]);
     const gfeed = await feedOf('garden');
-    check('a constellation that is not private carries no event member at all', gfeed.postcards !== undefined && !('event' in gfeed), Object.keys(gfeed));
+    check('a constellation that is not private now says what it says about itself too (slice d): an empty description and no event (null), not no member at all', gfeed.postcards !== undefined && gfeed.event === null && gfeed.space && gfeed.space.about === '', [gfeed.event, gfeed.space]);
 
     // ---- what cannot be done: no question, no POST ---------------------------------------------------------------------------------------------
     phase = 'E';
@@ -194,24 +194,22 @@ const inPage = (page, fn, arg) => page.evaluate(async ([src, a]) => {
       ['a place of 121 characters', { title: 'x', start: FUT, where: 'y'.repeat(121) }, /at most 120 characters/], ['no time', { title: 'x' }, /Give the date and time/],
       ['a time that is not a time', { title: 'x', start: 'tomorrow' }, /Give the date and time/], ['a time that has passed', { title: 'x', start: '2001-01-01T10:00:00+00:00' }, /already passed/],
       ['a change that names something that is not an id', { title: 'x', start: FUT, of: 'abc' }, /not the id of an event/], ['taking away with no event named', { remove: true }, /Say which event/],
-      ['a constellation that is not private', { address: H.host + '/c/garden', title: 'x', start: FUT }, /only kept in a private constellation/],
       ['a private constellation the person is not in', { address: H.host + '/c/stranger', title: 'x', start: FUT }, /Only a member of/],
       ['a constellation the host does not hold', { address: H.host + '/c/ghost', title: 'x', start: FUT }, /has no constellation named ghost/],
       ['a change when there is no event', { title: 'x', start: FUT, of: 'A'.repeat(43) }, /changed since you opened it/]
     ];
     const caseOut = [];
     for (const [what, a, re] of evCases) { const o = await keoCall(frame, 'cx.eventset', Object.assign({ address: ringA() }, a)); caseOut.push([what, o.ok === false && re.test(o.e) && !(await questionUp()), o.e]); }
-    check('thirteen requests to set an event that cannot be made are each refused in their own words, with no question', caseOut.every((x) => x[1]), caseOut.filter((x) => !x[1]));
+    check('twelve requests to set an event that cannot be made are each refused in their own words, with no question', caseOut.every((x) => x[1]), caseOut.filter((x) => !x[1]));
     const rsCases = [
       ['an answer that is not one', { address: ringA(), event: 'a'.repeat(43), what: 'yes' }, /not an answer/], ['no event named', { address: ringA(), what: 'going' }, /not the id of an event/],
       ['an id that is not an event\'s', { address: ringA(), event: 'abc', what: 'going' }, /not the id of an event/], ['an event when there is none', { address: ringA(), event: 'a'.repeat(43), what: 'going' }, /There is no next event to answer/],
-      ['a constellation that is not private', { address: H.host + '/c/garden', event: 'a'.repeat(43), what: 'going' }, /only kept in a private constellation/],
       ['a private constellation the person is not in', { address: H.host + '/c/stranger', event: 'a'.repeat(43), what: 'going' }, /Only a member of/],
       ['a constellation the host does not hold', { address: H.host + '/c/ghost', event: 'a'.repeat(43), what: 'going' }, /has no constellation named ghost/]
     ];
     const rsOut = [];
     for (const [what, a, re] of rsCases) { const o = await keoCall(frame, 'cx.rsvp', a); rsOut.push([what, o.ok === false && re.test(o.e) && !(await questionUp()), o.e]); }
-    check('seven requests to answer that cannot be made are each refused in their own words, with no question', rsOut.every((x) => x[1]), rsOut.filter((x) => !x[1]));
+    check('six requests to answer that cannot be made are each refused in their own words, with no question', rsOut.every((x) => x[1]), rsOut.filter((x) => !x[1]));
     check('...and not one POST was sent for any of them, and the authenticator was asked for nothing', posts().length === p0 && (await signCount()) === c0, [posts().slice(p0), (await signCount()) - c0]);
 
     // ---- the first event: the question, a "no", a "yes" -------------------------------------------------------------------------------------------------

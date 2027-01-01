@@ -14,7 +14,7 @@
 // without the reel moving; a later description written by a MEMBER still does not replace the owner's; emptying the box takes the description away (the question says so); a long
 // description in a narrow window ends in an ellipsis with all of it in the tooltip and nothing runs out of the panel; an ADMIN (grove, made in Node) has the gear and may change it,
 // and what the OWNER wrote there is shown; an ordinary MEMBER (garden) sees the description but has no gear, and the shell refuses its attempt in words with no question; a PUBLIC
-// constellation (plaza) has no pills and no gear and its panel is what it was (public . N members), and the shell refuses a description there; no request of the world frame to a
+// constellation (plaza) draws the same panel with Wiki and Canvas and no Map, no gear for an ordinary member, and the shell refuses a description from one (only an owner or an admin writes it); no request of the world frame to a
 // host; no page error.
 // Usage: [KEO_HEADLESS=1] node tests/keo-lounge-about-ui-test.js <repo root> <package folder, built as it is with the kernel files> <work dir> <keo-server folder>   (headed unless KEO_HEADLESS=1)
 // Use a FRESH work dir for every run.
@@ -464,7 +464,7 @@ const isPink = (c) => /232, ?73, ?126/.test(c);
     p1 = keoCall(frame, 'cx.join', { address: addr('plaza') }); await ask(true); r = await p1;
     check('(setup) the page joins plaza, which is not private', r.ok, r);
     rf = await refused(addr('plaza'));
-    check('a constellation that is not private is refused in words (nothing said there is private), before any question', rf.o.ok === false && /only kept in a private one for now\. plaza is not private\./.test(rf.o.e) && !rf.asked && rf.posts === 0, rf);
+    check('an ordinary member of a constellation that is not private is refused in words (only an owner or an admin writes its description, and it is public, not sealed), before any question', rf.o.ok === false && /^Only an owner or an admin of \S+\/c\/plaza may change what it says about itself\.$/.test(rf.o.e) && !rf.asked && rf.posts === 0, rf);
 
     // ---- J: a constellation made in Node, the page an ADMIN and the owner's description (grove), and one where the page is an ordinary member (garden) -------------------
     phase = 'J';
@@ -531,7 +531,8 @@ const isPink = (c) => /232, ?73, ?126/.test(c);
     const lg3 = await openLounge(addr('plaza'));
     check('(setup) the lounge of plaza opens', !!lg3);
     P = await until(async () => { const pp = await readPanel(frame); return pp && pp.space && pp.space.isPrivate === false ? pp : null; }, 40000);
-    check('plaza (not private) has its panel as it was: "public . N members", no pills, no gear, no description and no creator line from the new code', !!P && /^public \u00b7 \d+ members?$/.test(panelTexts(P)[2] || '') && P.pills.length === 0 && P.gear === null && P.space.about === undefined && !P.texts.some((t) => /^Created .* by /.test(t.text)), P && [panelTexts(P), P.pills.length, P.gear, P.space]);
+    check('plaza (not private, the page an ordinary member) has the same fuller panel (slice d): "public . N members", the creator line, Wiki and Canvas and NO Map, no gear, no description, no "You are a member" sentence and no Join', !!P && /^public \u00b7 \d+ members?$/.test(panelTexts(P)[2] || '') && eq(P.pills.map((x) => x.label), ['Wiki', 'Canvas']) && P.gear === null && P.space.about === '' && P.texts.some((t) => /^Created .* by /.test(t.text)) &&
+      !P.texts.some((t) => /You are (not )?a member/.test(t.text)) && !P.texts.some((t) => t.text === 'Join'), P && [panelTexts(P), P.pills.map((x) => x.label), P.gear, P.space]);
 
     phase = 'Z';
     check('every request of the world frame stayed inside the package and the test\'s hosts: no host-shaped request from the world', hostShaped.length === 0, hostShaped);

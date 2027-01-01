@@ -249,7 +249,7 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     // what the screen is told about the constellation itself: counts and yes/no only
     const resA = await FD.gather({ reader: r, keys: {}, post: PX, viewer: A.did }), resN = await FD.gather({ reader: r, keys: {}, post: PX, viewer: N.did }), resNone = await FD.gather({ reader: r, keys: {}, post: PX });
     const firstAt = hp.entries[0].receipt.receivedAt;
-    ok('the space summary of a public constellation: not private, three people (the owner and two joined), open to join, created at the host\'s time for the first entry', resA.space.isPrivate === false && resA.space.members === 3 && resA.space.join === 'open' && resA.space.created === firstAt && eq(Object.keys(resA.space).sort(), ['created', 'isPrivate', 'join', 'manage', 'member', 'members', 'room']), resA.space);
+    ok('the space summary of a public constellation: not private, three people (the owner and two joined), open to join, created at the host\'s time for the first entry', resA.space.isPrivate === false && resA.space.members === 3 && resA.space.join === 'open' && resA.space.created === firstAt && eq(Object.keys(resA.space).sort(), ['about', 'created', 'isPrivate', 'join', 'manage', 'member', 'members', 'room']) && resA.space.about === '', resA.space);
     {
       // manage: the owner and an admin yes, an ordinary member, a stranger and nobody asked no; room: only for a constellation whose genesis names a parent. Only yes or no, never a DID.
       await take(hp, O, 'member-add', { did: N.did, role: 'admin' });
@@ -675,7 +675,7 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     const pub = newHost('open-one');
     await take(pub, O, 'genesis', { name: 'open-one', host: HOST, policy: { join: 'open' } });
     const pres = await FD.gather({ reader: (await readHost(pub, 'open-one')).reader, keys: {}, post: PX, viewer: O.did });
-    ok('a constellation that is not private has no description member either, and still says who began it', !('about' in pres.space) && pres.creator === O.did, [pres.space, pres.creator]);
+    ok('a constellation that is not private says an empty description when nobody has written one (public notes: see the section on them), and still says who began it', pres.space.about === '' && pres.creator === O.did, [pres.space, pres.creator]);
   });
 
   // WHO IS IN (the members column of a room window): the log's own list of people, in the order a window draws them, and the list the world is handed.
@@ -919,7 +919,7 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     const pub = newHost('open-mill');
     await take(pub, O, 'genesis', { name: 'open-mill', host: HOST, policy: { join: 'open' } });
     const pres = await FD.gather({ reader: (await readHost(pub, 'open-mill')).reader, keys: {}, post: PX, viewer: O.did });
-    ok('a constellation that is not private has none either', pres.event === undefined && !('event' in FD.feedPage(pres, PX, {}, NOW)));
+    ok('a constellation that is not private has no event until an owner or an admin sets one: null, and the feed answer carries it', pres.event === null && FD.feedPage(pres, PX, {}, NOW).event === null);
     // a device that holds no key cannot tell: nothing is known and the posts wait
     const nokey = await FD.gather({ reader: (await readHost(h, 'mill')).reader, keys: { get: async () => null }, post: PX, viewer: O.did });
     ok('a device that holds no key knows of no event (it cannot tell which post is one) and says the posts wait', nokey.event === null && nokey.waiting > 10 && FD.noteOf(nokey).length > 0, [nokey.event, nokey.waiting]);
@@ -955,6 +955,115 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     const pres = await FD.gather({ reader: (await readHost(pub, 'open-spot')).reader, keys: {}, post: PX, viewer: O.did });
     const ppage = FD.feedPage(pres, PX, {});
     ok('a public card with a place is dropped by the reader\'s own check, and the one without is shown', ppage.postcards.length === 1 && !('location' in (ppage.postcards[0].envelope.state || {})), ppage.postcards.map((p) => p.envelope.state));
+  });
+
+
+  // ------------------------------------------------------------------------------------------------------------------------------------------------
+  await section('what a PUBLIC constellation says about itself, its next event and the answers to it: notes in the clear, read with no key, by the role the host saw', async () => {
+    const h = newHost('plaza'), MARK = 2 * MIN, FUT = '2099-06-01T18:00:00+00:00', FUT2 = '2099-07-02T09:30:00-07:00';
+    await take(h, O, 'genesis', { name: 'plaza', host: HOST, policy: { join: 'open' } });
+    await take(h, O, 'member-add', { did: A.did, role: 'admin' });
+    await take(h, B, 'member-join', {}); await take(h, C, 'member-join', {});
+    const id = {}, note = async (label, P, obj, o) => { h.tick(MARK); id[label] = (await take(h, P, 'post', PX.noteBody(obj), o)).id; return id[label]; };
+    const about = (text) => PX.aboutOf({ text }), ev = (e) => PX.eventOf(e), rsvp = (root, what) => PX.rsvpOf({ event: id[root] || root, what });
+    const now = async (viewer, o) => FD.gather({ reader: (await readHost(h, 'plaza', o)).reader, keys: {}, post: PX, viewer: viewer || O.did });
+    const NOW = Date.now();
+    let res = await now();
+    ok('(setup) the log is read to the end by the real reader, and nothing has been written yet: an empty description and no event', res.sealed === false && res.space.isPrivate === false && res.space.about === '' && res.event === null && res.items.length === 0, [res.space, res.event]);
+    // the description
+    await note('m1', B, about('BY A MEMBER'));
+    res = await now();
+    const g0 = (await readHost(h, 'plaza')).reader;
+    ok('a description by an ordinary member is refused by the rule (disputed, in the host\'s words) and changes nothing', res.space.about === '' && g0.info().disputed.length === 1 && /Only an owner or an admin may change what a constellation says about itself/.test(g0.info().disputed[0].error) && g0.notes().length === 0, g0.info().disputed);
+    await note('o1', O, about('Seeds, swaps and slow Saturdays.'));
+    res = await now();
+    ok('the owner\'s description is the constellation\'s, read with no key at all', res.space.about === 'Seeds, swaps and slow Saturdays.' && res.waiting === 0 && res.broken === 0, res.space);
+    await note('a1', A, about('The admin changed it.'));
+    res = await now();
+    ok('an admin\'s later description replaces it (the latest of the owners and the admins decides)', res.space.about === 'The admin changed it.', res.space);
+    await note('o2', O, about(''));
+    res = await now();
+    ok('an empty description by an owner takes it away, and the older ones do not come back', res.space.about === '', res.space);
+    await note('o3', O, about('Back again.'));
+    ok('...and a later one is shown', (await now()).space.about === 'Back again.');
+    // the event
+    await note('m2', C, ev({ title: 'BY A MEMBER', start: FUT }));
+    res = await now();
+    ok('an event by an ordinary member is refused by the rule (disputed) and there is none', res.event === null && (await readHost(h, 'plaza')).reader.info().disputed.filter((d) => /set the next event/.test(d.error)).length === 1);
+    await note('e1', O, ev({ title: 'Seed swap', start: FUT, where: 'Elm Street hall' }));
+    res = await now();
+    ok('the owner\'s event is the constellation\'s: title, start, place and the id the answers name', res.event && res.event.title === 'Seed swap' && res.event.start === FUT && res.event.where === 'Elm Street hall' && res.event.root === id.e1 && res.event.answers.length === 0, res.event);
+    await note('r1', A, rsvp('e1', 'going')); await note('r2', B, rsvp('e1', 'maybe')); await note('r3', C, rsvp('e1', 'not_going'));
+    res = await now(B.did);
+    let v = FD.eventView(res.event, B.did, NOW);
+    ok('answers of members count by person, read in the clear: A going, B maybe, C not going; the viewer\'s own is B\'s', v.attendeeCount === 1 && v.maybeCount === 1 && eq(v.attendees, [A.did]) && v.myRsvp === 'maybe', v);
+    await note('r4', B, rsvp('e1', 'going'));
+    res = await now(B.did); v = FD.eventView(res.event, B.did, NOW);
+    ok('the latest answer of a person decides: B changed to going', v.attendeeCount === 2 && v.maybeCount === 0 && v.myRsvp === 'going', v);
+    await note('r5', N, rsvp('e1', 'going'));
+    res = await now();
+    ok('an answer by somebody who is not in the constellation is refused (disputed) and does not count', FD.eventView(res.event, O.did, NOW).attendeeCount === 2 && (await readHost(h, 'plaza')).reader.info().disputed.some((d) => /Only a member may post/.test(d.error)));
+    await note('e2', A, ev({ title: 'Seed swap (moved)', start: FUT2, where: 'Library', of: id.e1 }));
+    res = await now(); v = FD.eventView(res.event, O.did, NOW);
+    ok('an edit by an admin that names the event keeps the answers: new words and time, the same id, two still going', res.event.title === 'Seed swap (moved)' && res.event.root === id.e1 && res.event.id === id.e2 && v.id === id.e1 && v.attendeeCount === 2, [res.event, v]);
+    await note('e3', O, ev({ title: 'Bulb sale', start: FUT }));
+    res = await now(); v = FD.eventView(res.event, O.did, NOW);
+    ok('an event that names nothing begins a new one: new id, nobody has answered it', res.event.root === id.e3 && v.attendeeCount === 0 && v.myRsvp === null, [res.event, v]);
+    await note('e4', O, ev({ none: true }));
+    res = await now();
+    ok('taking the event away leaves none, and its answers are not shown for a later one', res.event === null && FD.feedPage(res, PX, {}, NOW).event === null);
+    // not shown where a card is, counted nowhere
+    await put_card();
+    async function put_card() { h.tick(MARK); id.c1 = (await take(h, A, 'post', { kind: 'card', card: card('A real card among the notes', { title: 'Hello' }) })).id; }
+    res = await now();
+    const feed = FD.feedPage(res, PX, {}, NOW);
+    ok('the notes are no row of the reel, no row of the chat (which holds only the card), no broken post, no plain text and no word in the reel\'s note; the card is the one row', feed.postcards.length === 1 && feed.postcards[0].objId === id.c1 && FD.chatPage(res, PX, {}).postcards.length === 1 && res.broken === 0 && res.waiting === 0 && res.texts === 0 && FD.noteOf(res) === '', [feed.postcards.length, res.broken, res.texts, FD.noteOf(res)]);
+    ok('one card (cardOf) refuses a note in words that say it is not a postcard, and a reply cannot be to a note', FD.cardOf(res, PX, id.o1).error === 'That post is not a postcard.' && FD.repliesPage(res, PX, id.o1, {}).error !== undefined);
+    ok('who began it is still the owner, and the space the world is handed holds no DID, id or key', res.creator === O.did && !/did:keo/.test(JSON.stringify(res.space)) && typeof res.space.about === 'string');
+    // what the reader keeps
+    const r = (await readHost(h, 'plaza')).reader, kept = r.notes();
+    ok('the reader keeps the notes that counted, oldest first, each with the author of the checked statement and the role that author had when the host took it', kept.length === 12 && kept.every((k, i) => i === 0 || k.seq > kept[i - 1].seq) && kept.find((k) => k.id === id.a1).role === 'admin' && kept.find((k) => k.id === id.o1).role === 'owner' && kept.find((k) => k.id === id.r2).role === 'member' && kept.find((k) => k.id === id.r2).author === B.did, kept.map((k) => k.role));
+    ok('what it hands out is fresh every time: changing it changes nothing inside', (() => { const a = r.notes(); a[0].note.text = 'changed'; a[0].role = 'owner'; a.length = 0; const b = r.notes(); return b.length === 12 && b[0].note.kind === 'about' && b[0].note.text === 'Seeds, swaps and slow Saturdays.' && b[0].role === 'owner'; })());
+    const tiny = (await readHost(h, 'plaza', { maxPostBytes: 1 })).reader;
+    ok('with a bound too small for any note the newest one is held and the older are counted as let go; the log is still read in full', tiny.notes().length === 1 && tiny.notesDropped === 11 && tiny.seq === r.seq && tiny.head === r.head, [tiny.notes().length, tiny.notesDropped]);
+    const squeezed = await now(O.did, { maxPostBytes: 1 });
+    ok('the feed says older posts were let go when notes were (the reel\'s note names them)', squeezed.dropped >= 11 && /older post/.test(FD.noteOf(squeezed)), [squeezed.dropped, FD.noteOf(squeezed)]);
+    // a reader with no notes (an older one) says no description and no event, and does not throw
+    const bare = { info: () => r.info(), cards: () => [], cardsDropped: 0, textPosts: 0 };
+    const old = await FD.gather({ reader: bare, keys: {}, post: PX, viewer: O.did });
+    ok('a reader that holds no notes at all gives an empty description and no event (and nothing is thrown)', old.space.about === '' && old.event === null);
+    // a note that is not one: the reader re-checks what it kept
+    const liar = { info: () => r.info(), cards: () => [], cardsDropped: 0, textPosts: 0, notes: () => [{ id: 'q'.repeat(43), seq: 99, author: O.did, receivedAt: new Date().toISOString(), role: 'owner', note: { v: 1, kind: 'about', text: 'x', extra: true } }], notesDropped: 0 };
+    const lied = await FD.gather({ reader: liar, keys: {}, post: PX, viewer: O.did });
+    ok('a kept note that is not exactly one is counted as broken and changes nothing', lied.broken === 1 && lied.space.about === '' && lied.items[0].state === 'broken', [lied.broken, lied.items]);
+    // the role the reader kept decides in the feed too, whatever a reader hands over: the host and the reducer already refuse such a note, so this is a layer of its own (a reader that
+    // was wrong, or a stand-in), and notes come out in the order the host numbered them even if a reader gives them in another
+    const nowIso = new Date().toISOString(), nid = (c) => c.repeat(43);
+    const standIn = (notes) => ({ info: () => r.info(), cards: () => [], cardsDropped: 0, textPosts: 0, notesDropped: 0, notes: () => notes });
+    const byMember = await FD.gather({ reader: standIn([
+      { id: nid('m'), seq: 90, author: B.did, receivedAt: nowIso, role: 'member', note: { v: 1, kind: 'about', text: 'BY A MEMBER' } },
+      { id: nid('n'), seq: 91, author: B.did, receivedAt: nowIso, role: 'member', note: { v: 1, kind: 'event', title: 'By a member', start: FUT } }]), keys: {}, post: PX, viewer: O.did });
+    ok('a kept description or event whose author was only a member when the host took it counts for nothing in the feed', byMember.space.about === '' && byMember.event === null && byMember.broken === 0, [byMember.space.about, byMember.event]);
+    const reversed = await FD.gather({ reader: standIn([
+      { id: nid('y'), seq: 96, author: O.did, receivedAt: nowIso, role: 'owner', note: { v: 1, kind: 'about', text: 'SECOND' } },
+      { id: nid('x'), seq: 95, author: A.did, receivedAt: nowIso, role: 'admin', note: { v: 1, kind: 'about', text: 'FIRST' } }]), keys: {}, post: PX, viewer: O.did });
+    ok('two descriptions handed over in the wrong order: the higher number wins, as the host numbered them', reversed.space.about === 'SECOND', reversed.space.about);
+    // a cluster keeps none
+    const rm = newHost('plaza-room');
+    await take(rm, O, 'genesis', { name: 'plaza-room', host: HOST, policy: { join: 'open' }, parent: 'plaza' });
+    await take(rm, O, 'post', PX.noteBody(about('words in a room')));
+    const rr = (await readHost(rm, 'plaza-room')).reader;
+    const rres = await FD.gather({ reader: rr, keys: {}, post: PX, viewer: O.did });
+    ok('a cluster keeps no description or event in the clear either: the entry is disputed in the host\'s words, and its space has no such member', rr.info().disputed.length === 1 && /cluster does not keep/.test(rr.info().disputed[0].error) && rres.space.room === true && !('about' in rres.space) && rres.event === undefined, [rr.info().disputed, rres.space]);
+    // a body that is not exactly a note
+    const hb = newHost('plaza-bad');
+    await take(hb, O, 'genesis', { name: 'plaza-bad', host: HOST, policy: { join: 'open' } });
+    const bad = [{ kind: 'note' }, { kind: 'note', note: {} }, { kind: 'note', note: { v: 1, kind: 'about', text: 'x' }, extra: 1 }, { kind: 'note', note: { v: 1, kind: 'about', text: 'x'.repeat(301) } },
+      { kind: 'note', note: { v: 1, kind: 'event', title: 'T', start: '2099-06-01T18:00:00Z' } }, { kind: 'note', note: { v: 1, kind: 'rsvp', event: 'short', what: 'going' } }, { kind: 'note', note: { v: 1, kind: 'react', post: 'z'.repeat(43), what: 'star', on: true } },
+      { kind: 'note', note: { v: 1, kind: 'chat', text: 'hi' } }, { kind: 'note', note: { v: 2, kind: 'about', text: 'x' } }, { kind: 'note', note: 'about' }];
+    for (const b of bad) await take(hb, O, 'post', b);
+    const gb = (await readHost(hb, 'plaza-bad')).reader;
+    ok('ten bodies that are not exactly a note (missing, empty, an extra member, too long, a time with no offset, a bad event id, a reaction, a line of chat, another version, a word) are each refused, and none is kept', gb.info().disputed.length === 10 && gb.notes().length === 0 && gb.info().disputed.every((d) => d.error === 'That is not a post.'), gb.info().disputed.map((d) => d.error));
   });
 
   console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');

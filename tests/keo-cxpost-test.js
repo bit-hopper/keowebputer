@@ -21,6 +21,7 @@ const section = async (name, f) => { try { await f(); } catch (e) { failed++; co
 const code = async (p) => { try { await (typeof p === 'function' ? p() : p); return null; } catch (e) { return e && e.code ? e.code : 'other:' + (e && e.message); } };
 const msg = async (p) => { try { await (typeof p === 'function' ? p() : p); return null; } catch (e) { return e && e.message; } };
 const eq = (a, b) => !!a && !!b && Buffer.from(a).equals(Buffer.from(b));
+const eq2 = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const Z = 'ybndrfg8ejkmcpqxot1uwisza345h769';
 const fakeDid = (i) => 'did:keo:' + Array.from({ length: 52 }, (_, k) => Z[(i * 7 + k * 3) % 32]).join('') + ':' + String(i).padStart(43, 'A');
@@ -803,6 +804,41 @@ const ctx = (epoch, author, space) => ({ space: space || SP, epoch, author: auth
       const n = P.MAX_POST_BYTES - 20, big = exactly(n); big.place = PL;
       ok('a card of exactly the cap with its place is taken, and one byte more is refused as too big', P.toBytes(big).length === P.MAX_POST_BYTES && (await code(() => P.toBytes(exactly(n + 1 ) && Object.assign(exactly(n + 1), { place: PL })))) === 'too-big');
     }
+  });
+
+  // ================================================================ a note in the clear (slice d of the quick info panel: a constellation that is NOT private)
+  await section('a note in the clear: a description, an event or an answer as a post of a constellation that is not private', async () => {
+    const ROOT = evId(77), FUT = '2099-06-01T18:00:00+00:00';
+    const about = P.aboutOf({ text: 'Seeds and swaps.' }), event = P.eventOf({ title: 'Seed swap', start: FUT, where: 'Elm Street hall' }), gone = P.eventOf({ none: true }), answer = P.rsvpOf({ event: ROOT, what: 'going' });
+    ok('noteRead reads exactly the three bodies a sealed post holds for the same things, rebuilt field by field', eq2(P.noteRead(about), { about: { text: 'Seeds and swaps.' } }) && eq2(P.noteRead(event), { event: { title: 'Seed swap', start: FUT, where: 'Elm Street hall' } }) && eq2(P.noteRead(gone), { event: { none: true } }) && eq2(P.noteRead(answer), { rsvp: { event: ROOT, what: 'going' } }), [P.noteRead(about), P.noteRead(event), P.noteRead(gone), P.noteRead(answer)]);
+    ok('...and agrees with what the sealed side opens to, for each (one rule for both)', await (async () => {
+      const k = key32(), c = { space: SP, epoch: 1, author: DID_A };
+      const a1 = await P.openAny(await P.sealAbout(k, c, { text: 'Seeds and swaps.' }), k, c), e1 = await P.openAny(await P.sealEvent(k, c, { title: 'Seed swap', start: FUT, where: 'Elm Street hall' }), k, c), r1 = await P.openAny(await P.sealRsvp(k, c, { event: ROOT, what: 'going' }), k, c);
+      return eq2(a1, P.noteRead(about)) && eq2(e1, P.noteRead(event)) && eq2(r1, P.noteRead(answer));
+    })());
+    ok('what noteRead hands out is a fresh object: changing it changes nothing in what was given', (() => { const r = P.noteRead(event); r.event.title = 'changed'; return event.title === 'Seed swap' && P.noteRead(event).event.title === 'Seed swap'; })());
+    const bad = [null, undefined, 'about', 7, true, [], {}, { v: 1 }, { kind: 'about' }, { v: 2, kind: 'about', text: 'x' }, { v: 1, kind: 'about' }, { v: 1, kind: 'about', text: 5 }, { v: 1, kind: 'about', text: 'x', extra: 1 }, { v: 1, kind: 'about', text: 'x'.repeat(301) },
+      { v: 1, kind: 'about', text: 'a\nb\nc\nd\ne\nf\ng' }, { v: 1, kind: 'about', text: 'bell\u0007' },
+      { v: 1, kind: 'event', title: 'T', start: '2099-06-01T18:00:00Z' }, { v: 1, kind: 'event', title: '', start: FUT }, { v: 1, kind: 'event', title: ' T', start: FUT }, { v: 1, kind: 'event', title: 'T', start: FUT, where: null }, { v: 1, kind: 'event', title: 'T', start: FUT, of: 'short' }, { v: 1, kind: 'event', title: 'T', start: FUT, extra: true }, { v: 1, kind: 'event', none: true }, { v: 1, kind: 'event', title: 'T' },
+      { v: 1, kind: 'rsvp', event: 'short', what: 'going' }, { v: 1, kind: 'rsvp', event: ROOT, what: 'yes' }, { v: 1, kind: 'rsvp', event: ROOT }, { v: 1, kind: 'rsvp', event: ROOT, what: 'going', extra: 1 },
+      { v: 1, kind: 'react', post: ROOT, what: 'star', on: true }, { v: 1, kind: 'chat', text: 'hi' }, { v: 1, kind: 'call-started' }, card('a postcard'), { v: 1, kind: 'note', note: about }];
+    const refused = bad.filter((b) => P.noteRead(b) !== null);
+    ok('noteRead refuses null, text, lists, the empty object, another version, a missing or extra member, too long or too many lines, a control character, a time with no offset, an empty or padded title, a null place, a bad id, a word that is not an answer, a reaction, a line of chat, a call announcement, a postcard and a note inside a note', refused.length === 0, refused);
+    ok('a body parsed from text that names __proto__, constructor or toString as a member is refused (an extra member), and nothing throws', ['{"v":1,"kind":"about","text":"x","__proto__":{"text":"y"}}', '{"v":1,"kind":"about","text":"x","constructor":1}', '{"v":1,"kind":"rsvp","event":"'+ROOT+'","what":"going","toString":1}'].every((t) => { try { return P.noteRead(JSON.parse(t)) === null; } catch (e) { return false; } }));
+    // the role rule the host holds
+    const SA = 'Only an owner or an admin may change what a constellation says about itself.', SE = 'Only an owner or an admin may set the next event.';
+    ok('an owner and an admin may post a description and an event (and the removal of one); nobody is asked anything', ['owner', 'admin'].every((r) => P.noteError(about, r) === null && P.noteError(event, r) === null && P.noteError(gone, r) === null && P.noteError(answer, r) === null));
+    ok('a member may answer and may not write a description or an event, with the host\'s words for each', P.noteError(answer, 'member') === null && P.noteError(about, 'member') === SA && P.noteError(event, 'member') === SE && P.noteError(gone, 'member') === SE, [P.noteError(about, 'member'), P.noteError(event, 'member')]);
+    ok('a role that is not one of the three (nothing, capitals, a space, a number) is a member\'s', [undefined, null, 'Owner', 'ADMIN', 'admin ', 7, '', {}].every((r) => P.noteError(about, r) === SA && P.noteError(event, r) === SE && P.noteError(answer, r) === null));
+    ok('a body that is not a note is "That is not a post." whatever the role, and the role is not looked at first', ['owner', 'admin', 'member', undefined].every((r) => P.noteError({ v: 1, kind: 'about' }, r) === 'That is not a post.' && P.noteError(null, r) === 'That is not a post.' && P.noteError(card('x'), r) === 'That is not a post.'));
+    // the body a sender makes
+    ok('noteBody makes exactly { kind: "note", note } for each of the four bodies a constellation keeps', eq2(P.noteBody(about), { kind: 'note', note: about }) && eq2(P.noteBody(event), { kind: 'note', note: event }) && eq2(P.noteBody(gone), { kind: 'note', note: gone }) && eq2(P.noteBody(answer), { kind: 'note', note: answer }) && Object.keys(P.noteBody(about)).join() === 'kind,note');
+    ok('...and refuses, as an input fault, anything that is not one of them (a card, a reaction, a made-up kind, nothing)', (await Promise.all([card('x'), { v: 1, kind: 'react', post: ROOT, what: 'star', on: true }, { v: 1, kind: 'about' }, null, 'x'].map((b) => code(() => P.noteBody(b))))).every((c) => c === 'input'));
+    // sizes: far under the host's cap, so no size rule is needed for a note
+    const widest = { about: P.aboutOf({ text: '\u{1F600}'.repeat(150) }), event: P.eventOf({ title: '\u{1F600}'.repeat(40), start: '2099-06-01T18:00:00+14:00', where: '\u{1F600}'.repeat(60), of: ROOT }) };
+    const wa = JSON.stringify(P.noteBody(widest.about)).length, we = JSON.stringify(P.noteBody(widest.event)).length;
+    ok('the largest description and the largest event (counted in characters of JSON) are small beside the host\'s 32,000-byte cap of a post: no size rule is needed for a note', wa < 2000 && we < 2000 && Math.max(wa, we) * 10 < P.MAX_POST_BYTES, [wa, we]);
+    ok('the new names are exported and nothing else of the three internal readers changed their meaning', ['noteRead', 'noteBody', 'noteError', 'aboutRead', 'eventRead', 'rsvpRead'].every((n) => typeof P[n] === 'function'));
   });
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');

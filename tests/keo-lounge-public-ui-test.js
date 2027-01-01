@@ -208,8 +208,8 @@ const readWin = (frame) => frame.evaluate((src) => {
     // the author line is the first line of the card; the card's info panel further down legitimately shows the DID it was sent from
     check('the card is drawn with its author as emma@host, as the host named them (no second @ in front, and no short DID on the author line)', !!L && (L.cardAll || '').split('\n')[0] === 'emma@' + H.host, L && L.cardAll);
     const when = await frame.evaluate((iso) => new Date(iso).toLocaleDateString(), plazaFirstAt);
-    check('the quick info panel names the constellation and its host, and says "public · 2 members" and the created date (the host\'s time of its first entry)', !!L && L.texts.indexOf('c/plaza') >= 0 && L.texts.indexOf('on ' + H.host) >= 0 && L.texts.indexOf('public · 2 members') >= 0 && L.texts.indexOf('Created ' + when) >= 0 && !L.texts.some((t) => /^Private\./.test(t)), L && L.texts);
-    check('it says a person who is not a member cannot post, and offers Join', !!L && L.texts.some((t) => /^You are not a member, so you cannot post here yet\. Join to post/.test(t)), L && L.texts);
+    check('the quick info panel names the constellation and its host, and says "public · 2 members" and the created date (the host\'s time of its first entry)', !!L && L.texts.indexOf('c/plaza') >= 0 && L.texts.indexOf('on ' + H.host) >= 0 && L.texts.indexOf('public · 2 members') >= 0 && (L.texts.indexOf('Created ' + when) >= 0 || L.texts.indexOf('Created ' + when + ' by') >= 0) && !L.texts.some((t) => /^Private\./.test(t)), L && L.texts);
+    check('it offers Join as a green pill in the bottom right corner (where an owner\'s gear sits) and says nothing more: the old sentence is gone, and the pills are Wiki and Canvas (no Map)', !!L && !L.texts.some((t) => /You are (not )?a member/.test(t)) && L.texts.indexOf('Map') < 0 && L.texts.indexOf('Wiki') >= 0 && L.texts.indexOf('Canvas') >= 0 && L.texts.indexOf('Join') >= 0, L && L.texts);
     const hasPill = (x) => x.texts.some((t) => /^\+ ?Postcard$|^\+$/.test(t));     // visible texts only: a hidden pill keeps its box; the round "+" is the same button in a narrower row
     const joinBtn = (label) => rectOf(frame, (l) => { let hit = null; (function walk(m) { if (hit) return; if (m instanceof lively.morphic.Button && m.label && m.label.textString === l && m.renderContext().shapeNode.getBoundingClientRect().width > 0) hit = m; (m.submorphs || []).forEach(walk); })($world); return hit; }, label);
     const textRect = (t, nth) => rectOf(frame, (a) => { const hits = []; (function walk(m) { if (typeof m.textString === 'string' && m.textString.trim() === a[0] && m.renderContext && m.renderContext().shapeNode.getBoundingClientRect().width > 0) hits.push(m); (m.submorphs || []).forEach(walk); })($world); return hits[a[1] || 0] || null; }, [t, nth || 0]);
@@ -238,6 +238,7 @@ const readWin = (frame) => frame.evaluate((src) => {
     check('the shell\'s question names the constellation and says "Join"', /Join the constellation/.test(qText) && qText.indexOf(addr('plaza')) >= 0, qText);
     await page.click('#keo-confirm button[data-ans="no"]');
     L = await until(async () => { const x = await lng(); return x.texts.some((t) => /^Not joined: it was not confirmed/.test(t)) ? x : null; }, 15000);
+    if (!L) note('after the No the visible texts were: ' + JSON.stringify((await lng()).texts).slice(0, 1500));
     check('a "No" shows the shell\'s sentence under the button, the Join button is still there, and nothing was sent', !!L && !!(await joinBtn('Join')) && hostPosts().length === 0 && (await summary('plaza')).members === 2, L && L.texts);
     await sleep(11000);
     // the shell keeps what it read of a log for five seconds: read it now, so that the read after the Join would be answered from memory if the Join did not drop it
@@ -245,8 +246,8 @@ const readWin = (frame) => frame.evaluate((src) => {
     check('(setup) the shell has just read the log, and the person is not a member in it', primed.ok && primed.r.space && primed.r.space.member === false && primed.r.space.members === 2 && primed.r.space.isPrivate === false && primed.r.space.join === 'open', primed);
     await click(page, await joinBtn('Join'), 'Join again');
     await ask(true);
-    L = await until(async () => { const x = await lng(); return x.texts.indexOf('public · 3 members') >= 0 && x.texts.some((t) => /^You are a member, so you can post/.test(t)) ? x : null; }, 40000);
-    check('after a "Yes" the panel says "public · 3 members" and "You are a member, so you can post."', !!L, L && L.texts);
+    L = await until(async () => { const x = await lng(); return x.texts.indexOf('public · 3 members') >= 0 && x.texts.indexOf('Join') < 0 && /Add a comment/.test(x.thread || '') ? x : null; }, 40000);
+    check('after a "Yes" the panel says "public · 3 members", the Join pill is gone and nothing says "You are a member" (a member is simply not offered Join)', !!L && !L.texts.some((t) => /You are (not )?a member/.test(t)), L && L.texts);
     const L3 = await until(async () => { const x = await lng(); return x.texts.some((t) => t === 'Members \u2014 3') ? x : null; }, 20000);
     check('the members panel counts the person who just joined: "Members \u2014 3" (the list is read again by itself)', !!L3, L3 && L3.texts);
     check('the sentence about the refused Join is gone and so is the Join button; "+ Postcard" and the comment composer have come', !!L && !L.texts.some((t) => /^Not joined/.test(t)) && !(await joinBtn('Join')) && hasPill(L) && /Add a comment/.test(L.thread || '') && L.texts.indexOf('Comment') >= 0, L && [L.texts, L.thread]);
@@ -290,7 +291,7 @@ const readWin = (frame) => frame.evaluate((src) => {
     frame = await waitForWorld(page, 'lounge');
     L = await until(async () => { const x = await readLounge(frame); return x.cardText && x.texts.some((t) => /^public/.test(t)) ? x : null; }, 40000);
     check('club opens at its own address, with its card', !!L && L.startup === 'lounge ' + addr('club') && /Club news/.test(L.title || '') && /News for the club/.test(L.cardText || ''), L && [L.startup, L.title]);
-    check('club says "public · 1 member" and that it is joined by invitation: ask an owner or an admin; no Join, no "+ Postcard"', !!L && L.texts.indexOf('public · 1 member') >= 0 && L.texts.some((t) => /joined by invitation: ask an owner or an admin to add you/.test(t)) && !(await joinBtn('Join')) && !hasPill(L), L && L.texts);
+    check('club says "public · 1 member" and that it is joined by invitation: ask an owner or an admin; no Join, no "+ Postcard"', !!L && L.texts.indexOf('public · 1 member') >= 0 && /You are not a member, so you cannot post here\. This constellation is joined by invitation: ask an owner or an admin to add you\./.test(L.texts.join(' ')) && !L.texts.some((t) => /\u2026$/.test(t) && /invitation|You are not/.test(t)) && !(await joinBtn('Join')) && !hasPill(L) && L.texts.indexOf('Join') < 0, L && L.texts);
     await page.screenshot({ path: path.join(WORK, 'lpb-5-club.png') });
 
     phase = 'I';
@@ -303,7 +304,7 @@ const readWin = (frame) => frame.evaluate((src) => {
     await click(page, await rowBtnRect(frame, 'lounge', addr('plaza')), 'Open on the row');
     frame = await waitForWorld(page, 'lounge');
     L = await until(async () => { const x = await readLounge(frame); return x.cardText && x.texts.indexOf('public · 3 members') >= 0 ? x : null; }, 40000);
-    check('a real click on Open on the row opens the lounge of plaza, now as a member with the comment as the newest comment', !!L && L.startup === 'lounge ' + addr('plaza') && L.texts.some((t) => /^You are a member/.test(t)), L && [L.startup, L.texts]);
+    check('a real click on Open on the row opens the lounge of plaza, now as a member with the comment as the newest comment', !!L && L.startup === 'lounge ' + addr('plaza') && L.texts.indexOf('public · 3 members') >= 0 && L.texts.indexOf('Join') < 0 && hasPill(L), L && [L.startup, L.texts]);
 
     phase = 'J';
     const priv = await keoCall(frame, 'world.go', { kind: 'lounge', address: addr('vault') });

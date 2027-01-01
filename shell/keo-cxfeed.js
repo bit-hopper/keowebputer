@@ -49,8 +49,8 @@
   // created (the host's own time for the first entry, an ISO text, or null), manage (whether `viewer` is an owner or an admin: the people who may make a room in it), room
   // (whether it is itself a room, which cannot hold rooms) }. Never a DID or an id: only counts and a yes or no. `created` is the host's claim, for display. `manage` and
   // `room` let a screen leave out a button the shell would refuse; the shell still refuses it, whatever a screen offers.
-  // For a PRIVATE constellation that is not a room, `gather` adds `about` (see aboutText): the description the owners and admins gave it, as text ('' when there is none), which is
-  // also how a screen learns that this shell can keep one (an older shell has no such field). `createdBy` (the name@host of whoever began it, checked, when there is one) is added by
+  // For a constellation that is not a room, private or not, `gather` adds `about` (see aboutText): the description the owners and admins gave it, as text ('' when there is none), which is
+  // also how a screen learns that this shell can keep one (an older shell has no such field; a public constellation's description is a note in the clear, a private one's is sealed). `createdBy` (the name@host of whoever began it, checked, when there is one) is added by
   // `feed`, which is the only answer that carries it. Neither is a DID or an id.
   function spaceOf(info, viewer) {
     var ms = info.members || {}, join = info.policy && info.policy.join, has = typeof viewer === 'string' && Object.prototype.hasOwnProperty.call(ms, viewer), me = has ? ms[viewer] : null;
@@ -179,7 +179,22 @@
         if (why) { it.state = 'broken'; it.why = why; bad++; } else { it.card = c.card; it.state = 'open'; }
         open.push(it);
       });
-      return { name: info.name, sealed: false, items: open, dropped: reader.cardsDropped, waiting: 0, broken: bad, texts: reader.textPosts, space: space, roster: rosterOf(info), viewer: o.viewer, creator: typeof info.createdBy === 'string' ? info.createdBy : null };
+      // What a PUBLIC constellation says about itself, its next event and the answers to it are notes in the clear (keo-cxpost.js noteRead), checked again here and made into the same
+      // items a private constellation's opened posts become, so aboutText and eventState read both. `role` is the author's role when the host took it, as the reader kept it. A reader
+      // that holds no notes (an older one) gives none, and the constellation then says nothing about itself.
+      var kept = typeof reader.notes === 'function' ? reader.notes() : [];
+      kept.forEach(function (n) {
+        var it = { id: n.id, seq: n.seq, author: n.author, at: Date.parse(n.receivedAt), epoch: null }, got = P.noteRead(n.note);
+        if (!got) { it.state = 'broken'; it.why = WORDS.other; bad++; }
+        else if (got.about) { it.about = got.about; it.role = n.role; it.state = 'about'; }
+        else if (got.event) { it.event = got.event; it.role = n.role; it.state = 'event'; }
+        else { it.rsvp = got.rsvp; it.state = 'rsvp'; }
+        open.push(it);
+      });
+      open.sort(function (a, b) { return a.seq - b.seq; });
+      var nextPublic;
+      if (!space.room) { space.about = aboutText(open); nextPublic = eventState(open, info, P); }
+      return { name: info.name, sealed: false, items: open, dropped: reader.cardsDropped + (reader.notesDropped || 0), waiting: 0, broken: bad, texts: reader.textPosts, space: space, roster: rosterOf(info), viewer: o.viewer, creator: typeof info.createdBy === 'string' ? info.createdBy : null, event: nextPublic };
     }
     var posts = reader.posts(), byEpoch = {}, items = [], waiting = 0, broken = 0, i;
     posts.forEach(function (p) { (byEpoch[p.epoch] = byEpoch[p.epoch] || []).push(p); });
@@ -533,9 +548,9 @@
     return resolveNames(res, dids).then(function (m) { return { page: nameEnvelopes(r, m), names: m }; });
   }
   function finish(res, a, r, extra) { return (r.error ? answer(r) : named(res, r, extra)).then(function (x) { return withAddress(a.address, r.error ? x : x.page); }); }
-  // WHO BEGAN a private constellation (not a room), as the feed's `space.createdBy`: the name@host the constellation's host gave the author of its first statement, checked, or nothing.
+  // WHO BEGAN a constellation (private or not, but not a room), as the feed's `space.createdBy`: the name@host the constellation's host gave the author of its first statement, checked, or nothing.
   // Asked for in the same request as the authors' names, and only for the feed, so the other answers (a room's chat, a card, its replies) ask for no one more.
-  function creatorOf(res) { return res.space && res.space.isPrivate === true && res.space.room !== true && typeof res.creator === 'string' ? [res.creator] : []; }
+  function creatorOf(res) { return res.space && res.space.room !== true && typeof res.creator === 'string' ? [res.creator] : []; }
   function feedAnswer(res, a, page) {
     var who = creatorOf(res);
     if (page.error || !who.length) return finish(res, a, page);

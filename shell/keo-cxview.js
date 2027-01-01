@@ -178,8 +178,9 @@
   var EV_PASSKEY = 'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.';
   var EV_ANSWERS = { going: 'Going', maybe: 'Maybe', not_going: 'Can\'t go' };
   // The question before an owner or an admin sets, changes or takes away the next event. `who` = { name, host } as the address parsed; `w` is what keo-cxwrite.js eventSet hands its
-  // confirm: { remove, editing, title, start, where, answers } (the words as they will be kept, or those of the event being taken away). The sentences say what is kept and who can read
-  // it, what the host sees (that a post was made, when and how long it is) and what happens to the answers; a person who joins later without the earlier key does not see it.
+  // confirm: { remove, editing, title, start, where, answers, public? } (the words as they will be kept, or those of the event being taken away). The sentences say what is kept and who can read
+  // it, what the host sees (that a post was made, when and how long it is) and what happens to the answers; a person who joins later without the earlier key does not see it. In a constellation
+  // that is not private (`public`) nothing is sealed: the sentence says the host gets it as it is, that anybody who can reach the host can read it and that it cannot be taken back.
   function eventSetText(who, w) {
     var out = ['Your webputer asked for this. If you did not just press ' + (w.remove ? 'Remove event' : 'Save') + ', press Cancel.'];
     var shown = '"' + w.title + '"' + (w.remove ? '' : ', ' + eventWhen(w.start) + (w.where ? ', at "' + w.where + '"' : ''));
@@ -187,18 +188,26 @@
     if (w.remove) {
       out.push('keo takes away the next event of ' + who.name + ', ' + shown + '.');
       out.push(n > 0 ? (n === 1 ? 'The one answer to it stops showing.' : 'The ' + n + ' answers to it stop showing.') : 'Nobody had answered it.');
-      out.push('The note that does it is sealed with the key only the members of ' + who.name + ' hold, and the host ' + who.host + ' sees that you posted, when, and how long it is.');
+      out.push(w.public === true
+        ? 'This is NOT sealed and is not taken back from the log: the host ' + who.host + ' keeps the event and the answers, and anybody who can reach it can still read them there.'
+        : 'The note that does it is sealed with the key only the members of ' + who.name + ' hold, and the host ' + who.host + ' sees that you posted, when, and how long it is.');
     } else {
       out.push('keo sets the next event of ' + who.name + ' to: ' + shown + '.');
-      out.push('It is sealed with the key only the members of ' + who.name + ' hold, so they read it in the lounge\'s info panel, and the host ' + who.host + ' sees that you posted, when, and how long it is, and not what it says.');
+      out.push(w.public === true
+        ? 'It is NOT sealed: ' + who.name + ' is a public constellation, so the event goes to the host ' + who.host + ' as it is, anybody who can reach that host can read it, and it cannot be taken back (when it is changed or taken away, the old one stays in the log).'
+        : 'It is sealed with the key only the members of ' + who.name + ' hold, so they read it in the lounge\'s info panel, and the host ' + who.host + ' sees that you posted, when, and how long it is, and not what it says.');
       out.push(w.editing ? (n > 0 ? (n === 1 ? 'The one answer already given stays with it.' : 'The ' + n + ' answers already given stay with it.') : 'Nobody has answered it yet.') : 'It starts with no answers.');
-      out.push('Anybody who joins later without being given the earlier key will not see it.');
+      if (w.public !== true) out.push('Anybody who joins later without being given the earlier key will not see it.');
     }
     out.push(EV_PASSKEY);
     return out.join(' ');
   }
-  // The question before a member's answer is sent for the first time in a constellation in this sign-in (the op asks once, as for a reaction). `w` = { what, title, start, where }.
+  // The question before a member's answer is sent for the first time in a constellation in this sign-in (the op asks once, as for a reaction). `w` = { what, title, start, where, public? }.
+  // In a constellation that is not private (`public`) the answer is NOT sealed: anybody who can reach the host can see who answered and how.
   function eventAnswerText(who, w) {
+    if (w.public === true) return 'Your webputer asked for this. If you did not just press Going, Maybe or Can\'t go, press Cancel. You are answering "' + w.title + '" (' + eventWhen(w.start) + ') with: ' + (EV_ANSWERS[w.what] || '?') + '. ' +
+      'This is NOT sealed: your answer goes to the host ' + who.host + ' as it is, so anybody who can reach that host can see who you are and how you answered, and it cannot be taken back (answering again replaces it on the page, and the earlier answer stays in the log). ' +
+      'If you allow it, pressing another answer later replaces this one, and you will not be asked again for ' + who.name + ' until you sign out. ' + EV_PASSKEY;
     return 'Your webputer asked for this. If you did not just press Going, Maybe or Can\'t go, press Cancel. You are answering "' + w.title + '" (' + eventWhen(w.start) + ') with: ' + (EV_ANSWERS[w.what] || '?') + '. ' +
       'keo seals your answer with the key only the members of ' + who.name + ' hold and sends it to the host ' + who.host + '. The other members will see how you answered; the host sees only that you posted, when, and how long it is. ' +
       'If you allow it, pressing another answer later replaces this one, and you will not be asked again for ' + who.name + ' until you sign out. ' + EV_PASSKEY;

@@ -426,6 +426,60 @@ const genesis = (o) => ({ name: 'garden', host: HOST, policy: Object.assign({ jo
     ok('...a key change is still taken while archived, and nobody can post', S.s.epoch.n === 1 && cx.canPost(S.s) === false);
   });
 
+  await section('a note in the clear: what a constellation that is not private says about itself, its next event and the answers (the host\'s role rule, copied)', async () => {
+    const PX = require(path.join(__dirname, '..', 'shell', 'keo-cxpost.js'));
+    const FUT = '2099-06-01T18:00:00+00:00', ROOT = evId(500);
+    const note = (o) => PX.noteBody(o);
+    const about = (t) => note(PX.aboutOf({ text: t })), event = (e) => note(PX.eventOf(e)), answer = (what) => note(PX.rsvpOf({ event: ROOT, what }));
+    const L = newLog();
+    await push(L, 'genesis', OWN, { name: 'plaza', host: HOST, policy: { join: 'open' } });
+    await push(L, 'member-add', OWN, { did: A, role: 'admin' });
+    await push(L, 'member-join', B, {});
+    const SA = 'Only an owner or an admin may change what a constellation says about itself.', SE = 'Only an owner or an admin may set the next event.';
+    let r = await push(L, 'post', OWN, about('Seeds and swaps.'));
+    ok('an owner\'s description is taken', r.ok && r.applied === true, r.error);
+    r = await push(L, 'post', A, about('An admin changes it.'));
+    ok('an admin\'s description is taken', r.applied === true, r.error);
+    r = await push(L, 'post', B, about('A member tries.'));
+    ok('a member\'s description is refused in the host\'s words, and the event still takes its number', r.ok && r.applied === false && r.error === SA && L.s.seq === 6, [r.error, L.s.seq]);
+    r = await push(L, 'post', B, event({ title: 'A member tries', start: FUT }));
+    ok('a member\'s event is refused in the host\'s words', r.applied === false && r.error === SE, r.error);
+    r = await push(L, 'post', B, note(PX.eventOf({ none: true })));
+    ok('...and so is a member\'s removal of the event', r.applied === false && r.error === SE, r.error);
+    ok('an owner and an admin set and take away the event', (await push(L, 'post', OWN, event({ title: 'Seed swap', start: FUT }))).applied === true && (await push(L, 'post', A, note(PX.eventOf({ none: true })))).applied === true);
+    ok('a member answers', (await push(L, 'post', B, answer('going'))).applied === true && (await push(L, 'post', OWN, answer('maybe'))).applied === true);
+    r = await push(L, 'post', D, answer('going'));
+    ok('a person who is not in cannot answer: the rule that only a member posts comes first', r.applied === false && r.error === 'Only a member may post.', r.error);
+    r = await push(L, 'post', D, about('A stranger.'));
+    ok('...nor write a description', r.applied === false && r.error === 'Only a member may post.', r.error);
+    // the shape
+    const shaped = [['an extra member beside note', { kind: 'note', note: PX.aboutOf({ text: 'x' }), extra: 1 }], ['no note', { kind: 'note' }], ['a note that is null', { kind: 'note', note: null }], ['a note that is text', { kind: 'note', note: 'about' }], ['a note that is a list', { kind: 'note', note: [] }],
+      ['a reaction inside', { kind: 'note', note: { v: 1, kind: 'react', post: ROOT, what: 'star', on: true } }], ['a line of chat inside', { kind: 'note', note: { v: 1, kind: 'chat', text: 'hi' } }], ['a description over 300 characters', { kind: 'note', note: { v: 1, kind: 'about', text: 'x'.repeat(301) } }],
+      ['an event time with no offset', { kind: 'note', note: { v: 1, kind: 'event', title: 'T', start: '2099-06-01T18:00:00Z' } }], ['a note inside a note', { kind: 'note', note: { kind: 'note', note: PX.aboutOf({ text: 'x' }) } }]];
+    for (const [what, body] of shaped) { r = await push(L, 'post', OWN, body); ok(what + ' is refused as not a post', r.applied === false && r.error === 'That is not a post.', r.error); }
+    // the same body in a private constellation and as a card or text is judged as before
+    const P2 = newLog();
+    await push(P2, 'genesis', OWN, genesis({}));
+    r = await push(P2, 'post', OWN, about('sealed or nothing'));
+    ok('a note is not a post of a PRIVATE constellation (it takes a sealed body only)', r.applied === false && r.error === 'That is not a post.', r.error);
+    // a cluster keeps none
+    const R = newLog();
+    await push(R, 'genesis', OWN, { name: 'lounge', host: HOST, policy: { join: 'open' }, parent: 'plaza' });
+    r = await push(R, 'post', OWN, about('words in a room'));
+    ok('a cluster keeps no description, event or answer in the clear: refused in words', r.applied === false && /^A cluster does not keep a description or a next event\. Only a constellation does\.$/.test(r.error), r.error);
+    r = await push(R, 'post', OWN, answer('going'));
+    ok('...nor an answer', r.applied === false && /A cluster does not keep/.test(r.error), r.error);
+    // the rule does not change a card or text
+    ok('a public card and a plain text post are judged as before', (await push(L, 'post', B, { kind: 'text', text: 'still fine' })).applied === true);
+    // the roles the rule is given are the ones in the state at the moment: an admin who is taken off stops counting at once
+    await push(L, 'member-remove', OWN, { did: A });
+    r = await push(L, 'post', A, about('after removal'));
+    ok('a person who was an admin and is no longer in is refused as a non-member', r.applied === false && r.error === 'Only a member may post.', r.error);
+    await push(L, 'member-join', A, {});
+    r = await push(L, 'post', A, about('back as a member'));
+    ok('...and one who came back as an ordinary member is refused as a member: the old role is not remembered', r.applied === false && r.error === SA, r.error);
+  });
+
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) process.exitCode = 1;
 })().catch((e) => { console.error('CRASH', e); process.exit(2); });

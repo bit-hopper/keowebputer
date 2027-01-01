@@ -1164,9 +1164,9 @@
         }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
       });
     },
-    // WHAT A PRIVATE CONSTELLATION SAYS ABOUT ITSELF (keo-cxwrite.js aboutSet): the description of the lounge's quick info panel, by an owner or an admin. The question is put EVERY time (no
+    // WHAT A CONSTELLATION SAYS ABOUT ITSELF (keo-cxwrite.js aboutSet): the description of the lounge's quick info panel, by an owner or an admin. The question is put EVERY time (no
     // grant for a sign-in: a description is rare and public to the members), worded from what this page checked itself (the address as parsed, the words as they will be kept, or that they
-    // are taken away). The words are sealed with the group's key; the host sees that a post was made and its size. The world is given { address, id, seq }.
+    // are taken away). In a private constellation the words are sealed with the group's key and the host sees that a post was made and its size; in one that is not private they go to the host in the clear, and the question says so (`public`). The world is given { address, id, seq }.
     //   cx.aboutset { address, text } -> { address, id, seq }   (text '' takes the description away)
     'cx.aboutset': function (a) {
       a = a || {};
@@ -1183,15 +1183,17 @@
               yes: w.clearing ? 'Take it away' : 'Change it', no: 'Cancel', safe: true,
               text: 'Your webputer asked for this. If you did not just press ' + (w.clearing ? 'Save with nothing written' : 'Save') + ', press Cancel. ' +
                 (w.clearing ? 'keo takes away the description of ' + p.name + '. ' : 'keo sets the description of ' + p.name + ' to: "' + w.text + '". ') +
-                'It is sealed with the key only the members of ' + p.name + ' hold, so the other members will read it in the lounge\'s info panel, and the host ' + p.host + ' sees that you posted, when, and how long it is, and not what it says. ' +
-                'Anybody who joins later without being given the earlier key will not see it. ' +
+                (w.public === true
+                  ? 'It is NOT sealed: ' + p.name + ' is a public constellation, so the words go to the host ' + p.host + ' as they are, anybody who can reach that host can read them, and it cannot be taken back (when it is changed or taken away, the old words stay in the log). '
+                  : 'It is sealed with the key only the members of ' + p.name + ' hold, so the other members will read it in the lounge\'s info panel, and the host ' + p.host + ' sees that you posted, when, and how long it is, and not what it says. ' +
+                    'Anybody who joins later without being given the earlier key will not see it. ') +
                 'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
             });
           }
         }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
       });
     },
-    // THE NEXT EVENT OF A PRIVATE CONSTELLATION (keo-cxwrite.js eventSet): title, date and time, place, set by an owner or an admin. The question is put EVERY time, worded by
+    // THE NEXT EVENT OF A CONSTELLATION (keo-cxwrite.js eventSet; sealed in a private one, in the clear in one that is not: the question says which): title, date and time, place, set by an owner or an admin. The question is put EVERY time, worded by
     // keo-cxview.js eventSetText from what this page checked itself (the address as parsed, the words as they will be kept, how many answers stay or stop showing). The world sends
     // { address, title, start (YYYY-MM-DDTHH:MM:00+HH:MM), where?, of? (the id the feed gave the event: an edit), remove? (true takes it away: then only address and of) } and is given
     // { address, id, seq }. A change to an event that is no longer the next one, a member who is not an owner or an admin, a cluster, a plain constellation and a key that is missing

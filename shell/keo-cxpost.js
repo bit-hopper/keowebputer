@@ -427,6 +427,37 @@
     return b ? { event: b.event, what: b.what } : null;
   }
 
+  // ---- a note in the clear --------------------------------------------------------------------------------------------------------------
+  // A constellation that is NOT private keeps what it says about itself, its next event and the answers to it as posts in the clear: { kind: 'note', note } where `note` is exactly the
+  // body a sealed post holds for the same thing ({ v: 1, kind: 'about' | 'event' | 'rsvp', ... }), so one set of rules reads both and a change to them cannot reach one and miss
+  // the other. The host takes it from a member by these rules (lib/clog.js, copied in keo-cxstate.js), and the ROLE rule is the host's as well as the reader's: a description or an
+  // event from somebody who is not an owner or an admin when the host takes it is refused, not merely ignored, because anybody who can reach the host can see the log.
+  // -> { about: { text } } | { event: { none: true } | { title, start, where?, of? } } | { rsvp: { event, what } } (rebuilt field by field), or null for anything that is not exactly one
+  function noteRead(n) {
+    var a = aboutRead(n);
+    if (a) return { about: a };
+    var e = eventRead(n);
+    if (e) return { event: e };
+    var r = rsvpRead(n);
+    if (r) return { rsvp: r };
+    return null;
+  }
+  // The body of a `post` event that carries `o` (what aboutOf, eventOf or rsvpOf made) in the clear. Throws 'input' for anything else, so the writer cannot send a note this file's own
+  // reader would refuse.
+  function noteBody(o) {
+    if (!noteRead(o)) throw fail('input', 'That is not something a constellation keeps in the clear.');
+    return { kind: 'note', note: o };
+  }
+  // -> null when `n` is a note a member whose role is `role` ('owner', 'admin' or 'member') may post, else the sentence for why not. The host's own words for a refusal.
+  function noteError(n, role) {
+    var r = noteRead(n);
+    if (!r) return 'That is not a post.';
+    var manager = role === 'owner' || role === 'admin';
+    if (r.about && !manager) return 'Only an owner or an admin may change what a constellation says about itself.';
+    if (r.event && !manager) return 'Only an owner or an admin may set the next event.';
+    return null;
+  }
+
   // ---- sealing and opening -------------------------------------------------------------------------------------------------------------
   // ctx: { space (the constellation's id), epoch, author (the DID of whoever posts) }; key: the group key of that epoch. -> the body of the `post` event.
   async function sealPost(key, ctx, card) {
@@ -564,5 +595,5 @@
     return env;
   }
 
-  return { MAX_POST_BYTES: MAX_POST_BYTES, MAX_TITLE: MAX_TITLE, CHAT_MAX_CHARS: CHAT_MAX_CHARS, CHAT_MAX_LINES: CHAT_MAX_LINES, ABOUT_MAX_CHARS: ABOUT_MAX_CHARS, ABOUT_MAX_LINES: ABOUT_MAX_LINES, cardError: cardError, excerpt: excerpt, toBytes: toBytes, sealPost: sealPost, openPost: openPost, sealSignal: sealSignal, sealReaction: sealReaction, sealChat: sealChat, chatOf: chatOf, chatCard: chatCard, sealAbout: sealAbout, aboutOf: aboutOf, EVENT_TITLE_MAX: EVENT_TITLE_MAX, EVENT_WHERE_MAX: EVENT_WHERE_MAX, ANSWERS: ANSWERS.slice(), PLACE_STEP: PLACE_STEP, placeCell: placeCell, placeOf: placeOf, eventStartMs: eventStartMs, eventOf: eventOf, rsvpOf: rsvpOf, sealEvent: sealEvent, sealRsvp: sealRsvp, REACTIONS: REACTIONS.slice(), openAny: openAny, viewEnvelope: viewEnvelope };
+  return { MAX_POST_BYTES: MAX_POST_BYTES, MAX_TITLE: MAX_TITLE, CHAT_MAX_CHARS: CHAT_MAX_CHARS, CHAT_MAX_LINES: CHAT_MAX_LINES, ABOUT_MAX_CHARS: ABOUT_MAX_CHARS, ABOUT_MAX_LINES: ABOUT_MAX_LINES, cardError: cardError, excerpt: excerpt, toBytes: toBytes, sealPost: sealPost, openPost: openPost, sealSignal: sealSignal, sealReaction: sealReaction, sealChat: sealChat, chatOf: chatOf, chatCard: chatCard, sealAbout: sealAbout, aboutOf: aboutOf, EVENT_TITLE_MAX: EVENT_TITLE_MAX, EVENT_WHERE_MAX: EVENT_WHERE_MAX, ANSWERS: ANSWERS.slice(), PLACE_STEP: PLACE_STEP, placeCell: placeCell, placeOf: placeOf, eventStartMs: eventStartMs, eventOf: eventOf, rsvpOf: rsvpOf, aboutRead: aboutRead, eventRead: eventRead, rsvpRead: rsvpRead, noteRead: noteRead, noteBody: noteBody, noteError: noteError, sealEvent: sealEvent, sealRsvp: sealRsvp, REACTIONS: REACTIONS.slice(), openAny: openAny, viewEnvelope: viewEnvelope };
 });

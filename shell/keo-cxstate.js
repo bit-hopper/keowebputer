@@ -206,6 +206,13 @@
           var cardWhy = cp.cardError(b.card);
           if (cardWhy) return fail(cardWhy);
           if (new TextEncoder().encode(JSON.stringify(b.card)).length > cp.MAX_POST_BYTES) return fail('That card is too long to post.');
+        } else if (isObj(b) && b.kind === 'note') {
+          // What a public constellation says about itself, its next event and the answers to it, in the clear: copied from the host, role rule included (an owner or an admin as they
+          // are when the entry arrives). A room keeps none.
+          if (!exactKeys(b, ['kind', 'note'])) return fail('That is not a post.');
+          if (state.parent !== undefined) return fail('A cluster does not keep a description or a next event. Only a constellation does.');
+          var noteWhy = cp.noteError(b.note, me.role);
+          if (noteWhy) return fail(noteWhy);
         } else if (!exactKeys(b, ['kind', 'text']) || b.kind !== 'text' || typeof b.text !== 'string' || b.text.length < 1 || b.text.length > MAX_TEXT) return fail('That is not a post.');
         effect = function () {};
       }

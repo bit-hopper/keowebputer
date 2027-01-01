@@ -25,6 +25,8 @@ const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const HOST = 'tinylil.world', ORIGIN = 'https://tinylil.world', MIN = 60000, HOUR = 60 * MIN, START = Date.now() - HOUR;
 const same = (a, b) => !!a && !!b && a.length === b.length && Buffer.from(a).equals(Buffer.from(b));
 const rejected = async (p) => { try { await p; return null; } catch (e) { return e && e.message ? e.message : String(e); } };
+// a call that must go through: if it throws, that is a NAMED failure here (and the value is undefined), not a section that stops on an error
+const attempt = async (name, p) => { try { return await p; } catch (e) { ok(name + ' (it threw: ' + (e && e.message) + ')', false); return undefined; } };
 
 (async () => {
   const hostKey = await F.newHostKey();
@@ -61,7 +63,7 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
         },
         send: async (s) => {
           a.sent.push(s);
-          if (a.failOn && a.failOn === s.type) throw Object.assign(new Error('The host answered 422: test refusal.'), { status: 422 });
+          if (a.failOn && a.failOn === s.type) throw Object.assign(new Error(a.failMessage || 'The host answered 422: test refusal.'), { status: 422 });
           if (aopts.readers) return { id: 'q' + String(a.sent.length).padStart(42, '0'), seq: a.sent.length, cx: s.cx };
           const st = await H.statement(P, certs[P.did], s.type, s.body, { cx: s.cx });
           const r = await H.receive(st, { copies: s.copies });
@@ -846,8 +848,36 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     const pw = world('plain'), po = pw.actor(O);
     await po.w.create({ name: 'plain', host: HOST, join: 'open' });
     const pn = pw.H.entries.length, pk = po.keyAsks || 0;
-    const mp = await rejected(po.w.aboutSet({ address: HOST + '/c/plain', text: 'in the clear', confirm: confirmOf(po) }));
-    ok('a constellation that is not private is refused in words, nothing asked, nothing added to the host\'s log, no key asked of the store', /^What a constellation says about itself is only kept in a private one for now\. plain is not private\.$/.test(mp) && po.asked.length === 0 && pw.H.entries.length === pn && (po.keyAsks || 0) === pk, mp);
+    // a constellation that is NOT private keeps a description as a note in the clear: no key is read, the question says it is not sealed, the owner's device sends ONE post of { kind: 'note', note }
+    const about0 = pw.H.entries.length;
+    const mp = await po.w.aboutSet({ address: HOST + '/c/plain', text: '  in the clear ', confirm: confirmOf(po) });
+    const pbody = pw.H.entries[pw.H.entries.length - 1].msg.hello.body;
+    ok('a constellation that is not private: the answer is the address, the id and the number, one post event is sent, and it holds the words in the clear as a note (nothing sealed)', eq(Object.keys(mp).sort(), ['address', 'id', 'seq']) && pw.H.entries.length === about0 + 1 && eq(pbody, { kind: 'note', note: { v: 1, kind: 'about', text: 'in the clear' } }) && eq(kinds(po).slice(-1), ['post']), [mp, pbody]);
+    ok('...the question was asked once, after the checks, and said the constellation is public; no key was asked of the store', po.asked.length === 1 && po.asked[0].public === true && po.asked[0].clearing === false && po.asked[0].text === 'in the clear' && po.asked[0].name === 'plain' && (po.keyAsks || 0) === pk, [po.asked, po.keyAsks]);
+    const pr = await pw.read();
+    ok('...the real reader applies it, disputes nothing, and keeps it as a note by an OWNER (and no sealed post)', pr.info().disputed.length === 0 && pr.notes().length === 1 && pr.notes()[0].role === 'owner' && pr.notes()[0].author === O.did && pr.posts().length === 0 && pr.notes()[0].note.text === 'in the clear', pr.notes());
+    const pfeed = await FD.gather({ reader: pr, keys: {}, post: PX, viewer: O.did });
+    ok('...and the feed says it: the space\'s description is the words', pfeed.space.about === 'in the clear', pfeed.space);
+    po.asked.length = 0;
+    await po.w.aboutSet({ address: HOST + '/c/plain', text: '', confirm: confirmOf(po) });
+    ok('an empty description takes it away, and the question says so (clearing) and that it is public', po.asked.length === 1 && po.asked[0].clearing === true && po.asked[0].public === true && eq(pw.H.entries[pw.H.entries.length - 1].msg.hello.body, { kind: 'note', note: { v: 1, kind: 'about', text: '' } }));
+    const qa = pw.actor(A); await qa.w.join({ address: HOST + '/c/plain' });
+    const mq = await rejected(qa.w.aboutSet({ address: HOST + '/c/plain', text: 'a member writes', confirm: confirmOf(qa) }));
+    ok('a member who is not an owner or an admin is refused in words, before the question, nothing sent but the join', /^Only an owner or an admin of tinylil\.world\/c\/plain may change what it says about itself\.$/.test(mq) && qa.asked.length === 0 && eq(kinds(qa), ['member-join']), [mq, kinds(qa)]);
+    po.asked.length = 0; po.answer = false;
+    const nn = pw.H.entries.length, mno = await rejected(po.w.aboutSet({ address: HOST + '/c/plain', text: 'never sent', confirm: confirmOf(po) }));
+    po.answer = true;
+    ok('a "no" sends nothing: in words, one question, nothing added to the host\'s log', /^Not changed: it was not confirmed\.$/.test(mno) && po.asked.length === 1 && pw.H.entries.length === nn, mno);
+    po.failOn = 'post'; po.failMessage = 'That is not a post.';
+    const mb = await rejected(po.w.aboutSet({ address: HOST + '/c/plain', text: 'to an old host', confirm: confirmOf(po) }));
+    ok('a host that refuses it as "That is not a post." (made before notes) is named as behind, in words, and nothing was changed', /^This host does not keep a description, an event or answers to one yet \(it refused them as "That is not a post\."\)\. Whoever runs it has to update it first\. Nothing was changed\.$/.test(mb), mb);
+    po.failMessage = 'The host answered 422: something else.';
+    ok('any other refusal of the host is shown in its own words, as before', /^The host answered 422: something else\.$/.test(await rejected(po.w.aboutSet({ address: HOST + '/c/plain', text: 'again', confirm: confirmOf(po) }))));
+    po.failOn = null; po.failMessage = undefined;
+    // a cluster of a constellation that is not private keeps none either
+    const sw = world('subpub'), so = sw.actor(O);
+    await sw.H.take(O, certs[O.did], 'genesis', { name: 'subpub', host: HOST, policy: { join: 'open' }, parent: 'plain' });
+    ok('a cluster that is not private is refused in words that point to its own settings, before the question', /^subpub is a cluster\./.test(await rejected(so.w.aboutSet({ address: HOST + '/c/subpub', text: 'hi', confirm: confirmOf(so) }))) && so.asked.length === 0 && so.sent.length === 0);
     const fresh = w.actor(O), mf = await rejected(fresh.w.aboutSet({ address: ADDR, text: 'hi', confirm: confirmOf(fresh) }));
     ok('an owner whose device does not hold the current key is told to open the waiting keys first, nothing asked, nothing sent', /does not hold the group's current key/.test(mf) && fresh.asked.length === 0 && fresh.sent.length === 0, mf);
     const dw = world('due'), dO = dw.actor(O), dA = dw.actor(A);
@@ -954,7 +984,7 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     const op1 = await openLast(O);
     ok('it opens, as the author, to an EVENT and not a card: the title and place with their white space tidied, the time as given, no edit named', eq(op1, { event: { title: 'Seed swap', start: FUT, where: 'Elm Street hall' } }) && op1.card === undefined, op1);
     ok('...which is not a card: openPost refuses it', /event/.test(await rejected(PX.openPost(lastBody(), k3, { space: w.H.cx, author: O.did, epoch: 3 }))));
-    ok('the question was asked once, after the checks, with what will be kept and no answers to lose', o.asked.length === 1 && eq(o.asked[0], { address: ADDR, host: HOST, name: 'moot', remove: false, editing: false, title: 'Seed swap', start: FUT, where: 'Elm Street hall', answers: 0 }), o.asked);
+    ok('the question was asked once, after the checks, with what will be kept and no answers to lose', o.asked.length === 1 && eq(o.asked[0], { address: ADDR, host: HOST, name: 'moot', remove: false, editing: false, title: 'Seed swap', start: FUT, where: 'Elm Street hall', answers: 0, public: false }), o.asked);
     ok('the key copy read was overwritten and nothing was kept', o.gotBytes.length === 2 && o.gotBytes.every(zero), [o.gotBytes.length]);
     let r = await w.read();
     ok('the real reader applies it, disputes nothing, and keeps the entry with the OWNER as the role its author had when the host took it', r.info().disputed.length === 0 && r.posts().length === 1 && r.posts()[0].role === 'owner' && r.posts()[0].author === O.did, r.posts());
@@ -963,7 +993,7 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     o.asked.length = 0; a.asked.length = 0; a.gotBytes.length = 0;
     const ans = await a.w.rsvp({ address: ADDR, event: out.id, what: 'going', confirm: confirmOf(a) });
     ok('an answer is one post event, sealed; it opens, as the member, to { rsvp: { event, what } } naming the entry that BEGAN the event', eq(Object.keys(ans).sort(), ['address', 'id', 'seq', 'what']) && ans.what === 'going' && eq(await openLast(A), { rsvp: { event: out.id, what: 'going' } }));
-    ok('the question names the event as it is now (title, time, place) and the answer, once', a.asked.length === 1 && eq(a.asked[0], { address: ADDR, host: HOST, name: 'moot', what: 'going', title: 'Seed swap', start: FUT, where: '' }), a.asked);
+    ok('the question names the event as it is now (title, time, place) and the answer, once', a.asked.length === 1 && eq(a.asked[0], { address: ADDR, host: HOST, name: 'moot', what: 'going', title: 'Seed swap', start: FUT, where: '', public: false }), a.asked);
     ok('the key copy read for the answer was overwritten', a.gotBytes.length === 2 && a.gotBytes.every(zero), [a.gotBytes.length]);
     const edit = await o.w.eventSet({ address: ADDR, title: 'Seed swap (moved)', start: FUT2, where: 'Library', of: out.id, confirm: confirmOf(o) });
     ok('an edit names the entry that began the event and the question says it is an edit and how many answers stay with it', eq(await openLast(O), { event: { title: 'Seed swap (moved)', start: FUT2, where: 'Library', of: out.id } }) && o.asked[o.asked.length - 1].editing === true && o.asked[o.asked.length - 1].answers === 1, o.asked[o.asked.length - 1]);
@@ -1036,14 +1066,46 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     const cw = world('sub'), co = cw.actor(O);
     await cw.H.take(O, certs[O.did], 'genesis', { name: 'sub', host: HOST, policy: { join: 'open', sealed: true }, parent: 'moot', room: { voice: true } });
     const mc = await rejected(co.w.eventSet({ address: HOST + '/c/sub', title: 'x', start: FUT, confirm: confirmOf(co) }));
-    ok('a cluster is refused in words, before the question, nothing sent', /^sub is a cluster\. The next event belongs to a private constellation, not to a cluster in it\.$/.test(mc) && co.asked.length === 0 && co.sent.length === 0, mc);
+    ok('a cluster is refused in words, before the question, nothing sent', /^sub is a cluster\. The next event belongs to a constellation, not to a cluster in it\.$/.test(mc) && co.asked.length === 0 && co.sent.length === 0, mc);
     ok('and cannot be answered either', /^sub is a cluster\./.test(await rejected(co.w.rsvp({ address: HOST + '/c/sub', event: 'A'.repeat(43), what: 'going', confirm: confirmOf(co) }))) && co.asked.length === 0);
     const pw = world('plain'), po = pw.actor(O);
     await po.w.create({ name: 'plain', host: HOST, join: 'open' });
     const pn = pw.H.entries.length, pk = po.keyAsks || 0;
-    const mp = await rejected(po.w.eventSet({ address: HOST + '/c/plain', title: 'x', start: FUT, confirm: confirmOf(po) }));
-    ok('a constellation that is not private is refused in words, nothing asked, nothing added to the host\'s log, no key asked of the store', /^The next event is only kept in a private constellation for now\. plain is not private\.$/.test(mp) && po.asked.length === 0 && pw.H.entries.length === pn && (po.keyAsks || 0) === pk, mp);
-    ok('...and cannot be answered', /^The next event is only kept in a private constellation for now\. plain is not private\.$/.test(await rejected(po.w.rsvp({ address: HOST + '/c/plain', event: 'A'.repeat(43), what: 'going', confirm: confirmOf(po) }))) && po.asked.length === 0);
+    // a constellation that is NOT private keeps the event and the answers as notes in the clear: no key is read, the questions say it is public, the host gets the strict bodies as they are
+    const pEv = async () => pw.H.entries[pw.H.entries.length - 1].msg.hello.body;
+    const pe0 = pw.H.entries.length;
+    const mp = await attempt('a constellation that is not private: the event is sent', po.w.eventSet({ address: HOST + '/c/plain', title: '  Seed   swap ', start: FUT, where: ' Elm Street  hall ', confirm: confirmOf(po) }));
+    ok('a constellation that is not private: the event is one post event whose body is a NOTE holding the tidied words, nothing sealed', eq(Object.keys(mp).sort(), ['address', 'id', 'seq']) && pw.H.entries.length === pe0 + 1 && eq(await pEv(), { kind: 'note', note: { v: 1, kind: 'event', title: 'Seed swap', start: FUT, where: 'Elm Street hall' } }), await pEv());
+    ok('...the question was asked once and said the constellation is public, and no key was asked of the store', po.asked.length === 1 && po.asked[0].public === true && po.asked[0].remove === false && po.asked[0].editing === false && po.asked[0].title === 'Seed swap' && (po.keyAsks || 0) === pk, [po.asked, po.keyAsks]);
+    const pm = pw.actor(A); await pm.w.join({ address: HOST + '/c/plain' });
+    const pMember = await rejected(pm.w.eventSet({ address: HOST + '/c/plain', title: 'x', start: FUT, of: mp.id, confirm: confirmOf(pm) }));
+    ok('a member who is not an owner or an admin cannot set or change it: refused in words, before the question, nothing sent but the join', /^Only an owner or an admin of tinylil\.world\/c\/plain may change its next event\.$/.test(pMember) && pm.asked.length === 0 && eq(kinds(pm), ['member-join']), [pMember, kinds(pm)]);
+    const pAns = await attempt('a member of a constellation that is not private answers its event', pm.w.rsvp({ address: HOST + '/c/plain', event: mp.id, what: 'going', confirm: confirmOf(pm) }));
+    ok('a member answers: one post event, a NOTE holding exactly the answer and the id of the event; the question said public and named the event', eq(Object.keys(pAns).sort(), ['address', 'id', 'seq', 'what']) && eq(await pEv(), { kind: 'note', note: { v: 1, kind: 'rsvp', event: mp.id, what: 'going' } }) && pm.asked.length === 1 && pm.asked[0].public === true && pm.asked[0].title === 'Seed swap' && pm.asked[0].what === 'going' && (pm.keyAsks || 0) === 0, [pm.asked, pm.keyAsks]);
+    const pe1 = pw.H.entries.length;
+    const pEdit = await po.w.eventSet({ address: HOST + '/c/plain', title: 'Seed swap (moved)', start: FUT2, of: mp.id, confirm: confirmOf(po) });
+    // a host made before notes refuses an answer too: the same words, and nothing was changed (the question it asked is taken out of the count below)
+    pm.failOn = 'post'; pm.failMessage = 'That is not a post.';
+    const pAnsBehind = await rejected(pm.w.rsvp({ address: HOST + '/c/plain', event: mp.id, what: 'maybe', confirm: confirmOf(pm) }));
+    ok('a host that refuses a note as "That is not a post." is named as behind, in words, for an answer too', /^This host does not keep a description, an event or answers to one yet/.test(pAnsBehind) && /Nothing was changed\.$/.test(pAnsBehind), pAnsBehind);
+    pm.failOn = null; pm.failMessage = undefined;
+    const pmAsked = pm.asked.length;
+    ok('an edit names the event it edits and the question counts the answer that stays with it', pw.H.entries.length === pe1 + 1 && eq(await pEv(), { kind: 'note', note: { v: 1, kind: 'event', title: 'Seed swap (moved)', start: FUT2, of: mp.id } }) && po.asked[po.asked.length - 1].editing === true && po.asked[po.asked.length - 1].answers === 1 && po.asked[po.asked.length - 1].public === true, po.asked[po.asked.length - 1]);
+    const prd = await pw.read();
+    const pfeed = await FD.gather({ reader: prd, keys: {}, post: PX, viewer: A.did });
+    ok('the real reader disputes nothing, keeps three notes (an owner\'s event, a member\'s answer, an owner\'s edit) and the feed gives the edited event with the answer still there', prd.info().disputed.length === 0 && prd.notes().map((n) => n.role).join() === 'owner,member,owner' && pfeed.event && pfeed.event.root === mp.id && pfeed.event.title === 'Seed swap (moved)' && pfeed.event.answers.length === 1 && pfeed.event.answers[0].did === A.did, [prd.info().disputed, pfeed.event]);
+    const pe2 = pw.H.entries.length;
+    await po.w.eventSet({ address: HOST + '/c/plain', of: mp.id, remove: true, confirm: confirmOf(po) });
+    ok('taking it away: a NOTE that holds only its version and kind; the question said remove, public, and that one answer stops showing', pw.H.entries.length === pe2 + 1 && eq(await pEv(), { kind: 'note', note: { v: 1, kind: 'event' } }) && po.asked[po.asked.length - 1].remove === true && po.asked[po.asked.length - 1].public === true && po.asked[po.asked.length - 1].answers === 1, po.asked[po.asked.length - 1]);
+    const prd2 = await pw.read(), pfeed2 = await FD.gather({ reader: prd2, keys: {}, post: PX, viewer: A.did });
+    ok('...and the feed then says there is no event', pfeed2.event === null && prd2.info().disputed.length === 0);
+    ok('...and an answer to an event that is gone is refused in words, before the question', /^There is no next event to answer\.$/.test(await rejected(pm.w.rsvp({ address: HOST + '/c/plain', event: mp.id, what: 'maybe', confirm: confirmOf(pm) }))) && pm.asked.length === pmAsked);
+    ok('a person who is not in the constellation cannot answer: refused in words, nothing asked', /^Only a member of tinylil\.world\/c\/plain may answer its events/.test(await rejected(pw.actor(C).w.rsvp({ address: HOST + '/c/plain', event: mp.id, what: 'going', confirm: async () => true }))));
+    po.failOn = 'post'; po.failMessage = 'That is not a post.';
+    const pBehind = await rejected(po.w.eventSet({ address: HOST + '/c/plain', title: 'To an old host', start: FUT, confirm: confirmOf(po) }));
+    ok('a host that refuses a note as "That is not a post." is named as behind, in words, for an event too', /^This host does not keep a description, an event or answers to one yet/.test(pBehind) && /Nothing was changed\.$/.test(pBehind), pBehind);
+    po.failOn = null; po.failMessage = undefined;
+    ok('...and a cluster of a constellation that is not private cannot be answered either', /^sub is a cluster\./.test(await rejected(co.w.rsvp({ address: HOST + '/c/sub', event: 'A'.repeat(43), what: 'going', confirm: confirmOf(co) }))));
     const fresh = w.actor(O), mf = await rejected(fresh.w.eventSet({ address: ADDR, title: 'x', start: FUT, confirm: confirmOf(fresh) }));
     ok('an owner whose device does not hold the current key is told to open the waiting keys first, nothing asked, nothing sent', /does not hold the group's current key/.test(mf) && fresh.asked.length === 0 && fresh.sent.length === 0, mf);
     const dw = world('due'), dO = dw.actor(O), dA = dw.actor(A);

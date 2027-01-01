@@ -608,9 +608,9 @@ const cardCuts = (P) => P && P.card ? P.card.texts.filter((t) => t.ink && t.ink.
     const lg4 = await openLounge(addr('plaza'));
     check('(setup) the lounge of plaza opens', !!lg4);
     P = await until(async () => { const p = await readAll(frame); return p && p.space && p.space.isPrivate === false ? p : null; }, 40000);
-    check('plaza (not private) draws no card and no pills: the shell says nothing of events there, and the panel is as it was', !!P && P.event === 'undefined' && P.card === null && P.pills.length === 0, P && [P.event, P.card, P.pills.length]);
+    check('plaza (not private, the page an ordinary member) now draws the event card too (slice d): no event, so the empty card with its words and NO plus, and the pills Wiki and Canvas (no Map: a public postcard carries no location)', !!P && P.event === null && !!P.card && P.card.texts.some((t) => t.text === 'No events scheduled') && !P.card.texts.some((t) => t.text === 'add') && eq(P.pills.map((x) => x.label), ['Wiki', 'Canvas']), P && [P.event, P.card && P.card.texts.map((t) => t.text), P.pills.map((x) => x.label)]);
     rf = await refused(addr('plaza'), { title: 'x', start: START3 });
-    check('the shell refuses an event in a constellation that is not private, in words, before any question', rf.o.ok === false && /only kept in a private constellation for now/.test(rf.o.e) && !rf.asked && rf.posts === 0, rf);
+    check('the shell refuses an ordinary member\'s event in a constellation that is not private, in words, before any question (only an owner or an admin sets it)', rf.o.ok === false && /^Only an owner or an admin of \S+\/c\/plaza may change its next event\.$/.test(rf.o.e) && !rf.asked && rf.posts === 0, rf);
 
     phase = 'Z';
     check('every request of the world frame stayed inside the package and the test\'s hosts: no host-shaped request from the world', hostShaped.length === 0, hostShaped);

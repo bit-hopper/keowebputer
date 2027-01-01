@@ -28,7 +28,7 @@ check('the restore reader keeps whether a file is of an identity with keys, from
 // the questions of the next event are worded in keo-cxview.js (so a test can read them): the sentence is defined once, with the words for an identity with keys, and both questions use it
 const evOnce = [...cxview.matchAll(/[Pp]asskey is asked (?:at most )?once(?!\s*\(twice if your identity has quantum-safe keys\))/g)].filter((m) => !/^\s*\/\//.test(cxview.slice(cxview.lastIndexOf('\n', m.index) + 1, m.index)));
 check('keo-cxview.js has no sentence that says the passkey is asked once without the words for an identity with keys', evOnce.length === 0, evOnce.length);
-check('the sentence of the next event\'s questions is defined once, with those words, and both questions (set, change or take away; answer) end with it', cxview.split("var EV_PASSKEY = 'Your passkey is asked at most once" + KEYS + ", to vouch for this device to that host.';").length === 2 && cxview.split('EV_PASSKEY').length - 1 === 3);
+check('the sentence of the next event\'s questions is defined once, with those words, and both questions (set, change or take away; answer) end with it', cxview.split("var EV_PASSKEY = 'Your passkey is asked at most once" + KEYS + ", to vouch for this device to that host.';").length === 2 && cxview.split('EV_PASSKEY').length - 1 === 4);       // the definition, the set question, and the answer question in its two forms (sealed, and public)
 check('the shell asks the two questions of the next event with the words that cxview makes (and no passkey sentence of its own for them)', /keoCxViewLogic\.eventSetText\(/.test(shell) && /keoCxViewLogic\.eventAnswerText\(/.test(shell));
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);
