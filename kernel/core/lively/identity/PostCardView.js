@@ -49,6 +49,7 @@ module("lively.identity.PostCardView")
     "lively.identity.PostCardEditor",
     "lively.identity.PostCardSerializer",
     "lively.identity.FileCrypto",
+    "lively.identity.PlaceNames",
   )
   .toRun(function () {
     var PostCardViewClass = lively.morphic.Box.subclass(
@@ -1064,6 +1065,7 @@ module("lively.identity.PostCardView")
           if (this._onEnvelope) this._onEnvelope(envelope, this);
           this._titleEl.textContent =
             (envelope.state && envelope.state.title) || "(untitled)";
+          this._renderPlaceLine(envelope);
           // The "more" button itself stays visible for every viewer --
           // Save to Collections applies regardless of ownership. Edit is
           // gated inside the menu's own contents instead (_toggleMoreMenu).
@@ -1088,6 +1090,59 @@ module("lively.identity.PostCardView")
           if (this._local && this._moreBtn) this._moreBtn.style.display = "none";
           this._renderReactionsFooter(envelope);
           this._checkCollectionsState();
+        },
+
+        // The place of a card read on this device (slice c of the quick info panel): a small line under the title, a pink pin and "Near <town>" from the shipped places (PlaceNames), or
+        // "Location <code>" where the names are not there. It is drawn only for a local card that names a square PlaceNames accepts (the shell checked the code; this checks it again, since
+        // it is the code that is drawn), never in a compact card, and it moves the words below it down by the room it takes. A press calls options.onPlace(code) when there is one.
+        // The square's size is in the tooltip, so nobody reads "Near San Francisco" as a point.
+        _renderPlaceLine: function (envelope) {
+          var self = this, pn = lively.identity.placeNames;
+          var code = this._local && !this._compactMode && envelope.state && envelope.state.location;
+          if (!code || !pn || !pn.cellOf(code)) {
+            if (this._placeEl && this._placeEl.parentNode) this._placeEl.parentNode.removeChild(this._placeEl);
+            this._placeEl = null;
+            this._placeCode = null;
+            if (this._contentEl && !this._compactMode) this._contentEl.style.top = "76px";
+            return;
+          }
+          var el = this._placeEl;
+          if (!el) {
+            el = document.createElement("div");
+            el.className = "lively-postcard-view-place";
+            el.style.cssText = "position:absolute;top:68px;left:14px;right:14px;height:18px;display:flex;align-items:center;gap:3px;font-size:11px;line-height:18px;" +
+              "color:#777;white-space:nowrap;overflow:hidden;";
+            var glyph = document.createElement("span");
+            glyph.className = "material-symbols-rounded";
+            glyph.textContent = "location_on";
+            glyph.setAttribute("aria-hidden", "true");
+            glyph.style.cssText = "font-size:14px;line-height:1;color:#e8497e;flex:none;font-variation-settings:'FILL' 1;";
+            var words = document.createElement("span");
+            words.className = "lively-postcard-view-place-words";
+            words.style.cssText = "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+            el.appendChild(glyph);
+            el.appendChild(words);
+            this._titleEl.parentNode.insertBefore(el, this._contentEl);
+            this._placeEl = el;
+          }
+          this._placeCode = code;
+          var wordsEl = el.querySelector(".lively-postcard-view-place-words");
+          wordsEl.textContent = pn.plainName(code);
+          el.setAttribute("data-place", code);
+          var tip = pn.sizeWords(code);
+          el.title = self._onPlace ? "Show this location on the map: " + tip : "A location is " + tip;
+          el.style.cursor = self._onPlace ? "pointer" : "default";
+          if (self._onPlace) {
+            el.setAttribute("role", "button");
+            el.tabIndex = 0;
+            el.onclick = function (e) { e.stopPropagation(); if (self._placeCode) self._onPlace(self._placeCode); };
+            el.onkeydown = function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); if (self._placeCode) self._onPlace(self._placeCode); } };
+            el.onmouseenter = function () { wordsEl.style.textDecoration = "underline"; };
+            el.onmouseleave = function () { wordsEl.style.textDecoration = ""; };
+          } else { el.removeAttribute("role"); el.removeAttribute("tabindex"); el.onclick = el.onkeydown = el.onmouseenter = el.onmouseleave = null; }
+          // the words below make room for the line (the title ends near 66 px, the line takes 68 to 86)
+          this._contentEl.style.top = "92px";
+          pn.label(code, null, function (name) { if (self._placeEl === el && self._placeCode === code) wordsEl.textContent = name; });
         },
 
         // What the back of a local card says in place of a signature check: it was opened with the group's key this device holds, and who wrote it is
@@ -2384,6 +2439,8 @@ module("lively.identity.PostCardView")
       //   the fact.
       // options.localReactions -> opt-in star and goose for a card read on this device (envelope.local): the pill is drawn from options.reactions ({ star, goose, mine: { star,
       //   goose } }, as the shell counts them) and a press calls options.onReact(what, on) -- see _renderLocalReactionPills. Default false: a local card then has no pill.
+      // options.onPlace -> for a card read on this device that names a place (envelope.state.location, a square of six digits: see PlaceNames.js): a press on the place line under the
+      //   title calls onPlace(code). Without it the line is drawn and does nothing. A card that names no place has no line, and a compact mini card has none either.
       // options.audienceChip -> opt-in { label, icon?, title?, onClick? } pill in the
       //   handle row saying who the card is shared with (see setAudienceChip).
       // options.onEnvelope -> fired with (envelope, view) each time the card has
@@ -2411,6 +2468,7 @@ module("lively.identity.PostCardView")
         view._localReactions = !!opts.localReactions;
         view._reactionCounts = opts.reactions || null;
         view._onReact = opts.onReact || null;
+        view._onPlace = opts.onPlace || null;
         view._reactBusy = null;
         view._audienceChip = opts.audienceChip || null;
         view._onEnvelope = opts.onEnvelope || null;

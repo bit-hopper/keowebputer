@@ -84,6 +84,7 @@ module("lively.identity.ConstellationLounge")
     "lively.identity.ConstellationSettingsDialog",
     "lively.identity.EditEventDialog",
     "lively.identity.ConstellationMap",
+    "lively.identity.PlacesMap",
     "lively.identity.MediaPickerDialog",
     "lively.morphic.Complete",
   )
@@ -1767,6 +1768,7 @@ module("lively.identity.ConstellationLounge")
         var self = this;
         lively.require("lively.identity.PostCardEditor").toRun(function () {
           lively.identity.PostCardEditor.newLocalCard(self._address, {
+            canPlace: !!(self._space && self._space.isPrivate),   // a place is sealed with the card, so only a private constellation takes one
             // A search that is on is ended and the order goes back to New, so that the new card, which may not hold the words and has no comments, is the one shown first.
             onPosted: function () { self._clearSearch(); self._resetSort(); self._fetchFeedLocal(); },
           });
@@ -2692,12 +2694,8 @@ module("lively.identity.ConstellationLounge")
         // one by one when they still would not fit (the hosted panel's rule, with no event card yet to clear)
         var pillY = BANNER_H + 8, PILL_SPACING = 10;
         var pillSpecs = [
-          { label: "Map", tooltip: "Show postcards on a map",
-            onClick: function () {
-              var note = self._mapNote = "The map is not ready yet: a postcard cannot carry a place yet.";
-              self._renderQuickInfo();
-              setTimeout(function () { if (self._mapNote === note) { self._mapNote = ""; if (self._quickInfoBox && self._quickInfoBox.world()) self._renderQuickInfo(); } }, 8000);
-            } },
+          { label: "Map", tooltip: "Show the postcards that have a location on a map",
+            onClick: function () { self._openQuickInfoMap(); } },
           { label: "Wiki", tooltip: "Wiki (coming soon)", dimmed: true },
           { label: "Canvas", tooltip: "Canvas (coming soon)", dimmed: true },
         ];
@@ -3903,19 +3901,21 @@ module("lively.identity.ConstellationLounge")
 
       _renderQuickInfo: function () {
         var self = this;
-        if (this._local) return this._renderQuickInfoLocal();
+        if (this._local && !this._mapMode) return this._renderQuickInfoLocal();
         // Map mode: the panel is filled by the constellation map instead of
         // the normal contents. A re-render while it's already showing (a
         // window resize) just re-fits the live map — rebuilding it would
-        // refetch every pin.
+        // refetch every pin. Read on this device (slice c) the map is the offline one, and
+        // its pins are read again only when the feed was (a post, a new order, a search).
         if (this._mapMode) {
           var liveMap = this._quickInfoMap;
           var mapH = this._quickInfoBox.getExtent().y;
           if (liveMap && liveMap.owner === this._quickInfoBox) {
             liveMap.fitTo(this._quickInfoVisibleW(), mapH);
+            if (this._local && this._mapPinsStale) this._loadMapPins();
             return;
           }
-          return this._renderQuickInfoMap(mapH);
+          return this._local ? this._renderQuickInfoMapLocal(mapH) : this._renderQuickInfoMap(mapH);
         }
         (this._quickInfoBox.submorphs || []).slice().forEach(function (m) { m.remove(); });
         var qi = this._quickInfo || {};
@@ -4475,6 +4475,8 @@ module("lively.identity.ConstellationLounge")
       _closeQuickInfoMap: function () {
         this._mapMode = false;
         this._quickInfoMap = null;
+        this._mapToken = (this._mapToken || 0) + 1;     // a read of the map's postcards that is still on its way is dropped
+        this._mapFocusCode = null;
         // The normal render clears every submorph, which also removes (and
         // so tears down the Leaflet instance of) the map.
         this._renderQuickInfo();
@@ -4494,9 +4496,14 @@ module("lively.identity.ConstellationLounge")
         });
         this._quickInfoBox.addMorph(map);
         this._quickInfoMap = map;
+        this._addMapBackButton();
+        this._disableDragging(this._quickInfoBox);
+      },
 
-        // Back button over the map's top-left corner, same Text-morph-as-
-        // icon-button idiom as the settings gear.
+      // Back button over the map's top-left corner, same Text-morph-as-
+      // icon-button idiom as the settings gear. Shared by the hosted map and the offline one.
+      _addMapBackButton: function () {
+        var self = this;
         var BACK = 32, BACK_GLYPH_PX = 20;
         var back = new lively.morphic.Text(lively.rect(12, 12, BACK, BACK));
         back.textString = "arrow_back";
@@ -4526,8 +4533,98 @@ module("lively.identity.ConstellationLounge")
           return true;
         };
         this._quickInfoBox.addMorph(back);
+      },
 
+      // ─── the map of a private constellation read on this device (slice c) ───────────────
+      //
+      // The offline map (PlacesMap over LocalMap: the land drawn from files of the package, no tile server) with one pin for every square that has postcards. A postcard's place is a
+      // square of six digits the author chose (PlaceNames.js); it comes to this window on the envelope the feed already gives (`envelope.state.location`), sealed with the card and
+      // opened by the shell, so nothing here asks a host about it. The map reads every page of the feed once (up to LOCAL_SEARCH_MAX postcards), into _envelopes, whatever search or order
+      // the reel is in, and draws the squares that have postcards. A press on a pin that holds one postcard shows that card in the reel; one that holds several opens a small list to
+      // choose from. The status pill says how many postcards have a place; with none it says how to give one. A press on the place line of a card opens the map on that square.
+      _renderQuickInfoMapLocal: function (h) {
+        var self = this;
+        (this._quickInfoBox.submorphs || []).slice().forEach(function (m) { m.remove(); });
+        var map = new lively.identity.PlacesMap(lively.rect(0, 0, this._quickInfoVisibleW(), h), {
+          center: [20, 0], zoom: 2, minZoom: 2, maxZoom: 9, nearLabel: "Near me", zoomTop: 54,   // 2 to 9: with the postcards far apart (two continents) the closest view that shows them all is below 3   // 54: below the Back button at the top left
+          onPin: function (code, point) { self._pressMapPin(code, point); },
+        });
+        this._quickInfoBox.addMorph(map);
+        this._quickInfoMap = map;
+        this._mapGroups = {};
+        this._mapFitted = false;
+        map.setStatus("Reading the postcards\u2026");
+        this._addMapBackButton();
         this._disableDragging(this._quickInfoBox);
+        this._loadMapPins();
+      },
+
+      // Every postcard the feed gives, page by page, grouped by the square of its place. A newer read (or the map being left) drops an older one that is still on its way.
+      _loadMapPins: function () {
+        var self = this, token = this._mapToken = (this._mapToken || 0) + 1, rows = [];
+        this._mapPinsStale = false;
+        (function page(cursor) {
+          lively.identity.localIdentity.cxFeed(self._address, cursor ? { cursor: cursor, limit: 50 } : { limit: 50 }, function (err, data) {
+            if (token !== self._mapToken || !self._mapMode || !self._quickInfoMap) return;
+            if (err) return self._quickInfoMap.setStatus((err && err.message) || "The postcards could not be read.");
+            rows = rows.concat(self._takeLocalRows(data.postcards));
+            if (data.cursor && rows.length < LOCAL_SEARCH_MAX) return page(data.cursor);
+            self._placeMapPins(rows.slice(0, LOCAL_SEARCH_MAX), !!data.cursor || rows.length > LOCAL_SEARCH_MAX);
+          });
+        })(null);
+      },
+
+      _placeMapPins: function (rows, capped) {
+        var self = this, pn = lively.identity.placeNames, map = this._quickInfoMap, groups = {}, order = [], n = 0;
+        rows.forEach(function (r) {
+          var env = self._envelopes[r.objId], code = env && env.state && env.state.location;
+          if (!code || !pn.cellOf(code)) return;
+          if (!groups[code]) { groups[code] = []; order.push(code); }
+          groups[code].push(r.objId);
+          n++;
+        });
+        this._mapGroups = groups;
+        var pins = order.map(function (code) {
+          var ids = groups[code], env = self._envelopes[ids[0]];
+          var tip = ids.length > 1 ? ids.length + " postcards" : self._handleLabel(self._localName(env.did), env.did) + " \u2014 " + ((env.state && env.state.title) || "(untitled)");
+          return { code: code, count: ids.length, tip: tip };
+        });
+        // the view is fitted to the pins the first time only (a later read, after a post, must not move a map the person has moved); a card's place line asks for its own square
+        var fit = !this._mapFitted && !this._mapFocusCode;
+        this._mapFitted = true;
+        map.setPins(pins, fit);
+        if (this._mapFocusCode) { map.setSelectedPin(this._mapFocusCode); map.focusOn(this._mapFocusCode); this._mapFocusCode = null; }
+        map.setStatus(n ? n + (n === 1 ? " postcard" : " postcards") + " on the map" + (capped ? " (of the newest " + LOCAL_SEARCH_MAX + ")" : "")
+          : (capped ? "None of the newest " + LOCAL_SEARCH_MAX + " postcards has a location." : "No postcard has a location yet. Add one when you write a card."));
+      },
+
+      // A press on a pin: a square with one postcard shows that card in the reel; a square with several opens a list to choose from. The pin is ringed while its card is the one shown.
+      _pressMapPin: function (code, point) {
+        var self = this, map = this._quickInfoMap, ids = (this._mapGroups || {})[code];
+        if (!map || !ids || !ids.length) return;
+        this._mapFocusCode = null;
+        map.setSelectedPin(code);
+        if (ids.length === 1) return this._showCardInReel(ids[0]);
+        var pn = lively.identity.placeNames, name = pn.nameOf(code);
+        var heading = ids.length + " postcards " + (name ? name.charAt(0).toLowerCase() + name.slice(1) : "in the square " + code);
+        var rows = ids.map(function (id) {
+          var env = self._envelopes[id] || {};
+          return { id: id, title: (env.state && env.state.title) || "(untitled)", who: self._handleLabel(self._localName(env.did), env.did),
+            picture: env.did ? lively.identity.postCardUtils.identiconDataUrl(env.did, 22) : null };
+        });
+        map.showList(heading, rows, point, function (id) { self._showCardInReel(id); });
+      },
+
+      // A press on the place line of a card: the map opens on that square with its pin ringed (or, with the map open, moves there).
+      _openMapAt: function (code) {
+        if (!this._local || !lively.identity.placeNames.cellOf(code)) return;
+        this._mapFocusCode = code;
+        if (this._mapMode && this._quickInfoMap && this._quickInfoMap.owner === this._quickInfoBox) {
+          this._quickInfoMap.setSelectedPin(code);
+          this._quickInfoMap.focusOn(code);
+          return;
+        }
+        this._openQuickInfoMap();
       },
 
       // Opens the avatar/banner/domain settings dialog (controller-only,
@@ -5305,6 +5402,7 @@ module("lively.identity.ConstellationLounge")
           self._applySpace(data.space, data.event);
           self._updateSearchStatus();
           self._activeIndex = self._feedCards.length ? 0 : -1;
+          self._mapPinsStale = true;     // a post, a new order or a search was read: the map, if it is open, reads its pins again
           self._renderQuickInfo();
           self._resetScrollList();
           if (self._feedCards.length) self._showActiveCard();
@@ -5687,6 +5785,8 @@ module("lively.identity.ConstellationLounge")
                 opts.reactions = self._reactions[objId] || { star: 0, goose: 0, mine: { star: false, goose: false } };
                 opts.onReact = function (what, on) { self._pressReaction(box, objId, what, on); };
               }
+              // Read on this device, a card that names a place has a line under its title: a press on it opens the map on that square.
+              if (self._local) opts.onPlace = function (code) { self._openMapAt(code); };
               box._renderedView = lively.identity.PostCardView.open(handle, objId, opts);
             }
             // Content may still be laying out / decrypting right after
@@ -5719,7 +5819,8 @@ module("lively.identity.ConstellationLounge")
         if (!content || !content.lastElementChild) return CARD_H;
         var last = content.lastElementChild;
         var contentH = last.offsetTop + last.offsetHeight + 14;   // + content's bottom padding
-        return Math.max(CARD_H, Math.min(CARD_H_MAX, 76 + contentH + 26));
+        // the header above the content is 76 px, or 92 when the card has a place line under its title (PostCardView _renderPlaceLine)
+        return Math.max(CARD_H, Math.min(CARD_H_MAX, (content.offsetTop || 76) + contentH + 26));
       },
 
       // The reel card is CARD_H tall by default and grows (up to CARD_H_MAX)

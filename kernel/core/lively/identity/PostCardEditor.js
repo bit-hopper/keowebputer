@@ -52,6 +52,7 @@ module('lively.identity.PostCardEditor')
     'lively.identity.AudienceRules',
     'lively.identity.PostcardAudience',
     'lively.identity.AudienceDialog',
+    'lively.identity.PlaceNames',
     'lively.morphic.TextFormattingToolbar',
   )
   .toRun(function () {
@@ -118,7 +119,7 @@ module('lively.identity.PostCardEditor')
 
     'serialization', {
       doNotSerialize: ['editorView', 'yDoc', 'wsProvider', '_saveTimer', '_pmContainer', '_previewEl', '_contentLoadStarted', '_backBar', '_backDiv', '_backFace', '_stampLayer', '_stampEls',
-        '_saveInFlight', '_saveRerun', '_saveWaiters', '_pendingPrefill', '_onPosted', '_posting', '_postBtn'],
+        '_saveInFlight', '_saveRerun', '_saveWaiters', '_pendingPrefill', '_onPosted', '_posting', '_postBtn', '_placeBtn', '_canPlace'],
     },
 
     // ─── initialization ──────────────────────────────────────────────────────────
@@ -983,7 +984,7 @@ module('lively.identity.PostCardEditor')
 
         // A card written on this device has only the preview, a status line and Post: no
         // location, audience, Quiet, Send or Save (nothing is saved or sent anywhere but
-        // the constellation), and no back of card.
+        // the constellation), and no back of card. (It has a PLACE pill instead of the location button: see _buildLocalActions.)
         if (this._localMode) return this._buildLocalActions(actionsDiv);
 
         // Opt-in coarse location tag (~5.5km cell, never more precise —
@@ -1083,10 +1084,26 @@ module('lively.identity.PostCardEditor')
         });
       },
 
-      // The status line and the Post pill of a card written on this device (_localMode).
+      // The place pill, the status line and the Post pill of a card written on this device (_localMode).
       // The status line is wide and wraps, because it is where the sentence of a refusal goes.
+      // The place pill (slice c of the quick info panel) is where a card says roughly where it is from: "Add location" opens the place window (PlaceChooserDialog), which gives back
+      // the code of a square about 5 km across and nothing finer; with a place chosen the pill reads "Near <town>" with a small x that takes the place off again. The place goes
+      // into the card as `place` when it is posted (_postLocal) and is sealed with the card. A place is never attached by itself: nothing here asks for a location.
       _buildLocalActions: function (actionsDiv) {
         var self = this;
+        // A public constellation takes no place (the shell refuses it), so its editor has no pill; the lounge says which it is (newLocalCard's canPlace).
+        if (this._canPlace) {
+          var placeBtn = document.createElement('button');
+          placeBtn.type = 'button';
+          placeBtn.setAttribute('data-pce', 'place');
+          placeBtn.addEventListener('mousedown', function (e) {
+            e.preventDefault(); e.stopPropagation();
+            self._openPlaceWindow();
+          });
+          actionsDiv.appendChild(placeBtn);
+          this._placeBtn = placeBtn;
+          this._updatePlaceBtn();
+        }
         var statusSpan = document.createElement('span');
         statusSpan.className = 'pce-status-text pce-status-wide';
         actionsDiv.appendChild(statusSpan);
@@ -1106,6 +1123,67 @@ module('lively.identity.PostCardEditor')
         });
         actionsDiv.appendChild(postBtn);
         this._postBtn = postBtn;
+      },
+
+      // What the place pill says now: "Add location" (neutral) with no place, "Near <town>" (pink, with the x) with one. The town's name arrives a moment after the code when the
+      // places of the map are not loaded yet; until then the pill says "Location <code>".
+      _updatePlaceBtn: function () {
+        var self = this, btn = this._placeBtn, code = this._placeCode || null;
+        if (!btn) return;
+        btn.textContent = '';
+        var glyph = document.createElement('span');
+        glyph.className = 'pce-pill-glyph';
+        glyph.setAttribute('aria-hidden', 'true');
+        btn.appendChild(glyph);
+        if (!code) {
+          btn.className = 'pce-pill-btn pce-pill-neutral';
+          btn.title = 'Choose where this card is from. Only a square about 5 km across is kept.';
+          btn.setAttribute('aria-label', 'Add location');
+          glyph.textContent = 'add_location';
+          btn.appendChild(document.createTextNode('Add location'));
+          return;
+        }
+        btn.className = 'pce-pill-btn pce-pill-accent-soft';
+        glyph.textContent = 'location_on';
+        var words = document.createElement('span');
+        words.style.cssText = 'max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        words.textContent = lively.identity.placeNames.plainName(code);
+        btn.appendChild(words);
+        var x = document.createElement('span');
+        x.className = 'pce-pill-glyph';
+        x.textContent = 'close';
+        x.style.cssText = 'font-size:13px;margin-left:2px;border-radius:50%;';
+        x.title = 'Take the location off this card';
+        x.setAttribute('role', 'button');
+        x.setAttribute('aria-label', 'Take the location off this card');
+        x.setAttribute('data-pce', 'place-clear');
+        x.addEventListener('mousedown', function (e) {
+          e.preventDefault(); e.stopPropagation();
+          self._placeCode = null;
+          self._updatePlaceBtn();
+        });
+        btn.appendChild(x);
+        btn.title = 'Where this card is from: ' + lively.identity.placeNames.sizeWords(code) + ' (' + code + '). Press to change it.';
+        btn.setAttribute('aria-label', 'Location of this card. Press to change it.');
+        lively.identity.placeNames.label(code, null, function (name) {
+          if (self._placeBtn === btn && self._placeCode === code) words.textContent = name;
+        });
+      },
+
+      // The place window: a small window of its own with the offline map, where the person presses the square the card is from (or "Use my location"). It gives back only the square's code.
+      _openPlaceWindow: function () {
+        var self = this;
+        if (this._posting) return;
+        lively.require('lively.identity.PlaceChooserDialog').toRun(function () {
+          lively.identity.PlaceChooserDialog.open({
+            code: self._placeCode || null,
+            onChosen: function (code) {
+              self._placeCode = code;
+              self._updatePlaceBtn();
+              self._setLocalStatus('');
+            },
+          });
+        });
       },
 
       // Reflects the current selection's formatting into the toolbar: active
@@ -5173,6 +5251,7 @@ module('lively.identity.PostCardEditor')
           return this._setLocalStatus('Posting needs the keo app: there is no shell to ask.', true);
         }
         var card = { v: 1, kind: 'postcard', title: (this._title || '').trim(), doc: this.editorView.state.doc.toJSON() };
+        if (this._placeCode) card.place = this._placeCode;   // the square of six digits the person chose, and nothing finer; the shell checks it again
         this._posting = true;
         if (this._postBtn) this._postBtn.classList.add('pce-pill-busy');
         this._setLocalStatus('Waiting for your answer…');
@@ -5310,6 +5389,7 @@ module('lively.identity.PostCardEditor')
         editor._constellation = null;
         editor._localMode = true;
         editor._localAddress = address;
+        editor._canPlace = opts.canPlace === true;   // only the lounge of a private constellation says yes
         editor._onPosted = typeof opts.onPosted === 'function' ? opts.onPosted : null;
         if (opts.target) {
           opts.target.addMorph(editor);

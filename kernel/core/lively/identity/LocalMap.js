@@ -50,9 +50,19 @@
  * shape _placeMarkers reads, and the map draws one marker per postcard at its
  * floored cell. The map never fetches postcards itself in this mode.
  *
+ * Two more things the offline mode does for a postcard's PLACE (a square of six digits, see PlaceNames.js; nothing finer is ever drawn):
+ *   pick   options.vector.pick = { code, onPick(code, info) }: the person chooses a square. A square is outlined under the pointer, a press chooses it (dashed outline, a pin at
+ *          its middle), and "Near me" chooses the square the position is in and shows nothing else: no dot at the position, and only the square's code goes on.
+ *   pins   setPins([{ code, count, tip }]) draws one marker per square (the marker above, with a count when several postcards share the square), options.vector.onPin(code, point)
+ *          tells a press, setSelectedPin(code) rings one, fitPins() fits the view to them. The map never reads a postcard: the caller holds them.
+ * Further options for a map that lies in a box of its own (the lounge's panel, the place window): ownBox (the caller sizes and places the container; without it the box is the
+ * landing page's own), zoomPosition (a corner for the zoom buttons: 'topleft' is the default; a map that names one draws the buttons itself), zoomTop (pixels: where the zoom buttons start from the top edge,
+ * for a map that has something over its top left corner), onLocateFailed('off' | 'failed' | 'missing') when "Near me" got no position.
+ *
  * Entry point: lively.identity.LocalMap.open(containerEl, options)
  *   options.vector = { base, center, zoom, minZoom, maxZoom, style,
- *                      attribution, nearLabel, onLocated }   (all optional)
+ *                      attribution, nearLabel, onLocated, ownBox, zoomPosition, zoomTop,
+ *                      onLocateFailed, pick, onPin }   (all optional)
  */
 
 module("lively.identity.LocalMap")
@@ -60,6 +70,7 @@ module("lively.identity.LocalMap")
     "lively.identity.DID",
     "lively.identity.PostCardUtils",
     "lively.identity.PostCardView",
+    "lively.identity.PlaceNames",
   )
   .toRun(function () {
 
@@ -74,6 +85,18 @@ module("lively.identity.LocalMap")
       'justify-content:center;background:#fff;border:2px solid #d33;' +
       'border-radius:50%;box-shadow:0 1px 4px rgba(0,0,0,0.3);' +
       'font-size:12px;line-height:1;">✉️</div>';
+
+    // A postcard's marker as a square's pin: the same marker, with the number of postcards when several share the square, and a pink ring for the one the person is looking at.
+    function pinHtml(count, selected, code) {
+      return '<div data-pin="' + (code || '') + '" style="position:relative;width:24px;height:24px;display:flex;align-items:center;justify-content:center;background:#fff;border:2px solid #d33;' +
+        'border-radius:50%;box-sizing:border-box;box-shadow:' + (selected ? '0 0 0 3px #e8497e,' : '') + '0 1px 4px rgba(0,0,0,0.3);font-size:12px;line-height:1;">\u2709\uFE0F' +
+        (count > 1 ? '<i style="position:absolute;right:-8px;top:-9px;min-width:17px;height:17px;border-radius:9px;background:#e8497e;color:#fff;font:bold 10px/14px Arial,sans-serif;' +
+          'font-style:normal;text-align:center;border:1.5px solid #fff;padding:0 3px;box-sizing:border-box;">' + count + '</i>' : '') + '</div>';
+    }
+
+    // The square a person has chosen: the pin of a place, the glyph of the place line on a card, drawn pink.
+    var CHOSEN_PIN_HTML = '<span class="material-symbols-rounded" style="display:block;font-size:32px;line-height:32px;width:32px;height:32px;color:#e8497e;' +
+      "font-variation-settings:'FILL' 1;text-shadow:0 1px 3px rgba(0,0,0,0.35);\">location_on</span>";
 
     var NEAR_ME_MARKER_HTML =
       '<div style="width:16px;height:16px;border-radius:50%;background:#ff5ca8;' +
@@ -402,7 +425,10 @@ module("lively.identity.LocalMap")
         // visible content area. clientWidth is the one that agrees with
         // what's really on screen.
         var vw = document.documentElement.clientWidth;
-        containerEl.style.cssText = [
+        if (this._vec && this._vec.ownBox) {
+          // the caller sizes this element (it fills the box of a morph): no margin, no offset, no width of the page's; z-index and isolation as below, so Leaflet's panes stay inside it
+          containerEl.style.cssText = 'position:absolute;inset:0;z-index:0;isolation:isolate;overflow:hidden;background:#eef0f2;font-family:sans-serif;box-sizing:border-box';
+        } else containerEl.style.cssText = [
           // width kept explicit (computed, not just dropped in favor of
           // margin-only auto-width) — this container is appended inside
           // Lively's own World DOM node (IdentityServer.js's onStartWorld
@@ -671,11 +697,15 @@ module("lively.identity.LocalMap")
         if (this._map) return;
         var center = v.center || [37.7749, -122.4194];
         var map = this._map = L.map(this._mapEl, {
-          zoomControl: true, attributionControl: false,
+          zoomControl: !v.zoomPosition, attributionControl: false,
           minZoom: v.minZoom == null ? 3 : v.minZoom, maxZoom: v.maxZoom == null ? 9 : v.maxZoom,
           zoomAnimation: false, fadeAnimation: false, markerZoomAnimation: false,
           maxBounds: [[-85, -180], [85, 180]], maxBoundsViscosity: 1,
         }).setView(center, v.zoom == null ? 9 : v.zoom);
+        if (v.zoomPosition) {   // "Near me" is at the top right, so a map that draws its own zoom buttons puts them at the top left
+          var zoomCtl = L.control.zoom({ position: v.zoomPosition }).addTo(map);
+          if (v.zoomTop) zoomCtl.getContainer().style.marginTop = v.zoomTop + 'px';
+        }
         this._vecBase = makeVectorBase(map, {
           base: v.base, style: v.style,
           onFail: function (name) {
@@ -687,6 +717,9 @@ module("lively.identity.LocalMap")
         L.control.attribution({ prefix: false, position: 'bottomright' }).addTo(map)
           .addAttribution(v.attribution || 'Natural Earth · &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors');
         this._addNearMeControl();
+        if (v.pick) this._initPick();
+        if (this._pendingPins) { var pp = this._pendingPins; this._pendingPins = null; this.setPins(pp.list); if (pp.fit) this.fitPins(); if (pp.selected) this.setSelectedPin(pp.selected); }
+        if (this._pendingFocus) { var pf = this._pendingFocus; this._pendingFocus = null; this.focusOn(pf); }
         if (this._pendingPostcards) { this.setPostcards(this._pendingPostcards); this._pendingPostcards = null; }
       },
 
@@ -719,7 +752,7 @@ module("lively.identity.LocalMap")
           if (resetTimer) clearTimeout(resetTimer);
           if (after) resetTimer = setTimeout(function () { btn.textContent = label; }, after);
         }
-        if (!navigator.geolocation) { say('Not available here', 4000); return; }
+        if (!navigator.geolocation) { say('Not available here', 4000); if (this._vec.onLocateFailed) this._vec.onLocateFailed('missing'); return; }
         this._locating = true;
         say('Locating…');
         navigator.geolocation.getCurrentPosition(function (pos) {
@@ -729,12 +762,19 @@ module("lively.identity.LocalMap")
         }, function (err) {
           self._locating = false;
           say(err && err.code === 1 ? 'Location is off' : 'Could not find you', 4000);
+          if (self._vec.onLocateFailed) self._vec.onLocateFailed(err && err.code === 1 ? 'off' : 'failed');
         }, { timeout: 8000, maximumAge: 300000 });
       },
 
       _showMe: function (lat, lng) {
         var L = window.L;
         if (!this._map) return;
+        if (this._vec.pick) {
+          // choosing a place: the position is turned into its square at once and goes no further; nothing is drawn at the position itself
+          var mine = lively.identity.placeNames.codeOf(lat, lng);
+          if (mine) { this.setChosen(mine, true); if (this._vec.pick.onPick) this._vec.pick.onPick(mine, { located: true }); }
+          return;
+        }
         if (this._meMarker) this._map.removeLayer(this._meMarker);
         this._meMarker = L.marker([lat, lng], {
           interactive: false, keyboard: false,
@@ -776,6 +816,128 @@ module("lively.identity.LocalMap")
         if (!this._map) return null;
         var c = this._map.getCenter();
         return { lat: c.lat, lng: c.lng, zoom: this._map.getZoom() };
+      },
+
+    },
+
+    // ─── a postcard's place: choosing a square, and one pin for every square that has cards ──────
+
+    'places', {
+
+      _squareBounds: function (code) {
+        var c = lively.identity.placeNames.cellOf(code);
+        return c ? [[c.lat0, c.lng0], [c.lat0 + c.size, c.lng0 + c.size]] : null;
+      },
+
+      // The pointer's square is outlined (solid) while the mouse is over the map; a press chooses it. Leaflet raises no click for the end of a drag, so panning chooses nothing.
+      _initPick: function () {
+        var self = this, L = window.L, map = this._map, v = this._vec;
+        map.on('mousemove', function (e) {
+          var code = lively.identity.placeNames.codeOf(e.latlng.lat, e.latlng.lng), b = code && self._squareBounds(code);
+          if (!b) return self._hideHover();
+          if (!self._hoverRect) self._hoverRect = L.rectangle(b, { interactive: false, color: '#e8497e', opacity: 0.75, weight: 1.5, fillColor: '#e8497e', fillOpacity: 0.07 }).addTo(map);
+          else self._hoverRect.setBounds(b);
+          self._hoverCode = code;
+        });
+        map.on('mouseout', function () { self._hideHover(); });
+        map.on('click', function (e) {
+          var code = lively.identity.placeNames.codeOf(e.latlng.lat, e.latlng.lng);
+          if (!code) return;
+          self.setChosen(code, false);
+          if (v.pick.onPick) v.pick.onPick(code, { located: false });
+        });
+        if (v.pick.code) this.setChosen(v.pick.code, true);
+      },
+
+      _hideHover: function () {
+        if (this._hoverRect && this._map) { this._map.removeLayer(this._hoverRect); this._hoverRect = null; }
+        this._hoverCode = null;
+      },
+
+      // The chosen square: a dashed pink outline and a pin at its middle. pan: the view moves to it (at least as close as zoom 8). null takes it away.
+      setChosen: function (code, pan) {
+        var L = window.L, map = this._map, self = this;
+        if (!map) { this._vec.pick = this._vec.pick || {}; this._vec.pick.code = code; return; }
+        if (this._chosenRect) { map.removeLayer(this._chosenRect); this._chosenRect = null; }
+        if (this._chosenPin) { map.removeLayer(this._chosenPin); this._chosenPin = null; }
+        this._chosenCode = null;
+        var cell = code && lively.identity.placeNames.cellOf(code);
+        if (!cell) return;
+        this._chosenCode = code;
+        this._chosenRect = L.rectangle(this._squareBounds(code), { interactive: false, color: '#e8497e', weight: 2, dashArray: '6 4', fillColor: '#e8497e', fillOpacity: 0.16 }).addTo(map);
+        this._chosenPin = L.marker([cell.latC, cell.lngC], {
+          interactive: false, keyboard: false,
+          icon: L.divIcon({ className: 'lively-localmap-chosen', html: CHOSEN_PIN_HTML, iconSize: [32, 32], iconAnchor: [16, 29] }),
+        }).addTo(map);
+        if (pan) map.setView([cell.latC, cell.lngC], Math.max(map.getZoom(), 8));
+      },
+
+      getChosen: function () { return this._chosenCode || null; },
+
+      // The view moves to a square, as close as the map goes (zoom 9): the lounge's card line opens the map on the square its card is from.
+      focusOn: function (code) {
+        var cell = lively.identity.placeNames.cellOf(code);
+        if (!cell) return;
+        if (!this._map) { this._pendingFocus = code; return; }
+        this._map.setView([cell.latC, cell.lngC], this._map.getMaxZoom());
+      },
+
+      // One marker per square. list: [{ code, count, tip }] (tip: the words of the marker's tooltip). Replaces the markers the last call made. Called before the map is built, it is kept.
+      setPins: function (list) {
+        var self = this, L = window.L;
+        if (!this._map) { this._pendingPins = { list: list || [], fit: false, selected: null }; return; }
+        Object.keys(this._pinMarkers || {}).forEach(function (code) { self._map.removeLayer(self._pinMarkers[code]); });
+        this._pinMarkers = {};
+        this._pinList = {};
+        (list || []).forEach(function (p) {
+          var cell = lively.identity.placeNames.cellOf(p.code);
+          if (!cell || self._pinMarkers[p.code]) return;
+          var marker = L.marker([cell.latC, cell.lngC], {
+            icon: L.divIcon({ className: 'lively-localmap-marker', html: pinHtml(p.count, p.code === self._selectedPin, p.code), iconSize: [24, 24], iconAnchor: [12, 12] }),
+          }).addTo(self._map);
+          if (p.tip) { var tipEl = document.createElement('span'); tipEl.textContent = p.tip; marker.bindTooltip(tipEl); }   // an element, not a string: a title is somebody's words and must not become markup
+          marker.on('click', function (e) {
+            if (self._vec.onPin) self._vec.onPin(p.code, e.containerPoint ? { x: e.containerPoint.x, y: e.containerPoint.y } : null);
+          });
+          self._pinMarkers[p.code] = marker;
+          self._pinList[p.code] = p;
+        });
+      },
+
+      // The pin the person is looking at gets a pink ring; null takes it off.
+      setSelectedPin: function (code) {
+        var self = this, L = window.L;
+        this._selectedPin = code || null;
+        if (!this._map) { if (this._pendingPins) this._pendingPins.selected = code; return; }
+        Object.keys(this._pinMarkers || {}).forEach(function (c) {
+          var p = self._pinList[c];
+          self._pinMarkers[c].setIcon(L.divIcon({ className: 'lively-localmap-marker', html: pinHtml(p.count, c === self._selectedPin, c), iconSize: [24, 24], iconAnchor: [12, 12] }));
+        });
+      },
+
+      // The view that shows every pin (one pin: zoom 9, the closest the map goes). No pins: the whole world as the map opens it.
+      fitPins: function () {
+        var self = this, map = this._map;
+        if (!map) { if (this._pendingPins) this._pendingPins.fit = true; return; }
+        var pts = [];
+        Object.keys(this._pinMarkers || {}).forEach(function (c) { pts.push(self._pinMarkers[c].getLatLng()); });
+        if (!pts.length) return map.setView([20, 0], map.getMinZoom());
+        if (pts.length === 1) return map.setView(pts[0], map.getMaxZoom());
+        map.fitBounds(pts, { padding: [48, 48], maxZoom: map.getMaxZoom() });
+      },
+
+      // The point on the box (pixels from its top left) where a pin lies; null when it is not on the map
+      pinPoint: function (code) {
+        var m = this._pinMarkers && this._pinMarkers[code];
+        if (!m || !this._map) return null;
+        var p = this._map.latLngToContainerPoint(m.getLatLng());
+        return { x: p.x, y: p.y };
+      },
+
+      // The map is taken down: the markers and the listeners go with Leaflet's own remove
+      destroy: function () {
+        if (this._vecBase) { this._vecBase.destroy(); this._vecBase = null; }
+        if (this._map) { this._map.remove(); this._map = null; }
       },
 
     });
