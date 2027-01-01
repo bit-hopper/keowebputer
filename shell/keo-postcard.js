@@ -1,6 +1,6 @@
 // A POSTCARD sent from one person to another: what one is, the one strict checker of it, how a draft becomes one, how its photos are made small enough, and which
-// four stamps a person starts with. This file is only the FORMAT: it signs nothing, seals nothing, sends nothing and reads no disk and no session; nothing in the
-// build or the start page loads it yet. Pure logic, tested in Node (tests/keo-postcard-test.js). It is not the card of a constellation (keo-cxpost.js, kind
+// four stamps a person starts with. This file is only the FORMAT: it signs nothing, seals nothing, sends nothing and reads no disk and no session. The Studio's
+// store (keo-studio.js) uses its lists and limits; no card is made or sent with it yet. Pure logic, tested in Node (tests/keo-postcard-test.js). It is not the card of a constellation (keo-cxpost.js, kind
 // 'postcard'), which is a document with no pictures; neither checker takes the other's.
 //
 // WHAT A CARD IS. One JSON object:
@@ -405,7 +405,10 @@
     VERSION: VERSION, MAIL: MAIL, GALLERY: GALLERY, MAX_BYTES: MAX_BYTES, PICTURES_MAX: PICTURES_MAX,
     LIMITS: { name: NAME_MAX, title: TITLE_MAX, message: MESSAGE_MAX, messageLines: MESSAGE_LINES, town: TOWN_MAX, city: CITY_MAX, caption: CAPTION_MAX, stickers: STICKERS_MAX,
       scrapbook: SCRAPBOOK_MAX, ownStickers: OWN_STICKERS, stickerBytes: STICKER_BYTES, stickerEdge: STICKER_EDGE, photoEdge: PHOTO_EDGE },
-    THEMES: THEMES, FRAMES: FRAMES, LAYOUTS: Object.keys(LAYOUTS), GUTTERS: GUTTERS, PRINTS: PRINTS, INKS: INKS, PATTERNS: PATTERNS, STICKERS: STICKERS, STAMPS: STAMPS,
+    THEMES: THEMES, FRAMES: FRAMES, LAYOUTS: Object.keys(LAYOUTS),
+    // how many photos a layout takes; 0 for a scrapbook, which takes 1 to 6
+    framesIn: function (layout) { return LAYOUTS[layout] ? LAYOUTS[layout].length : 0; },
+    GUTTERS: GUTTERS, PRINTS: PRINTS, INKS: INKS, PATTERNS: PATTERNS, STICKERS: STICKERS, STAMPS: STAMPS,
     check: check, write: write, read: read, publicCopy: publicCopy, make: make, webidOk: webidOk,
     planPhotos: planPhotos, shrinkPhotos: shrinkPhotos, shrinkSticker: shrinkSticker, starterStamps: starterStamps
   };

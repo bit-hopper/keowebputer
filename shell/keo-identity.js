@@ -521,7 +521,7 @@
   // everything the identity has saved. Null when nobody is signed in.
   function sessionWorldKey() { return session ? { did: session.info.did, key: session.worldKey } : null; }
   // Where this tab is, when it is somewhere a refresh should return to: a wiki page ({ kind: 'wiki', id }) or the wiki's index, with the page open
-  // in it if one is ({ kind: 'wikiindex', id: <page id> | null }). It is kept in this tab's
+  // in it if one is ({ kind: 'wikiindex', id: <page id> | null }), or the postcards page ({ kind: 'postcards', view }). It is kept in this tab's
   // session record, so it goes with the session: a refresh finds it again, and signing out, expiry and removing the identity delete it with the
   // record, and a tab that was closed leaves it to go stale with the record. It names a page, so it is exactly as private as the record is (the
   // world key sits beside it). For code in THIS page only: never behind a bridge op, and the world never reads it. Plain data or null.
@@ -532,6 +532,7 @@
     if (p.kind === 'wikiindex') return { kind: 'wikiindex', id: typeof p.id === 'string' ? p.id : null };
     // A constellation's lounge: only the address (host/c/name, at most 300 characters); the shell checks it is still on the list before going back to it.
     if (p.kind === 'lounge' && typeof p.address === 'string' && p.address.length <= 300) return { kind: 'lounge', address: p.address };
+    if (p.kind === 'postcards') return { kind: 'postcards', view: p.view === 'stamps' ? 'stamps' : 'studio' };
     return null;
   }
   function place() { return session && session.place ? session.place : null; }

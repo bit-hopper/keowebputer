@@ -244,6 +244,15 @@
     });
   }
 
+  // The postcards page (the Studio and the stamp album) as the world: the blank world with the page filling it. The card being made is kept as it changes; the last moments are kept
+  // before the world is left, and a move that cannot keep them stops with the reason.
+  function openPostcards(startup) {
+    lively.require('lively.identity.PostcardsPage').toRun(function () {
+      lively.identity.PostcardsPage.openLocal({ view: startup.view });
+      window.keo.beforeLeave(function () { return lively.identity.PostcardsPage.keepNow(); });
+    });
+  }
+
   // The same dialog the landing page's own link opens, in its local mode (the identities on this device, by label).
   function openSignIn() {
     lively.require('lively.identity.LoginDialog').toRun(function () {
@@ -272,7 +281,7 @@
         installSave();
         installMenu();
         rememberHomeTheme();
-        if (startup && startup.session) syncSession(startup.session, startup.kind === 'wiki' ? function () { openWiki(startup); } : startup.kind === 'wikiindex' ? function () { openWikiIndex(startup); } : startup.kind === 'lounge' ? function () { openLounge(startup); } : null);
+        if (startup && startup.session) syncSession(startup.session, startup.kind === 'wiki' ? function () { openWiki(startup); } : startup.kind === 'wikiindex' ? function () { openWikiIndex(startup); } : startup.kind === 'lounge' ? function () { openLounge(startup); } : startup.kind === 'postcards' ? function () { openPostcards(startup); } : null);
         if (startup && startup.kind === 'world') local.current = startup.name;
         // A new world that was named when it was asked for: it takes that name and is saved once, so it is in the library now
         // and not only after the person remembers to save. The shell has already checked that the name is free.

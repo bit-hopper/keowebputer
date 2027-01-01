@@ -85,7 +85,7 @@ async function partRect(page, frame, name) {
     const sub = await identityItems(frame);
     const at = items.indexOf('My files');
     check('signed in: Wiki and Diary are in the top level, right after My files, in that order', at >= 0 && items[at + 1] === 'Wiki' && items[at + 2] === 'Diary', items);
-    check('and the entries after them are as before (Messages comes next)', items[at + 3] === 'Messages', items);
+    check('and the entries after them: Postcards, then Messages', items[at + 3] === 'Postcards' && items[at + 4] === 'Messages', items);
     check('neither is in the Identity submenu', Array.isArray(sub) && sub.indexOf('Wiki') < 0 && sub.indexOf('Diary') < 0 && sub.indexOf('My profile ...') >= 0, sub);
 
     phase = '3 Diary';

@@ -439,7 +439,7 @@
       }).then(function (yes) {
         if (!yes) throw new Error('Not removed: it was not confirmed.');
         return window.keoIdentity.remove({ did: did });
-      }).then(function () { return window.keoWorlds.purge(did); }).then(function () { return window.keoChatLog.purge(did); }).then(function () { return window.keoLibrary.purge(did); }).then(function () { return window.keoContacts.purge(did); }).then(function () { return window.keoWiki.purge(did); }).then(function () { return window.keoProfile.purge(did); }).then(function () { return window.keoBadges.purge(did); }).then(function () { return window.keoEpochKeys.purge(did); }).then(function () { return window.keoCxList.purge(did); }).then(function () { return window.keoHostClient.purge(did); }).then(function () {
+      }).then(function () { return window.keoWorlds.purge(did); }).then(function () { return window.keoChatLog.purge(did); }).then(function () { return window.keoLibrary.purge(did); }).then(function () { return window.keoContacts.purge(did); }).then(function () { return window.keoWiki.purge(did); }).then(function () { return window.keoProfile.purge(did); }).then(function () { return window.keoBadges.purge(did); }).then(function () { return window.keoStudio.purge(did); }).then(function () { return window.keoEpochKeys.purge(did); }).then(function () { return window.keoCxList.purge(did); }).then(function () { return window.keoHostClient.purge(did); }).then(function () {
         return window.keoIdentity.current();
       }).then(function (s) {
         if (!s || s.did !== did) return true;
@@ -558,6 +558,17 @@
     // The identity's own badge row (keo-badges.js): the whole list is read and written at once, checked as a whole, sealed on this device. Signed in only.
     'badges.get': function () { return window.keoBadges.get(); },
     'badges.set': function (a) { return window.keoBadges.set(a.badges); },
+    // The postcard Studio (keo-studio.js): the card being made, the person's own photos and stickers, and the stamps they have, sealed on this device. Nothing is sent. Signed in only.
+    'studio.open': function () { return window.keoStudio.open(); },
+    'studio.save': function (a) { return window.keoStudio.save(a.draft); },
+    'studio.add': function (a) { return window.keoStudio.add(a.role, a.bytes); },
+    'studio.remove': function (a) { return window.keoStudio.remove(a.id); },
+    // Which part of the postcards page is open, so that a refresh comes back to it. Only the postcards page may say it.
+    'studio.here': function (a) {
+      if (!startup || startup.kind !== 'postcards') return Promise.reject(new Error('That can only be said from the postcards page.'));
+      startup.view = a.view === 'stamps' ? 'stamps' : 'studio';
+      return window.keoIdentity.setPlace(placeOf(startup));
+    },
     // Claiming a name on a keo-server host (keo-hostclient.js). The world can only ASK: this page puts the question to the person, worded from
     // what it checked itself (the name and the host as the rules of a host read them), and nothing is sent to the host until they click Claim.
     // The passkey prompt for a certificate that names that host follows. The world cannot choose the kind of certificate (no `via`), and it is
@@ -1416,6 +1427,7 @@
         .then(function (open) { return { kind: 'wikiindex', session: session, open: open, newPage: false }; }, function () { return null; });
     }
     if (p.kind === 'lounge') return loungeStart(session, p.address).then(function (s) { return s; }, function () { return null; });
+    if (p.kind === 'postcards') return Promise.resolve({ kind: 'postcards', session: session, view: p.view });
     if (p.kind !== 'wiki') return Promise.resolve(null);
     return Promise.resolve().then(function () { return window.keoWiki.pages().locate({ id: p.id }); })
       .then(function (page) { return { kind: 'wiki', session: session, id: page.id, name: page.name, held: page.held }; }, function () { return null; });
@@ -1424,6 +1436,7 @@
   // page or a new blank world forgets it, so a refresh there lands where it always did).
   function placeOf(s) {
     if (s && s.kind === 'lounge') return { kind: 'lounge', address: s.address };
+    if (s && s.kind === 'postcards') return { kind: 'postcards', view: s.view };
     if (s && s.kind === 'wiki') return { kind: 'wiki', id: s.id };
     if (s && s.kind === 'wikiindex') return { kind: 'wikiindex', id: s.open || null };
     return null;
@@ -1502,6 +1515,8 @@
         return window.keoWiki.pages().locate({ id: a.id, name: a.name }).then(function (p) { return { kind: 'wiki', session: session, id: p.id, name: p.name, held: p.held }; });
       }
       if (kind === 'lounge') return loungeStart(session, a.address);
+      // The postcards page (Studio and Stamps): the blank world, and the page fills it, as the wiki's index does.
+      if (kind === 'postcards') return { kind: 'postcards', session: session, view: a.view === 'stamps' ? 'stamps' : 'studio' };
       if (kind === 'wikiindex') {
         // The person's wiki on this device: the blank world with the index of their pages in it, which may start with a page open (`id`, only
         // if the shell can go to it: otherwise the index alone, which is not an error) and may ask for the new-page dialog (`newPage`, once:
