@@ -653,6 +653,23 @@ module("lively.identity.LocalIdentity")
       // EVERY time, so the ceremony's timeout applies. The answer is { address, id, seq }: read the feed again to see the new description (it is `space.about`).
       //   cxAboutSet(address, text) -> { address, id, seq }
       cxAboutSet: function cxAboutSet(address, text, thenDo) { this._run("cx.aboutset", { address: address, text: text }, CEREMONY_TIMEOUT_MS, thenDo); },
+      // The NEXT EVENT of a PRIVATE constellation (shell/keo-cxwrite.js eventSet): ONE event with a title (at most 80 characters), a start (YYYY-MM-DDTHH:MM:00 and a UTC offset, as
+      // EditEventDialog writes it, still to come), and optionally a place (at most 120). Only an owner or an admin may set, change or take it away; it is sealed with the group's key. `of`
+      // names the event being changed or taken away (the id the feed gave it): a change keeps the answers, a new event (no `of`) starts with none, and while one stands the shell
+      // refuses a second. `remove: true` takes it away. The shell refuses in words what it can (a time that has passed, not an owner or an admin, a constellation that is not private,
+      // a cluster, a key due or not held, an event that changed since it was read: the error's message is the sentence) and puts its own question EVERY time, so the ceremony's timeout
+      // applies. The answer is { address, id, seq }; the feed's `event` shows the result (`id` there is what `of` and cxRsvp name).
+      //   cxEventSet(address, { title, start, where, of, remove }) -> { address, id, seq }
+      cxEventSet: function cxEventSet(address, ev, thenDo) {
+        var o = { address: address };
+        ["title", "start", "where", "of", "remove"].forEach(function (k) { if (ev && ev[k] !== undefined) o[k] = ev[k]; });
+        this._run("cx.eventset", o, CEREMONY_TIMEOUT_MS, thenDo);
+      },
+      // A member's answer to the next event: what is "going", "maybe" or "not_going"; the latest answer of each person decides. `event` is the feed's `event.id`. Sealed like a post.
+      // The shell asks once per constellation and sign-in (the question names the event and the answer), then answers go straight through, at most ten a minute. The error's message
+      // is the shell's sentence (there is no next event, it changed since it was read, a key due, slow down). The answer is { address, id, seq, what }.
+      //   cxRsvp(address, event, what) -> { address, id, seq, what }
+      cxRsvp: function cxRsvp(address, event, what, thenDo) { this._run("cx.rsvp", { address: address, event: event, what: what }, CEREMONY_TIMEOUT_MS, thenDo); },
       loungeGo: function loungeGo(address, thenDo) { this._run("world.go", { kind: "lounge", address: address }, 120000, thenDo || function () {}); },
       profileEnvelope: function profileEnvelope(thenDo) {
         var user = lively.identity.did.currentUser();

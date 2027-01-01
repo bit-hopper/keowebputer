@@ -20,6 +20,14 @@
  *
  * Open: lively.identity.EditEventDialog.open(name, event, onSaved)
  *   event: null (create mode) or { id, title, startsAt, location } (edit mode)
+ *
+ * LOCAL MODE (a private constellation read on this device, ConstellationLounge local mode; the same window, the same fields and the same calendar):
+ *   lively.identity.EditEventDialog.openLocal({ address, name, event, onSaved })
+ *   Nothing here talks to a host. Save sends the event with LocalIdentity.cxEventSet (the shell's cx.eventset): the shell puts its own question to the person first and seals the event
+ *   with the constellation's key; `event.id` is what an edit names, so the answers already given stay with it. Everything the shell refuses (a time that has passed, a person who is
+ *   not an owner or an admin, an event that changed since it was opened, ...) comes back in words and is shown in an amber box inside the window, where the hosted window uses a
+ *   browser alert. A blue note says the event is sealed. When editing, a Remove event button takes the event away (the same question). Typed words are kept when the calendar is
+ *   pressed (the hosted window forgets them). `onSaved(result)` is called with the shell's answer when the change was sent (the window is closed by then).
  */
 
 module("lively.identity.EditEventDialog")
@@ -41,6 +49,7 @@ module("lively.identity.EditEventDialog")
       layout: { adjustForNewBounds: true },
       name: "EditEventDialog",
       titleBar: "Event",
+      _ZIndex: 1000,   // above every other morph (see ConstellationAboutDialog)
       submorphs: [
         {
           _BorderColor: Color.rgb(95, 94, 95),
@@ -68,6 +77,10 @@ module("lively.identity.EditEventDialog")
         this._constellationName = null;
         this._eventId = null;
         this._onSaved = null;
+        this._local = false;     // read on this device: see loadLocal
+        this._address = null;
+        this._busy = false;      // the shell has been asked and has not answered
+        this._note = "";         // what the shell, or this window, said about the last Save or Remove that did not happen
       },
 
       onRemove: function onRemove() {},
@@ -118,11 +131,32 @@ module("lively.identity.EditEventDialog")
         this._render();
       },
 
+      // The same as load, for a constellation read on this device: `o` is { address, name, event, onSaved } (see the header). Seeds the fields the same way (an edit shows the time
+      // in the zone of whoever edits, as the hosted window does) and draws the window.
+      loadLocal: function loadLocal(o) {
+        this._local = true;
+        this._address = o.address;
+        this._busy = false;
+        this._note = "";
+        this.load(o.name, o.event || null, o.onSaved);
+      },
+
+      // What is typed in the three fields now (the content is drawn again after a calendar press and after a sentence, and the fields with it)
+      _readFields: function _readFields() {
+        var content = this.get("eventContent");
+        if (!content) return;
+        var t = content.get("eedTitle"), l = content.get("eedLocation"), tm = content.get("eedTime");
+        if (t) this._title = t.textString || "";
+        if (l) this._location = l.textString || "";
+        if (tm) this._timeStr = tm.textString || "";
+      },
+
       // ─── render ─────────────────────────────────────────────────────────────
 
       _render: function _render() {
         var self = this;
         var content = this.get("eventContent");
+        if (this._local) this._readFields();
         content.removeAllMorphs();
         var MARGIN = 18;
         var ew = 438;
@@ -332,13 +366,60 @@ module("lively.identity.EditEventDialog")
         sectionLabel("Location (optional)");
         textField("eedLocation", this._location);
 
+        // Local mode: that the event is sealed (a soft blue box) and what the shell, or this window, said about the last try (a soft amber box), drawn inside the window
+        // where the hosted one uses a browser alert (the world's frame may not). Measured on a canvas in the window's font; the Text morph wraps inside the box.
+        function noteBox(str, fillRgb, ringCss, inkRgb, role) {
+          var ctx = document.createElement("canvas").getContext("2d");
+          ctx.font = "12px Arial, sans-serif";
+          var lines = Math.max(1, Math.ceil(ctx.measureText(str).width * 1.06 / (ew - 24)));
+          var bh = lines * 16 + 14;
+          var b = new lively.morphic.Box(lively.rect(MARGIN, y, ew, bh));
+          b.applyStyle({ fill: fillRgb, borderWidth: 0, borderRadius: 8 });
+          b.draggingEnabled = false; b.droppingEnabled = false; b.grabbingEnabled = false;
+          content.addMorph(b);
+          var node = b.renderContext().shapeNode;
+          node.style.boxShadow = "inset 0 0 0 1px " + ringCss;
+          node.setAttribute("data-event", role);
+          var t = new lively.morphic.Text(lively.rect(10, 6, ew - 20, lines * 16 + 6), str);
+          t.applyStyle({ allowInput: false, selectable: false, fontFamily: "Arial, sans-serif", fontSize: 9, textColor: inkRgb, fill: null, borderWidth: 0 });
+          t.eventsAreIgnored = true;
+          t.draggingEnabled = false; t.droppingEnabled = false; t.grabbingEnabled = false;
+          b.addMorph(t);
+          y += bh + 8;
+          return b;
+        }
+        if (this._local) {
+          noteBox("Sealed. Only people in this constellation can read this event and who answered. The host sees that something changed, not what.",
+            Color.rgb(238, 245, 255), "#c9dcf7", Color.rgb(39, 74, 128), "seal");
+          if (this._note) noteBox(this._note, Color.rgb(255, 244, 222), "#f0dcae", Color.rgb(138, 86, 10), "note");
+        }
+
         divider();
 
         // ── Save ─────────────────────────────────────────────────────────────
         // No separate Cancel button — the window's own title-bar close (X)
         // already discards unsaved changes, same as ConstellationSettingsDialog.js.
         var BTN_W = 96;
-        var saveBtn = styledButton(lively.rect(MARGIN + ew - BTN_W, y, BTN_W, 30), "Save", "success");
+        if (this._local && this._eventId) {
+          // taking the event away (the same question as Save, in red): only when there is an event to take away
+          var rmBtn = new lively.morphic.Button(lively.rect(MARGIN, y, 120, 30), this._busy ? "Working…" : "Remove event");
+          rmBtn.applyStyle({ fill: Color.rgb(253, 236, 238), borderColor: Color.rgb(240, 190, 196), borderRadius: 8,
+            fontSize: 11, textColor: Color.rgb(176, 42, 55), borderWidth: 1 });
+          rmBtn.setAppearanceStylingMode(false);
+          rmBtn.setBorderStylingMode(false);
+          rmBtn.onMouseOver = function () { rmBtn.applyStyle({ fill: Color.rgb(250, 222, 226) }); };
+          rmBtn.onMouseOut = function () { rmBtn.applyStyle({ fill: Color.rgb(253, 236, 238) }); };
+          rmBtn.addScript(function doAction() {
+            var win = this.owner && this.owner.owner;
+            if (win) win._removeLocal(this);
+          });
+          lively.bindings.connect(rmBtn, "fire", rmBtn, "doAction");
+          if (this._busy) rmBtn.setActive(false);
+          content.addMorph(rmBtn);
+          rmBtn.renderContext().shapeNode.setAttribute("data-event", "remove");
+        }
+        var saveBtn = styledButton(lively.rect(MARGIN + ew - BTN_W, y, BTN_W, 30), this._local && this._busy ? "Saving…" : "Save", "success");
+        if (this._local && this._busy) saveBtn.setActive(false);
         saveBtn.addScript(function doAction() {
           var win = this.owner && this.owner.owner;
           if (!win) return;
@@ -346,6 +427,7 @@ module("lively.identity.EditEventDialog")
         });
         lively.bindings.connect(saveBtn, "fire", saveBtn, "doAction");
         content.addMorph(saveBtn);
+        saveBtn.renderContext().shapeNode.setAttribute("data-event", "save");
         y += 30 + 18;
 
         // Grow the window (never shrink it) if content needs more room than
@@ -358,7 +440,51 @@ module("lively.identity.EditEventDialog")
 
       // ─── actions ────────────────────────────────────────────────────────────
 
+      // Local mode: the event goes to the shell (cx.eventset), which asks the person and seals it. A form fault, and whatever the shell refuses, is said in the amber box and the
+      // window stays as it was; a Save that was sent closes the window and tells whoever opened it.
+      _saveLocal: function _saveLocal(btn) {
+        var self = this;
+        if (this._busy) return;
+        this._readFields();
+        var title = (this._title || "").trim(), timeStr = (this._timeStr || "").trim(), location = (this._location || "").trim();
+        var m = /^(\d{1,2}):(\d{2})$/.exec(timeStr);
+        if (!title) this._note = "Title is required.";
+        else if (!m || +m[1] > 23 || +m[2] > 59) this._note = "Time must be in 24-hour HH:MM format, for example 18:00.";
+        else this._note = "";
+        if (this._note) return this._render();
+        var d = this._pickerSelectedDate;
+        var ev = { title: title, start: this._toIsoWithOffset(new Date(d.getFullYear(), d.getMonth(), d.getDate(), +m[1], +m[2], 0, 0)) };
+        if (location) ev.where = location;
+        if (this._eventId) ev.of = this._eventId;
+        this._send(ev);
+      },
+
+      // Local mode: take the event away (it needs an event: the button is drawn only when editing)
+      _removeLocal: function _removeLocal(btn) {
+        if (this._busy || !this._eventId) return;
+        this._readFields();
+        this._send({ remove: true, of: this._eventId });
+      },
+
+      _send: function _send(ev) {
+        var self = this;
+        this._busy = true;
+        this._note = "";
+        this._render();
+        lively.identity.localIdentity.cxEventSet(this._address, ev, function (err, r) {
+          self._busy = false;
+          if (err || !r) {
+            self._note = (err && err.message) || "The event was not changed.";
+            if (self.world()) self._render();      // closed meanwhile: the sentence is not wanted anywhere
+            return;
+          }
+          if (self.world()) self.remove();
+          if (typeof self._onSaved === "function") self._onSaved(r);
+        });
+      },
+
       _save: function _save(btn) {
+        if (this._local) return this._saveLocal(btn);
         var self = this;
         var content = this.get("eventContent");
         var title = (content.get("eedTitle") && content.get("eedTitle").textString || "").trim();
@@ -413,6 +539,18 @@ module("lively.identity.EditEventDialog")
         var win = lively.BuildSpec("lively.identity.EditEventDialog").createMorph();
         win.openInWorldCenter();
         win.load(name, event, onSaved);
+        return win;
+      },
+      // See the header: the same window for a constellation read on this device. A second call for the same constellation brings the open window forward.
+      openLocal: function (o) {
+        var open = $world.submorphs.filter(function (m) { return m.name === "EditEventDialog"; })[0];
+        if (open) {
+          if (open._local && open._address === o.address) return open.comeForward();
+          open.remove();
+        }
+        var win = lively.BuildSpec("lively.identity.EditEventDialog").createMorph();
+        win.openInWorldCenter();
+        win.loadLocal(o);
         return win;
       },
     };

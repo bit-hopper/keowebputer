@@ -376,6 +376,12 @@ module("lively.identity.ConstellationLounge")
         // What the shell says about the constellation itself with each feed: { isPrivate, members, member, join, created } (counts and yes/no, never who). null until the
         // first answer; it says whether this is a public constellation, how many people are in it and whether this person may post (a member).
         this._space = null;
+        // The NEXT EVENT of a private constellation read on this device (slice b of the quick info panel): what the shell says with each feed, as _cleanEvent keeps it. undefined: the
+        // shell says nothing of events (an older shell, a public constellation, a cluster), so no card is drawn; null: it says there is none; else { id, title, startsAt, location,
+        // attendees (at most four DIDs, for pictures), attendeeCount, maybeCount, myRsvp }.
+        this._event = undefined;
+        this._eventBusy = null;    // the answer ("going", "maybe", "not_going") the shell is being asked about, or null
+        this._eventNote = "";      // the shell's sentence about the last answer that was not sent, shown for a few seconds beside the card
         this._joining = false;     // a Join pressed in the quick info panel is waiting for the shell's question and the host
         this._joinNote = "";       // the shell's sentence about the last Join that did not happen
         // The Clusters panel of a constellation read on this device (_loadLocalRooms): what the host listed, the settings and look read from each cluster's own log, and the
@@ -2604,10 +2610,11 @@ module("lively.identity.ConstellationLounge")
 
       // The panel of a PRIVATE constellation read on this device (slice a of the quick info panel; the mock is research/constellation-panel in the keo repository): the pills
       // (Map, then Wiki and Canvas dimmed, which have nothing behind them), under the name the host, how many people, when it began and by whom, then what the constellation
-      // says about itself (`space.about`, at most 300 characters and six lines), and for an owner or an admin (`space.manage`) the gear that opens its settings window. The
-      // shell gives the creator's name only when the host gave one (`space.createdBy`: name@host); it is drawn pink, as plain text. Everything is placed the way the hosted
-      // panel places it (the pills right of the widest of the title and the detail lines, the gear at the bottom right of what is visible before the members column), with room
-      // for the event card that is not drawn yet kept out of the description's width. The description is wrapped here, line by line, so that the lines drawn are the lines
+      // says about itself (`space.about`, at most 300 characters and six lines), the next event as the hosted panel's own card (`event`, see _cleanEvent: a member answers Going, Maybe
+      // or Can't go, an owner or an admin sets it), and for an owner or an admin (`space.manage`) the gear that opens its settings window. The shell gives the creator's name only
+      // when the host gave one (`space.createdBy`: name@host); it is drawn pink, as plain text. Everything is placed the way the hosted panel places it (the pills right of the
+      // widest of the title and the detail lines and clear of the card, the gear at the bottom right of what is visible before the members column), with the card's room kept out
+      // of the description's width. The description is wrapped here, line by line, so that the lines drawn are the lines
       // counted: when it does not fit under the details it ends in an ellipsis and its tooltip holds all of it.
       _renderPrivateInfoLocal: function (avX, avY, AVATAR, RING, BANNER_H) {
         var self = this, sp = this._space, box = this._quickInfoBox;
@@ -2639,18 +2646,45 @@ module("lively.identity.ConstellationLounge")
           byPrefix ? measure(byPrefix, 10) + measure(byShown, 10) : createdStr ? measure(createdStr, 10) : 0);
         var titleRight = avX + titleW, detailRight = avX + detailW;
 
+        // The event card's place (slice b), worked out the way the hosted panel does it (_renderQuickInfo): it starts right of the widest of the title and the detail lines, but
+        // never nearer the right limit than the 160 px it needs, is at most EVENT_CARD_MAX_W wide and ends 28 px from the right limit. The pills and the description keep clear of its
+        // real left edge. With no room for it (a narrow window) it is not drawn and takes nothing from them. A shell that says nothing of events leaves the panel as it was.
+        var evSlot = this._event !== undefined, EV_MIN_W = 160;
+        var titleClearX = Math.max(avX + AVATAR + 24, titleRight + 24);
+        var EVENT_CARD_X = Math.max(titleClearX, Math.min(Math.max(titleRight, detailRight) + 24, rightLimit - EV_MIN_W));
+        var cardDrawn = evSlot && rightLimit - EVENT_CARD_X >= EV_MIN_W;
+        var eventCardLeft = rightLimit - Math.min(rightLimit - EVENT_CARD_X, EVENT_CARD_MAX_W);
+        var limitX = cardDrawn ? eventCardLeft : rightLimit;                       // what the pills may not cross
+        var textRight = cardDrawn ? eventCardLeft - 16 : rightLimit;               // what the description and the sentence beside the pills may not cross
+
+        // Under the name the lines keep left of the event card: where the card has taken its least room they would run under it, so (as the hosted panel does) a line that is wider than
+        // the room is wrapped at its spaces, and "Created ... by name" goes on two rows when the name does not fit beside the date.
+        // (only when the card was pushed nearer than the lines' own width: the card normally starts 24 px right of the widest line, so nothing wraps)
+        var cardClamped = cardDrawn && EVENT_CARD_X < Math.max(titleRight, detailRight) + 24;
+        var detailCap = cardClamped ? Math.max(60, EVENT_CARD_X - 16 - avX) : maxLineW;
+        function rowsOf(str) { return self._wrapLocal(str, detailCap, function (s) { return measure(s, 10) * 1.08; }); }
+        function grey(str, lastGap) { var rows = rowsOf(str); rows.forEach(function (row, i) { label(row, avX, y, 10, GREY, false); y += 18 + (i === rows.length - 1 ? lastGap : 2); }); }
+        var PINK = [232, 73, 126];                                                 // #e8497e, the pink of the presence panel; the creator's name is not a link (a person has no page here)
         label(titleStr, avX, y, 13, [30, 30, 30], true, titleW); y += 18 + 8;
-        if (hostStr) { label(hostStr, avX, y, 10, GREY, false); y += 18 + 2; }
-        label(countStr, avX, y, 10, GREY, false); y += 18 + 2;
+        if (hostStr) grey(hostStr, 2);
+        grey(countStr, 2);
         if (createdStr) {
-          if (byPrefix) {
+          if (byPrefix && (measure(byPrefix, 10) + measure(byShown, 10)) * 1.08 <= detailCap) {
             var pw = measure(byPrefix, 10);
             label(byPrefix, avX, y, 10, GREY, false, pw);
-            var who = label(byShown, avX + pw, y, 10, [232, 73, 126], false);      // #e8497e, the pink of the presence panel; not a link (a person has no page here)
+            var who = label(byShown, avX + pw, y, 10, PINK, false);
             who.eventsAreIgnored = false;
             who.toolTip = byName;
-          } else label(createdStr, avX, y, 10, GREY, false);
-          y += 18 + 6;
+            y += 18 + 6;
+          } else if (byPrefix) {
+            grey(createdStr, 2);
+            var byW = measure("by ", 10), nameRow = this._fitMemberLabel(ctx, byName, "", Math.max(40, detailCap - byW * 1.08), 13.3333, false);
+            label("by ", avX, y, 10, GREY, false, byW);
+            var who2 = label(nameRow, avX + byW, y, 10, PINK, false);
+            who2.eventsAreIgnored = false;
+            who2.toolTip = byName;
+            y += 18 + 6;
+          } else grey(createdStr, 6);
         } else y += 4;
         var descY = y;
 
@@ -2670,18 +2704,18 @@ module("lively.identity.ConstellationLounge")
         var pillGroupW = PILL_SPACING * (pillSpecs.length - 1);
         pillSpecs.forEach(function (spec) { pillGroupW += qiPillWidth(QI_PILL_TEXT_W[spec.label]); });
         var pillMinX = avX + AVATAR + RING + 16;
-        var pillX = Math.max(pillMinX, Math.min(Math.max(titleRight, detailRight) + 20, rightLimit - 16 - pillGroupW));
+        var pillX = Math.max(pillMinX, Math.min(Math.max(titleRight, detailRight) + 20, limitX - 16 - pillGroupW));
         var pillX0 = pillX, pillsDrawn = 0;
         pillSpecs.forEach(function (spec) {
           var pillW = qiPillWidth(QI_PILL_TEXT_W[spec.label]);
-          if (pillX + pillW + 16 <= rightLimit) { box.addMorph(self._buildPillButton(pillX, pillY, spec.label, pillW, spec.tooltip, spec.onClick, spec.dimmed)); pillsDrawn++; }
+          if (pillX + pillW + 16 <= limitX) { box.addMorph(self._buildPillButton(pillX, pillY, spec.label, pillW, spec.tooltip, spec.onClick, spec.dimmed)); pillsDrawn++; }
           pillX += pillW + PILL_SPACING;
         });
         // what a press on Map said (it has nothing to show yet), gone after a few seconds: beside the pills when there is room, else under them when they lie clear of the words
         // under the name, else on the amber line at the bottom that the shell's note uses (which it then takes over for those seconds)
         var mapNoteInSlot = false, AMBER = [150, 95, 10];
         if (this._mapNote) {
-          var sideW = rightLimit - pillX, underW = rightLimit - pillX0;
+          var sideW = textRight - pillX, underW = textRight - pillX0;
           if (sideW >= 120) {
             var sideLines = this._wrapLocal(this._mapNote, sideW - 8, function (str) { return measure(str, 10); });
             var mapNoteSide = label(sideLines.slice(0, 2).join("\n"), pillX + 4, pillY + (sideLines.length > 1 ? 0 : 5), 10, AMBER, false, sideW - 8);
@@ -2696,10 +2730,11 @@ module("lively.identity.ConstellationLounge")
         // what it says about itself, as many lines as fit under the details (at most six) and above the shell's note, if there is one; the width keeps clear of where the event
         // card will be
         var GEAR_CLEARANCE = 8, MAX_DESC_LINES = 6, DESC_LINE_H = 18, NOTE_H = 24;
-        var about = sp.about || "", note = (mapNoteInSlot ? this._mapNote : this._localNote) || "", bottom = h - GEAR_CLEARANCE - (note ? NOTE_H : 0);
+        // the sentence about an answer that was not sent (the card's buttons) comes first, then what a press on Map said, then what the shell could not show
+        var about = sp.about || "", note = this._eventNote || (mapNoteInSlot ? this._mapNote : this._localNote) || "", bottom = h - GEAR_CLEARANCE - (note ? NOTE_H : 0);
         if (note) {
           // what the shell says could not be shown (posts that wait for a key, ...), as its first sentence on one amber line; all of it is the tooltip. It keeps clear of the gear.
-          var firstEnd = note.search(/\.(\s|$)/), first = firstEnd < 0 ? note : note.slice(0, firstEnd + 1), noteMaxW = Math.max(120, visibleW - 36 - 12 - avX - 8);
+          var firstEnd = note.search(/\.(\s|$)/), first = firstEnd < 0 ? note : note.slice(0, firstEnd + 1), noteMaxW = Math.max(120, (cardDrawn ? textRight : visibleW - 36 - 12) - avX - 8);
           var noteShown = this._fitMemberLabel(ctx, first, "", noteMaxW, 13.3333, false);
           if (noteShown === first && first.length < note.length) noteShown = this._fitMemberLabel(ctx, first + " \u2026", "", noteMaxW, 13.3333, false);
           var noteT = label(noteShown, avX, h - GEAR_CLEARANCE - NOTE_H + 2, 10, [150, 95, 10], false);
@@ -2707,7 +2742,7 @@ module("lively.identity.ConstellationLounge")
           noteT.toolTip = note;
         }
         if (about) {
-          var descW = Math.max(160, Math.min(594, visibleW - avX - 28));
+          var descW = Math.max(cardDrawn ? 60 : 160, Math.min(594, textRight - avX));
           var fit = Math.floor((bottom - descY - 6) / DESC_LINE_H), maxLines = Math.max(0, Math.min(MAX_DESC_LINES, fit));
           var wrapped = this._wrapLocal(about, descW, function (str) { return measure(str, 10); });
           if (maxLines > 0) {
@@ -2722,6 +2757,13 @@ module("lively.identity.ConstellationLounge")
             descT.setExtent(lively.pt(descW + 12, shown.length * DESC_LINE_H + 6));
             if (cut) { descT.eventsAreIgnored = false; descT.toolTip = about; }
           }
+        }
+
+        // the next event: its card, or the empty one (the kernel's own drawing, with the gates of this device: a member answers, an owner or an admin sets)
+        if (cardDrawn) {
+          var cardBottomMax = h - 14;
+          if (this._event) this._renderEventCard(this._event, EVENT_CARD_X, BANNER_H, visibleW, cardBottomMax);
+          else this._renderEmptyEventCard(EVENT_CARD_X, BANNER_H, visibleW, cardBottomMax);
         }
 
         // the gear: owners and admins only (the shell re-checks, and so does every reader of the log: an entry from anybody else is ignored)
@@ -2786,9 +2828,38 @@ module("lively.identity.ConstellationLounge")
         var self = this;
         lively.identity.localIdentity.cxFeed(this._address, { limit: 1 }, function (err, data) {
           if (err || !data || !self._quickInfoBox || !self._quickInfoBox.world()) return;
-          self._applySpace(data.space);
+          self._applySpace(data.space, data.event);
           self._renderQuickInfo();
         });
+      },
+
+      // What the shell says of the next event with a feed (the `event` of its answer), kept in the shape the card draws, whatever the shell sent: undefined when it said nothing (no
+      // card at all), null when there is none (the empty card), else { id, title, startsAt, location, attendees, attendeeCount, maybeCount, myRsvp }. Anything that is not an event
+      // with an id and a title is "none". The people going are at most four, each a string; counts are whole numbers; an answer that is not one of the three is none.
+      _cleanEvent: function (ev) {
+        if (ev === undefined) return undefined;
+        if (!ev || typeof ev !== "object" || typeof ev.id !== "string" || !ev.id || typeof ev.title !== "string") return null;
+        function count(n) { return typeof n === "number" && isFinite(n) && n >= 0 ? Math.floor(n) : 0; }
+        var going = Array.isArray(ev.attendees) ? ev.attendees.filter(function (d) { return typeof d === "string" && d; }).slice(0, 4) : [];
+        return { id: ev.id, title: ev.title, startsAt: typeof ev.startsAt === "string" ? ev.startsAt : "", location: typeof ev.location === "string" ? ev.location : "",
+          attendees: going, attendeeCount: Math.max(count(ev.attendeeCount), going.length), maybeCount: count(ev.maybeCount),
+          myRsvp: ev.myRsvp === "going" || ev.myRsvp === "maybe" || ev.myRsvp === "not_going" ? ev.myRsvp : null };
+      },
+
+      // Who may answer and who may set the event: on a host's page the flags the host gave (_canWrite, _isController); read on this device, what the shell says about this person
+      // (`space.member`, `space.manage`; the shell and every reader of the log check again).
+      _eventCanAnswer: function () { return this._local ? !!(this._space && this._space.member === true) : !!this._canWrite; },
+      _eventCanEdit: function () { return this._local ? !!(this._space && this._space.manage === true) : !!this._isController; },
+
+      // The window that sets, changes or takes away the event (the pencil and the plus of the card): the kernel's own dialog on a host's page, its local mode here (the shell asks
+      // the person before anything is sent; when it was sent the space and the event are read again).
+      _openEventDialog: function (ev) {
+        var self = this;
+        if (this._local) {
+          lively.identity.EditEventDialog.openLocal({ address: this._address, name: this._name, event: ev || null, onSaved: function () { self._eventNote = ""; self._refreshSpace(); } });
+          return;
+        }
+        lively.identity.EditEventDialog.open(this._name, ev || null, function () { self._refreshQuickInfo(); });
       },
 
       // Under the details of a public constellation: whether this person may post, and if not, why. A member is told so. Somebody who is not one is told that only a
@@ -2828,9 +2899,10 @@ module("lively.identity.ConstellationLounge")
       // What the shell says about the constellation, with every feed: public or private, how many people, whether this person is one, how it is joined, when it began.
       // A shell that says nothing is an older one, and the lounge is a private one as before. The "+ Postcard" and the composers follow `_mayPostcard`, so the layout
       // is made again here.
-      _applySpace: function (space) {
+      _applySpace: function (space, event) {
         var sp = space && typeof space === "object" ? space : { isPrivate: true };
         this._space = sp;
+        this._event = this._cleanEvent(event);
         this._localCanPost = sp.isPrivate ? true : !!sp.member;
         this._quickInfo = sp.isPrivate ? { visibility: "private" } : { visibility: "public", memberCount: sp.members, createdAt: sp.created };
         if (this._geom) this._layout();
@@ -4477,6 +4549,7 @@ module("lively.identity.ConstellationLounge")
       // response immediately.
       _respondToEvent: function (eventId, status) {
         var self = this;
+        if (this._local) return this._respondToEventLocal(eventId, status);
         var base = lively.identity.did.baseUrl();
         fetch(base + "/c/" + encodeURIComponent(this._name) + "/events/" + encodeURIComponent(eventId) + "/rsvp", {
           method: "PUT",
@@ -4493,6 +4566,27 @@ module("lively.identity.ConstellationLounge")
           .catch(function (err) {
             self._showError("Could not RSVP: " + err.message);
           });
+      },
+
+      // The same press read on this device: the shell asks the person the first time in a constellation after signing in (naming the event and the answer), then sends the answer
+      // sealed. One press at a time (the pressed button is grey while the shell is asked), and the answer already held is not sent again. What the shell refuses, or the person
+      // declines, is said in amber for a few seconds beside the card; an answer that went is read back and the card shows it.
+      _respondToEventLocal: function (eventId, status) {
+        var self = this, ev = this._event;
+        if (this._eventBusy || !ev || ev.id !== eventId || ev.myRsvp === status) return;
+        this._eventBusy = status;
+        this._eventNote = "";
+        this._renderQuickInfo();
+        lively.identity.localIdentity.cxRsvp(this._address, eventId, status, function (err) {
+          self._eventBusy = null;
+          if (err) {
+            var note = self._eventNote = (err && err.message) || "Your answer was not sent.";
+            if (self._quickInfoBox && self._quickInfoBox.world()) self._renderQuickInfo();
+            setTimeout(function () { if (self._eventNote === note) { self._eventNote = ""; if (self._quickInfoBox && self._quickInfoBox.world()) self._renderQuickInfo(); } }, 10000);
+            return;
+          }
+          self._refreshSpace();
+        });
       },
 
       // Same bordered slot as _renderEventCard, shown instead of it when
@@ -4532,7 +4626,7 @@ module("lively.identity.ConstellationLounge")
         // cardW/cardH (this card never needs a measure-then-reposition
         // step, so there's no risk from the setPosition-after-addMorph
         // gotcha either way).
-        if (this._isController) {
+        if (this._eventCanEdit()) {
           var ADD = 22, ADD_GLYPH_PX = 14, ADD_MARGIN = 6;
           var addBtn = new lively.morphic.Text(
             lively.rect(cardW - ADD_MARGIN - ADD, ADD_MARGIN, ADD, ADD), "add");
@@ -4557,9 +4651,7 @@ module("lively.identity.ConstellationLounge")
           addBtn.onMouseOver = function () { addBtn.applyStyle({ fill: Color.rgb(238, 238, 238) }); };
           addBtn.onMouseOut = function () { addBtn.applyStyle({ fill: Color.rgba(255, 255, 255, 0.92) }); };
           addBtn.onMouseUp = function (evt) {
-            lively.identity.EditEventDialog.open(self._name, null, function () {
-              self._refreshQuickInfo();
-            });
+            self._openEventDialog(null);
             evt.stop();
             return true;
           };
@@ -4722,7 +4814,7 @@ module("lively.identity.ConstellationLounge")
         // row) now starts below the title, so only the title needs the
         // reserve.
         var EDIT = 22, EDIT_GLYPH_PX = 14, EDIT_MARGIN = 6;
-        var topRightReserve = this._isController ? (EDIT + EDIT_MARGIN + 6) : 0;
+        var topRightReserve = this._eventCanEdit() ? (EDIT + EDIT_MARGIN + 6) : 0;
 
         // Every label below that sizes itself from a *measured* content
         // height (as opposed to a hardcoded guess) has to add HEIGHT_PAD
@@ -5033,10 +5125,10 @@ module("lively.identity.ConstellationLounge")
         // keep a short title/no-attendees card from collapsing too tight.
         var finalW = Math.min(maxCardW, Math.max(220, maxRight + PAD));
         var finalH = Math.min(maxCardH, Math.max(70,
-          this._canWrite ? (rsvpY + RSVP_H + 14) : (afterMaybeY + 14)));
+          this._eventCanAnswer() ? (rsvpY + RSVP_H + 14) : (afterMaybeY + 14)));
         card.setExtent(lively.pt(finalW, finalH));
 
-        if (this._canWrite) {
+        if (this._eventCanAnswer()) {
           var RSVP_OPTIONS = [
             { status: "going", label: "Going", width: 62 },
             { status: "maybe", label: "Maybe", width: 62 },
@@ -5045,13 +5137,15 @@ module("lively.identity.ConstellationLounge")
           var rsvpX = PAD;
           RSVP_OPTIONS.forEach(function (opt) {
             var isActive = ev.myRsvp === opt.status;
+            // read on this device the pressed button is grey while the shell is asked (self._eventBusy), and a press meanwhile does nothing
+            var isBusy = self._local && self._eventBusy === opt.status;
             var pill = new lively.morphic.Text(lively.rect(rsvpX, rsvpY, opt.width, RSVP_H), opt.label);
             pill.applyStyle({
               fontSize: 11, fontWeight: "700",
-              textColor: isActive ? Color.white : Color.rgb(80, 80, 80),
-              fill: isActive ? Color.rgb(232, 73, 126) : Color.rgb(245, 245, 245),
+              textColor: isBusy ? Color.white : isActive ? Color.white : Color.rgb(80, 80, 80),
+              fill: isBusy ? Color.rgb(170, 170, 170) : isActive ? Color.rgb(232, 73, 126) : Color.rgb(245, 245, 245),
               borderRadius: RSVP_H / 2, borderWidth: 1,
-              borderColor: isActive ? Color.rgb(232, 73, 126) : Color.rgb(220, 220, 220),
+              borderColor: isBusy ? Color.rgb(170, 170, 170) : isActive ? Color.rgb(232, 73, 126) : Color.rgb(220, 220, 220),
               align: "center", padding: lively.Rectangle.inset(0, 5, 0, 0),
               allowInput: false, selectable: false, clipMode: "hidden",
               whiteSpaceHandling: "pre", handStyle: "pointer",
@@ -5076,7 +5170,7 @@ module("lively.identity.ConstellationLounge")
         // so there's no measure-then-reposition step needed. Same
         // Text-morph-as-icon-button idiom as the settings gear on the
         // panel itself (AmbientPresencePanel.js's makeIconButton).
-        if (this._isController) {
+        if (this._eventCanEdit()) {
           // EDIT/EDIT_GLYPH_PX/EDIT_MARGIN already declared above (topRightReserve).
           var editBtn = new lively.morphic.Text(
             lively.rect(finalW - EDIT_MARGIN - EDIT, EDIT_MARGIN, EDIT, EDIT), "edit");
@@ -5101,9 +5195,7 @@ module("lively.identity.ConstellationLounge")
           editBtn.onMouseOver = function () { editBtn.applyStyle({ fill: Color.rgb(238, 238, 238) }); };
           editBtn.onMouseOut = function () { editBtn.applyStyle({ fill: Color.rgba(255, 255, 255, 0.92) }); };
           editBtn.onMouseUp = function (evt) {
-            lively.identity.EditEventDialog.open(self._name, ev, function () {
-              self._refreshQuickInfo();
-            });
+            self._openEventDialog(ev);
             evt.stop();
             return true;
           };
@@ -5210,7 +5302,7 @@ module("lively.identity.ConstellationLounge")
           self._localProblem = null;
           self._localNote = data.text || "";
           self._searchInfo = info;
-          self._applySpace(data.space);
+          self._applySpace(data.space, data.event);
           self._updateSearchStatus();
           self._activeIndex = self._feedCards.length ? 0 : -1;
           self._renderQuickInfo();
