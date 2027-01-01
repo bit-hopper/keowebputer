@@ -422,7 +422,8 @@
       var me = await d.self(), a = args || {}, p = d.parse(a.address);
       if (!p.ok) throw say(p.error);
       if (typeof a.confirm !== 'function') throw say('A post is not sent without asking the person first.');
-      var why = d.post.cardError(a.card);
+      // a card may name a place only when it is going into a SEALED post; a constellation that is not private takes its card in the clear and refuses one with a place (below, before the question)
+      var why = d.post.cardError(a.card, true);
       if (why) throw say(why);
       try { d.post.toBytes(a.card).fill(0); } catch (e) { throw say(sentenceOf(e, 'That card cannot be sent.')); }
       var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan();
@@ -432,6 +433,8 @@
       if (!plan.sealed) {
         var clear;
         try { var bytes = d.post.toBytes(a.card); clear = JSON.parse(new TextDecoder().decode(bytes)); } catch (e) { throw say(sentenceOf(e, 'That card cannot be sent.')); }
+        var clearWhy = d.post.cardError(clear);     // the host's own check: a card in the clear carries no place
+        if (clearWhy) throw say(clearWhy);
         var okay = await a.confirm({ address: p.address, title: typeof clear.title === 'string' ? clear.title : '', excerpt: d.post.excerpt(clear, 160), reply: !!clear.replyTo, public: true });
         if (okay !== true) throw say('Not posted: it was not confirmed.');
         var shown = await d.send({ host: p.host, name: p.name, type: 'post', cx: info.cx, body: { kind: 'card', card: clear }, via: a.via });
@@ -447,7 +450,12 @@
       if (!held) throw say(noKey);
       wipe(held);
       // what the question may show is read from the card as it was checked (a title is a clean line of at most 200 characters, the excerpt is plain text)
-      var yes = await a.confirm({ address: p.address, title: typeof a.card.title === 'string' ? a.card.title : '', excerpt: d.post.excerpt(a.card, 160), reply: !!a.card.replyTo });
+      // `place` is the square's code as the checker rebuilt it (never what the world sent), so the question can say what the card names
+      var rebuilt = d.post.toBytes(a.card), placed = null;
+      try { placed = JSON.parse(new TextDecoder().decode(rebuilt)).place || null; } finally { rebuilt.fill(0); }
+      var asking = { address: p.address, title: typeof a.card.title === 'string' ? a.card.title : '', excerpt: d.post.excerpt(a.card, 160), reply: !!a.card.replyTo };
+      if (placed) asking.place = placed;     // only when there is one, so a card with no place is asked about exactly as before
+      var yes = await a.confirm(asking);
       if (yes !== true) throw say('Not posted: it was not confirmed.');
       var key = await d.keys.get(info.cx, n), body;
       if (!key) throw say(noKey);

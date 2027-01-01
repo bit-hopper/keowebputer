@@ -419,6 +419,68 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     ok('the same act then goes through, as the next number', again.seq === f0.entries + 1 && (await w.read()).info().disputed.length === 0);
   });
 
+  await section('post: a place on a card (a square, sealed with the card, never in the clear)', async () => {
+    const card = (text, extra) => Object.assign({ v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] } }, extra || {});
+    const confirmOf = (a) => async (what) => { a.asked.push(what); return a.answer; };
+    const ADDR = HOST + '/c/spot';
+    const w = world('spot'), o = w.actor(O);
+    await o.w.create({ name: 'spot', host: HOST, join: 'open', sealed: true });
+    const k1 = await o.store.get(w.H.cx, 1);
+    const n0 = o.sent.length;
+    const out = await o.w.post({ address: ADDR, card: card('From the bay', { title: 'Bay', place: '849VQH00+' }), confirm: confirmOf(o) });
+    const held = w.H.entries[w.H.entries.length - 1].msg.hello;
+    ok('a card with a place is sent as one sealed post, the same shape as any other', o.sent.length === n0 + 1 && o.sent[n0].type === 'post' && Object.keys(o.sent[n0].body).sort().join() === 'kind,sealed' && out.seq === w.H.entries.length, Object.keys(o.sent[n0].body));
+    const opened = await PX.openPost(held.body, k1, { space: w.H.cx, author: O.did, epoch: 1 });
+    ok('opened with the group key the place is inside the card, as the square', opened.place === '849VQH00+' && opened.title === 'Bay', opened);
+    ok('the host entry holds no word of the place, nor the code (it is inside the seal)', !JSON.stringify(w.H.entries[w.H.entries.length - 1]).includes('849VQH'), null);
+    ok('the question carries the square as the checker rebuilt it, and is asked once', o.asked.length === 1 && o.asked[0].place === '849VQH00+' && o.asked[0].title === 'Bay' && o.asked[0].reply === false, o.asked[0]);
+    await o.w.post({ address: ADDR, card: card('No place here'), confirm: confirmOf(o) });
+    ok('a card with no place is asked about with no place member at all', !('place' in o.asked[1]), o.asked[1]);
+    await o.w.post({ address: ADDR, card: card('Null place', { place: null }), confirm: confirmOf(o) });
+    ok('a place of null means none, and is not sent', !('place' in o.asked[2]) && !('place' in (await PX.openPost(w.H.entries[w.H.entries.length - 1].msg.hello.body, k1, { space: w.H.cx, author: O.did, epoch: 1 }))), o.asked[2]);
+
+    // the bytes of the card that the shell rebuilds (to check it, and to read the square back for the question) hold the person's words: each array it is handed is overwritten after use.
+    // The module's `toBytes` is wrapped for this one post only, to keep what it hands out; the wrapper changes nothing else and is taken off again.
+    {
+      const realTo = PX.toBytes, seen = [];
+      PX.toBytes = function () { const r = realTo.apply(this, arguments); seen.push(r); return r; };
+      try { await o.w.post({ address: ADDR, card: card('Wipe check', { title: 'Wipe', place: '849VQH00+' }), confirm: confirmOf(o) }); } finally { PX.toBytes = realTo; }
+      ok('every array of card bytes the shell asked for while posting a card with a location is overwritten afterwards (at least the checking one and the one read for the question)', seen.length >= 2 && seen.every((b) => b.every((x) => x === 0)), seen.map((b) => b.length));
+    }
+    // what is refused, before the question, with nothing sent
+    const asked0 = o.asked.length, sent0 = o.sent.length;
+    const bad = [
+      ['a longer code (a finer square)', '849VQH00+GG', /code of six digits/],
+      ['a code with eight digits', '849VQHFG+', /code of six digits/],
+      ['a code with a lower-case letter', '849vqh00+', /code of six digits/],
+      ['a code with a letter outside the alphabet', '849VQA00+', /code of six digits/],
+      ['a code with no plus', '849VQH00', /code of six digits/],
+      ['a latitude beyond the pole', 'X9VQH000+', /code of six digits/],
+      ['a number', 849, /code of six digits/],
+      ['an object', { lat: 37, lng: -122 }, /code of six digits/],
+      ['an empty string', '', /code of six digits/]
+    ];
+    for (const [what, place, re] of bad) { const m = await rejected(o.w.post({ address: ADDR, card: card('x', { place }), confirm: confirmOf(o) })); ok('refused before the question: ' + what, !!m && re.test(m), m); }
+    const rm = await rejected(o.w.post({ address: ADDR, card: card('a reply', { replyTo: { id: out.id }, place: '849VQH00+' }), confirm: confirmOf(o) }));
+    ok('a reply that names a place is refused in words before the question', /reply does not carry a location/.test(rm || ''), rm);
+    ok('none of those asked anything or sent anything', o.asked.length === asked0 && o.sent.length === sent0, [o.asked.length - asked0, o.sent.length - sent0]);
+
+    // a "no" sends nothing; the key copies are overwritten
+    o.answer = false; o.gotBytes.length = 0;
+    const declined = await rejected(o.w.post({ address: ADDR, card: card('Not this', { place: '849VQH00+' }), confirm: confirmOf(o) }));
+    o.answer = true;
+    ok('a "no" to a card with a place sends nothing', /not confirmed/.test(declined || '') && o.sent.length === sent0 && o.gotBytes.every((b) => b.every((x) => x === 0)), declined);
+
+    // a constellation that is not private takes cards in the clear, so it takes no place
+    const plain = world('meadow'), po = plain.actor(O);
+    await po.w.create({ name: 'meadow', host: HOST, join: 'open' });
+    const PADDR = HOST + '/c/meadow', ps0 = po.sent.length, pa0 = po.asked.length;
+    const pm = await rejected(po.w.post({ address: PADDR, card: card('In the open', { place: '849VQH00+' }), confirm: confirmOf(po) }));
+    ok('in a constellation that is not private a card with a place is refused in words, before the question, with nothing sent', /only be put on a card in a private constellation/.test(pm || '') && po.sent.length === ps0 && po.asked.length === pa0, pm);
+    await po.w.post({ address: PADDR, card: card('In the open, no place'), confirm: confirmOf(po) });
+    ok('the same card without a place still goes, in the clear, and the question is not told of a place', po.sent.length === ps0 + 1 && po.asked.length === pa0 + 1 && !('place' in po.asked[pa0]) && po.asked[pa0].public === true, po.asked[pa0]);
+  });
+
   await section('signal: the sealed announcement that a call began or ended (no question, no bridge op)', async () => {
     const zero = (b) => !!b && b.length > 0 && b.every((x) => x === 0);
     const ADDR = HOST + '/c/hum';

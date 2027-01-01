@@ -925,6 +925,38 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     ok('a device that holds no key knows of no event (it cannot tell which post is one) and says the posts wait', nokey.event === null && nokey.waiting > 10 && FD.noteOf(nokey).length > 0, [nokey.event, nokey.waiting]);
   });
 
+  await section('a place on a card: it reaches the envelope for drawing as the card\'s location, for the feed, one card and the replies, and only from a sealed card that names one', async () => {
+    const h = newHost('spotted'), MARK = 2 * MIN;
+    await take(h, O, 'genesis', { name: 'spotted', host: HOST, policy: { join: 'invite', sealed: true } });
+    await take(h, O, 'member-add', { did: A.did });
+    const cx = h.cx;
+    const m1 = await ep.makeEpoch({ space: cx, epoch: 1, prev: null, reason: 'create', history: false, recipients: sealTo([O.did, A.did]) });
+    await take(h, O, 'epoch', m1.body, { copies: m1.copies });
+    const ctx1 = (P) => ({ space: cx, epoch: 1, author: P.did });
+    const id = {};
+    const cardPost = async (label, P, c) => { h.tick(MARK); id[label] = (await take(h, P, 'post', await PX.sealPost(m1.key, ctx1(P), c))).id; };
+    await cardPost('here', O, card('Bay views', { title: 'Bay', place: '849VQH00+' }));
+    await cardPost('nowhere', A, card('No place on this one'));
+    await cardPost('reply', A, card('An answer', { replyTo: { id: id.here } }));
+    const keys = { get: async (space, n) => (n === 1 ? new Uint8Array(m1.key) : null) };
+    const res = await FD.gather({ reader: (await readHost(h, 'spotted')).reader, keys, post: PX, viewer: O.did });
+    const page = FD.feedPage(res, PX, {});
+    const byId = (i) => page.postcards.find((p) => p.objId === i);
+    ok('a card that names a place has it on its envelope as state.location, the square\'s code', byId(id.here) && byId(id.here).envelope.state.location === '849VQH00+', byId(id.here) && byId(id.here).envelope.state);
+    ok('a card that names none has no location (not an empty one)', byId(id.nowhere) && !('location' in (byId(id.nowhere).envelope.state || {})), byId(id.nowhere) && byId(id.nowhere).envelope.state);
+    ok('the row keeps its four members, so a screen that knows the row is not broken by a place', eq(Object.keys(byId(id.here)).sort(), ['envelope', 'objId', 'reactions', 'replies']));
+    ok('one card and the replies of a post carry the same', FD.cardOf(res, PX, id.here).postcard.envelope.state.location === '849VQH00+' && !('location' in (FD.repliesPage(res, PX, id.here, {}).postcards[0].envelope.state || {})));
+    ok('the answer holds the code only as the location (no other member names it)', (JSON.stringify(page).match(/849VQH00\+/g) || []).length === 1, JSON.stringify(page).length);
+    // a card with a place put into a constellation that is not private is not taken by the reader
+    const pub = newHost('open-spot');
+    await take(pub, O, 'genesis', { name: 'open-spot', host: HOST, policy: { join: 'open' } });
+    await take(pub, O, 'post', { kind: 'card', card: card('public, no place') });
+    await take(pub, O, 'post', { kind: 'card', card: card('public, with a place', { place: '849VQH00+' }) });
+    const pres = await FD.gather({ reader: (await readHost(pub, 'open-spot')).reader, keys: {}, post: PX, viewer: O.did });
+    const ppage = FD.feedPage(pres, PX, {});
+    ok('a public card with a place is dropped by the reader\'s own check, and the one without is shown', ppage.postcards.length === 1 && !('location' in (ppage.postcards[0].envelope.state || {})), ppage.postcards.map((p) => p.envelope.state));
+  });
+
   console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error('the test stopped: ' + (e && e.stack)); process.exit(1); });

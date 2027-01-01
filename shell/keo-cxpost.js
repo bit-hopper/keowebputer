@@ -7,10 +7,14 @@
 // authenticated header, so a post cannot be moved to another group or put under another person's name. The group key reaches each member in a copy sealed to
 // their mail key (X-Wing, a hybrid with ML-KEM-768), which is where the post-quantum part is; this file adds no cryptography of its own.
 // The plaintext is ONE JSON object, the card:
-//   { v: 1, kind: 'postcard', title, doc, replyTo? }
+//   { v: 1, kind: 'postcard', title, doc, replyTo?, place? }
 //     title    the author's own title, or '' (at most 200 characters; never taken out of the text)
 //     doc      a ProseMirror document, the shape the kernel's postcard renderer (PostCardUtils snapshotToHtml) draws, cut down to what is listed below
 //     replyTo  { id }: the 43-character id of the post this one answers; the host never sees it, a reader builds the thread from the opened cards
+//     place    where the card is from, as an open location code of exactly six digits and its padding, such as '849VQH00+': a square 0.05 degrees on a side (5.6 km tall, 4.4 km wide at San
+//              Francisco), never a finer one. Only a SEALED card (a private constellation) may carry one, and a reply never does. `check` works the square out again from the code
+//              (placeCell) and refuses anything that is not exactly the code of one, so a finer or odd code is refused, never trimmed. It is sealed with the rest of the card, so
+//              the host does not see it. `cardError` (the host's own check of a card in the clear) refuses it unless it is told a sealed card is being checked.
 // The host sees the author, the epoch, the size and the time it received the event, and nothing else.
 //
 // WHAT IS REFUSED, and why it is stricter than the kernel's own envelope. A card is read by people who did not write it, from a body that anybody in the group
@@ -187,13 +191,53 @@
   // The text of a document, to see whether it says anything.
   function hasText(n) { if (n.type === 'text') return /\S/.test(n.text); return !!n.content && n.content.some(hasText); }
 
+  // ---- a place -------------------------------------------------------------------------------------------------------------------------
+  // The card's member and this code are named `place`; the person is shown the word "location" everywhere (the sentences below, the shell's question, the windows), so keep it that way in any new text.
+  // An open location code of six digits: three pairs of a letter or digit from PLACE_ALPHABET, then '00+'. The pairs are latitude then longitude; the first pair counts in
+  // twenty degrees, the second in one, the third in 0.05. Worked out here from the written format and not with a library, so that the same file runs in the shell page, in the host
+  // and in a test that has no browser; tests/keo-cxpost-test.js compares it with the library the kernel ships (core/lib/geo/geo-runtime.js) on the points it is given.
+  var PLACE_ALPHABET = '23456789CFGHJMPQRVWX', PLACE_RE = /^[23456789CFGHJMPQRVWX]{6}00\+$/, PLACE_STEP = 0.05;
+  function placeIdx(c) { return PLACE_ALPHABET.indexOf(c); }
+  // -> { lat0, lng0, latC, lngC, size } of the square a code names, or null for anything that is not exactly the code of one.
+  function placeCell(code) {
+    if (typeof code !== 'string' || !PLACE_RE.test(code)) return null;
+    var i = [], k;
+    for (k = 0; k < 6; k++) i.push(placeIdx(code.charAt(k)));
+    if (i[0] > 8 || i[1] > 17) return null;          // past the pole, or past the date line
+    var lat0 = -90 + i[0] * 20 + i[2] + i[4] * PLACE_STEP, lng0 = -180 + i[1] * 20 + i[3] + i[5] * PLACE_STEP;
+    var cell = { lat0: lat0, lng0: lng0, latC: lat0 + PLACE_STEP / 2, lngC: lng0 + PLACE_STEP / 2, size: PLACE_STEP };
+    return placeOf(cell.latC, cell.lngC) === code ? cell : null;    // worked out again from the middle of the square: it must come back as the same code
+  }
+  // -> the six-digit code of the square a point lies in, or null for anything that is not a point. The SAME ARITHMETIC as the library the kernel ships (core/lib/geo/geo-runtime.js
+  // encodePairs: the digit of each pair is the floor of what is left divided by 20, 1 and 0.05 degree, the digit's worth taken off as it goes), so that the shell and the kernel never put
+  // one point in two squares: a point within a float's width of a square's edge would otherwise fall on different sides. tests/keo-cxpost-test.js compares the two on about 20,000 points.
+  function placeOf(lat, lng) {
+    if (typeof lat !== 'number' || typeof lng !== 'number' || !isFinite(lat) || !isFinite(lng) || lat < -90 || lat > 90) return null;
+    if (lat === 90) lat = 90 - PLACE_STEP;                    // the pole belongs to the last square, as in the library
+    while (lng < -180) lng += 360;
+    while (lng >= 180) lng -= 360;
+    var adjLat = lat + 90, adjLng = lng + 180, worth = [20, 1, PLACE_STEP], code = '', k, d;
+    for (k = 0; k < 3; k++) {
+      d = Math.floor(adjLat / worth[k]); adjLat -= d * worth[k]; code += PLACE_ALPHABET.charAt(d);
+      d = Math.floor(adjLng / worth[k]); adjLng -= d * worth[k]; code += PLACE_ALPHABET.charAt(d);
+    }
+    return code + '00+';
+  }
+  var PLACE_BAD = 'A location has to be a code of six digits such as 849VQH00+, a square about 5 km across. A finer one is not accepted.';
+  var PLACE_PUBLIC = 'A location can only be put on a card in a private constellation for now.';
+  var PLACE_REPLY = 'A reply does not carry a location.';
+
   // ---- the card -----------------------------------------------------------------------------------------------------------------------
   // -> { card } (rebuilt from scratch, in the order it is written) or { error } (a sentence for the person).
-  function check(card) {
+  // allowPlace: true only where the card is going into, or came out of, a sealed post (a private constellation). A card in the clear (a public constellation, and the host's own check of
+  // one) is refused if it names a place, so the host needs no change to keep places out of the clear.
+  function check(card, allowPlace) {
     if (!isObj(card)) return { error: 'That is not a card.' };
     // an empty list of attachments is what an editor writes for none: it is dropped, never copied. Anything in it is refused by name.
     if (card.attachments !== undefined && !(Array.isArray(card.attachments) && card.attachments.length === 0)) return { error: 'A card cannot carry attachments yet.' };
-    if (!only(card, ['v', 'kind', 'title', 'doc', 'replyTo', 'attachments'])) return { error: 'A card carries something a card does not allow.' };
+    var hasPlace = card.place !== undefined && card.place !== null;
+    if (hasPlace && allowPlace !== true) return { error: PLACE_PUBLIC };
+    if (!only(card, ['v', 'kind', 'title', 'doc', 'replyTo', 'attachments', 'place'])) return { error: 'A card carries something a card does not allow.' };
     if (card.v !== 1) return { error: 'This card is of a version this device does not know.' };
     if (card.kind !== 'postcard') return { error: 'That is not a postcard.' };
     var title = card.title === undefined ? '' : card.title;
@@ -212,14 +256,20 @@
       if (!isObj(card.replyTo) || !only(card.replyTo, ['id']) || typeof card.replyTo.id !== 'string' || !EVENT_ID_RE.test(card.replyTo.id)) return { error: 'That does not say which post this answers.' };
       out.replyTo = { id: card.replyTo.id };
     }
+    if (hasPlace) {
+      if (out.replyTo) return { error: PLACE_REPLY };
+      if (!placeCell(card.place)) return { error: PLACE_BAD };
+      out.place = card.place;
+    }
     return { card: out };
   }
-  function cardError(card) { return check(card).error || null; }
+  // allowPlace: see check. The host calls this with the card alone.
+  function cardError(card, allowPlace) { return check(card, allowPlace === true).error || null; }
 
   // The first words of a card as one line of plain text, cut to `max` characters with an ellipsis, for a question that names what is about to be sent.
   // Takes the card through the same check as sealing, so what is shown is what would be sent. Throws 'card' like toBytes.
   function excerpt(card, max) {
-    var r = check(card);
+    var r = check(card, true);
     if (r.error) throw fail('card', r.error);
     var parts = [];
     (function walk(n) { if (n.type === 'text') parts.push(n.text); else if (n.type === 'hard_break') parts.push(' '); else if (n.content) { n.content.forEach(walk); parts.push(' '); } })(r.card.doc);
@@ -228,8 +278,9 @@
   }
 
   // The card as bytes, ready to seal. Throws 'card' (the sentence is the message) or 'too-big'.
+  // Only a sealed post's body is made from these bytes, so a place is allowed here; the caller that sends a card in the clear (keo-cxwrite.js post) checks it with cardError first.
   function toBytes(card) {
-    var r = check(card);
+    var r = check(card, true);
     if (r.error) throw fail('card', r.error);
     var bytes = enc.encode(JSON.stringify(r.card));
     if (bytes.length > MAX_POST_BYTES) { wipe(bytes); throw fail('too-big', 'That card is too long to send. A card may be about ' + Math.floor(MAX_POST_BYTES / 1000) + ' thousand characters of writing and layout.'); }
@@ -474,7 +525,7 @@
     if (nextEvent) return { event: nextEvent };
     var answered = rsvpRead(parsed);
     if (answered) return { rsvp: answered };
-    var r = check(parsed);
+    var r = check(parsed, true);
     if (r.error) throw fail('card', r.error);
     return { card: r.card };
   }
@@ -497,7 +548,7 @@
   // meta: { id (the post's event id), author (DID), at (when the host received it, ms), constellation (its name) } -> what PostCardView.open draws from.
   // See the header: not signed, not for keeping or sending.
   function viewEnvelope(card, meta) {
-    var r = check(card);
+    var r = check(card, true);
     if (r.error) throw fail('card', r.error);
     if (!isObj(meta) || typeof meta.id !== 'string' || !EVENT_ID_RE.test(meta.id) || typeof meta.author !== 'string' || typeof meta.at !== 'number' || !isFinite(meta.at)) throw fail('input', 'There is not enough to draw this card.');
     var env = {
@@ -506,10 +557,12 @@
       state: r.card.title ? { title: r.card.title, titleExplicit: true } : { title: '' },
       local: true
     };
+    // the card viewer prints this on the back (its postmark) and the lounge's map reads it: the code as written, never anything finer
+    if (r.card.place) env.state.location = r.card.place;
     if (typeof meta.constellation === 'string') env.constellation = meta.constellation;
     if (r.card.replyTo) env.replyTo = { objId: r.card.replyTo.id, anchor: null };
     return env;
   }
 
-  return { MAX_POST_BYTES: MAX_POST_BYTES, MAX_TITLE: MAX_TITLE, CHAT_MAX_CHARS: CHAT_MAX_CHARS, CHAT_MAX_LINES: CHAT_MAX_LINES, ABOUT_MAX_CHARS: ABOUT_MAX_CHARS, ABOUT_MAX_LINES: ABOUT_MAX_LINES, cardError: cardError, excerpt: excerpt, toBytes: toBytes, sealPost: sealPost, openPost: openPost, sealSignal: sealSignal, sealReaction: sealReaction, sealChat: sealChat, chatOf: chatOf, chatCard: chatCard, sealAbout: sealAbout, aboutOf: aboutOf, EVENT_TITLE_MAX: EVENT_TITLE_MAX, EVENT_WHERE_MAX: EVENT_WHERE_MAX, ANSWERS: ANSWERS.slice(), eventStartMs: eventStartMs, eventOf: eventOf, rsvpOf: rsvpOf, sealEvent: sealEvent, sealRsvp: sealRsvp, REACTIONS: REACTIONS.slice(), openAny: openAny, viewEnvelope: viewEnvelope };
+  return { MAX_POST_BYTES: MAX_POST_BYTES, MAX_TITLE: MAX_TITLE, CHAT_MAX_CHARS: CHAT_MAX_CHARS, CHAT_MAX_LINES: CHAT_MAX_LINES, ABOUT_MAX_CHARS: ABOUT_MAX_CHARS, ABOUT_MAX_LINES: ABOUT_MAX_LINES, cardError: cardError, excerpt: excerpt, toBytes: toBytes, sealPost: sealPost, openPost: openPost, sealSignal: sealSignal, sealReaction: sealReaction, sealChat: sealChat, chatOf: chatOf, chatCard: chatCard, sealAbout: sealAbout, aboutOf: aboutOf, EVENT_TITLE_MAX: EVENT_TITLE_MAX, EVENT_WHERE_MAX: EVENT_WHERE_MAX, ANSWERS: ANSWERS.slice(), PLACE_STEP: PLACE_STEP, placeCell: placeCell, placeOf: placeOf, eventStartMs: eventStartMs, eventOf: eventOf, rsvpOf: rsvpOf, sealEvent: sealEvent, sealRsvp: sealRsvp, REACTIONS: REACTIONS.slice(), openAny: openAny, viewEnvelope: viewEnvelope };
 });

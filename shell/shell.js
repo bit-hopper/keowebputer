@@ -952,6 +952,7 @@
                 ? p.name + ' is a public constellation, so this card is NOT sealed: it goes to the host ' + p.host + ' as it is, anybody who can reach that host can read it, and it cannot be taken back. '
                 : 'keo seals this card with the key only the members of ' + p.name + ' hold and sends it to the host ' + p.host + '. ') +
                 (w.title ? 'Its title is "' + w.title + '". ' : '') + 'It begins: "' + w.excerpt + '". ' + (w.reply ? 'It answers an earlier post. ' : '') +
+                (w.place ? 'It names a location: the square ' + w.place + ', about 5 km across. It is sealed with the card, so only the members of ' + p.name + ' can see it, and it stays with the card once posted. ' : '') +
                 (w.public ? 'The host and everyone else will see that you posted, when, and what it says. ' : 'The host sees that you posted, when, and how long it is, and not what it says. ') +
                 'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.'
             });

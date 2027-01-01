@@ -718,6 +718,93 @@ const ctx = (epoch, author, space) => ({ space: space || SP, epoch, author: auth
     }
   });
 
+  // ================================================================ a place on a card (slice c of the quick info panel)
+  await section('a place on a card', async () => {
+    const fs_ = require('fs'), vm = require('vm');
+    const PL = '849VQH00+';                                              // the Mission District of San Francisco, a square 0.05 degree on a side
+    const withPlace = (p, extra) => card('Seedlings are up', Object.assign({ place: p }, extra || {}));
+    // ---- the library the kernel ships, run in a bare context (it needs a window and little else): the second implementation every code here is compared with
+    let olc = null;
+    try {
+      const w = {}; w.window = w; w.self = w;
+      w.document = { createElement: () => ({ style: {}, getContext: () => null }), documentElement: { style: {} }, head: {}, body: {}, addEventListener() {}, createEvent() { return {}; } };
+      w.navigator = { userAgent: 'node', platform: '', maxTouchPoints: 0, msMaxTouchPoints: 0 }; w.location = { href: '', protocol: 'file:' }; w.addEventListener = () => {}; w.removeEventListener = () => {};
+      w.devicePixelRatio = 1; w.screen = { deviceXDPI: 1, logicalXDPI: 1 }; w.getComputedStyle = () => ({}); w.requestAnimationFrame = () => 0;
+      vm.runInNewContext(fs_.readFileSync(path.join(__dirname, '..', 'kernel', 'core', 'lib', 'geo', 'geo-runtime.js'), 'utf8'), w, { timeout: 8000 });
+      olc = new w.OpenLocationCode();
+    } catch (e) { console.error('the kernel library did not load: ' + (e && e.message)); }
+    ok('the kernel\'s own open location code library loads here, so placeOf can be compared with it', !!olc && olc.encode(37.7599, -122.4148, 6) === PL);
+    if (olc) {
+      let same = 0, diff = [], n = 0;
+      const seedPoints = [[37.7599, -122.4148], [37.8044, -122.2712], [37.8715, -122.273], [37.3382, -121.8863], [37.4636, -122.4286], [0, 0], [-0.0001, -0.0001], [89.9999, 179.9999], [-89.9999, -179.9999], [-90, -180], [51.5007, -0.1246], [-33.8568, 151.2153], [35.6586, 139.7454], [-54.8, -68.3], [69.6492, 18.9553]];
+      let seed = 12345; const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+      for (let i = 0; i < 20000; i++) seedPoints.push([rnd() * 179.98 - 89.99, rnd() * 359.98 - 179.99]);
+      // the points nearest the edges of squares, both sides: a multiple of 0.05 and the next float either way
+      for (let i = 0; i < 300; i++) { const la = -90 + Math.floor(rnd() * 3600) * 0.05, lo = -180 + Math.floor(rnd() * 7200) * 0.05; for (const d of [-1e-9, 0, 1e-9]) seedPoints.push([Math.max(-89.9999, Math.min(89.9999, la + d)), Math.max(-179.9999, Math.min(179.9999, lo + d))]); }
+      for (const [la, lo] of seedPoints) { n++; const mine = P.placeOf(la, lo), theirs = olc.encode(la, lo, 6); if (mine === theirs) same++; else if (diff.length < 5) diff.push([la, lo, mine, theirs]); }
+      ok('placeOf agrees with the kernel library on ' + n + ' points (random, the poles and the date line, and either side of square edges)', same === n, diff);
+      let cs = 0, cdiff = [];
+      for (const [la, lo] of seedPoints.slice(0, 4000)) { const c = P.placeCell(P.placeOf(la, lo)), d = olc.decode(olc.encode(la, lo, 6)); if (c && Math.abs(c.latC - d.latitudeCenter) < 1e-9 && Math.abs(c.lngC - d.longitudeCenter) < 1e-9 && Math.abs(c.lat0 - d.latitudeLo) < 1e-9 && Math.abs(c.lng0 - d.longitudeLo) < 1e-9) cs++; else if (cdiff.length < 3) cdiff.push([la, lo, c, d.latitudeCenter]); }
+      ok('placeCell gives the same square, centre and corner as the library decodes, on 4000 of them', cs === 4000, cdiff);
+    }
+    ok('placeOf of the Mission District is 849VQH00+ and of Oakland 849VRP00+', P.placeOf(37.7599, -122.4148) === PL && P.placeOf(37.8044, -122.2712) === '849VRP00+');
+    const cell = P.placeCell(PL);
+    ok('the square of 849VQH00+ starts at 37.75, -122.45 and is 0.05 degree on a side', cell && Math.abs(cell.lat0 - 37.75) < 1e-9 && Math.abs(cell.lng0 + 122.45) < 1e-9 && cell.size === 0.05 && P.PLACE_STEP === 0.05, cell);
+    ok('placeOf refuses what is not a point', [[NaN, 0], [0, NaN], [Infinity, 0], [91, 0], [-91, 0], ['1', 2], [null, 1], [undefined, undefined]].every(([a, b]) => P.placeOf(a, b) === null));
+    ok('a longitude past the date line wraps, above 180 and below -180 and by whole turns, and the pole stays inside the last square', P.placeOf(10, 190) === P.placeOf(10, -170) && P.placeOf(10, -190) === P.placeOf(10, 170) && P.placeOf(10, -540) === P.placeOf(10, -180) && P.placeOf(10, 540) === P.placeOf(10, -180) && P.placeOf(10, -180.0001) === P.placeOf(10, 179.9999) && P.placeCell(P.placeOf(90, 0)) !== null && P.placeCell(P.placeOf(-90, -180)) !== null);
+
+    // ---- what is a code
+    for (const [name, c] of [['no plus sign', '849VQH00'], ['no padding', '849VQH22+'], ['four digits', '849V0000+'], ['two digits', '84000000+'], ['eight digits', '849VQHJ2+'], ['ten digits', '849VQH00+22'], ['seven digits before the padding', '849VQHF00+'], ['eight digits before the padding', '849VQHFG00+'], ['a short code', '9VQH00+'], ['lower case', '849vqh00+'],
+      ['a letter that is not in the alphabet', '849VQI00+'], ['a zero inside', '849VQ000+'], ['a one inside', '849VQ100+'], ['a space', '849VQH00+ '], ['a leading space', ' 849VQH00+'], ['a newline', '849VQH00+\n'], ['a past-the-pole latitude', 'G9VQHH00+'], ['a past-the-date-line longitude', '8WVQHH00+'],
+      ['a number', 849], ['an empty string', ''], ['an object', { a: 1 }], ['an array', ['849VQH00+']], ['true', true], ['a full-width look-alike', '８49VQH00+']]) {
+      ok('the code with ' + name + ' is not a place', P.placeCell(c) === null, c);
+      ok('...and a card that carries it is refused, with the sentence that names the form', /six digits/.test(P.cardError(withPlace(c), true) || ''), P.cardError(withPlace(c), true));
+    }
+    ok('the empty string is a bad code, not "no place"', P.cardError(withPlace(''), true) !== null);
+
+    // ---- what a card may carry
+    ok('a card with a place is accepted where a sealed card is checked', P.cardError(withPlace(PL), true) === null, P.cardError(withPlace(PL), true));
+    const publicSentence = 'A location can only be put on a card in a private constellation for now.';
+    ok('...and refused by the check a card in the clear gets (the host\'s own call has no second argument), in the sentence that says private', P.cardError(withPlace(PL)) === publicSentence, P.cardError(withPlace(PL)));
+    ok('...also when the second argument is not exactly true', [false, 0, 1, 'true', {}, null, undefined].every((a) => P.cardError(withPlace(PL), a) === publicSentence));
+    ok('a card that is refused as public for its place is refused for that before anything else in it', P.cardError({ v: 1, kind: 'postcard', title: '', doc: { type: 'doc', content: [] }, place: PL }) === publicSentence);
+    ok('a card with no place, a null place or an undefined one is a card with none', [undefined, null].every((p) => { const c = card('hello'); c.place = p; const r = P.toBytes(c); const out = JSON.parse(Buffer.from(r).toString('utf8')); return !('place' in out) && P.cardError(c) === null; }));
+    const plain = Buffer.from(P.toBytes(card('Seedlings are up'))).toString('utf8'), placed = Buffer.from(P.toBytes(withPlace(PL))).toString('utf8');
+    ok('a card with a place is the same JSON with the place last, 20 bytes longer (measured)', placed === plain.slice(0, -1) + ',"place":"849VQH00+"}' && Buffer.byteLength(placed) - Buffer.byteLength(plain) === 20, placed.slice(-60));
+    ok('a reply does not carry a place, in the sentence that says so', P.cardError(withPlace(PL, { replyTo: { id: evId(5) } }), true) === 'A reply does not carry a location.');
+    ok('...and a reply with a null place is a reply', P.cardError(card('ok', { place: null, replyTo: { id: evId(5) } }), true) === null);
+    ok('an extra member beside a place is still refused as before', P.cardError(withPlace(PL, { note: 'x' }), true) === 'A card carries something a card does not allow.');
+    ok('a place is not copied from what the world sent: a key like __proto__ beside it cannot ride along', (() => { const c = JSON.parse('{"v":1,"kind":"postcard","title":"","doc":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hi"}]}]},"place":"849VQH00+","__proto__":{"x":1}}'); return P.cardError(c, true) === 'A card carries something a card does not allow.'; })());
+    ok('a place is checked for every code the square list can make: 400 random squares come back the same through a card', (() => { let good = 0; for (let i = 0; i < 400; i++) { const c = P.placeOf(rnd2() * 170 - 85, rnd2() * 359 - 179.5); if (c && P.cardError(withPlace(c), true) === null && JSON.parse(Buffer.from(P.toBytes(withPlace(c))).toString('utf8')).place === c) good++; } return good === 400; })());
+    function rnd2() { rnd2.s = ((rnd2.s || 777) * 1664525 + 1013904223) >>> 0; return rnd2.s / 4294967296; }
+    ok('the excerpt of a card with a place is its words', P.excerpt(withPlace(PL), 100) === 'Seedlings are up');
+
+    // ---- sealed, opened, drawn
+    const k = key32(), c = ctx(3, DID_A);
+    const sealJson = async (o) => ({ kind: 'sealed', sealed: await ep.sealBody(k, c, enc.encode(JSON.stringify(o))) });   // what a member who holds the key could seal, whatever it says
+    const body = await P.sealPost(k, c, withPlace(PL));
+    ok('a card with a place is sealed like any card and the host-visible body shows none of it', Object.keys(body).sort().join() === 'kind,sealed' && !JSON.stringify(body).includes(PL) && !JSON.stringify(body).includes('place'));
+    const back = await P.openPost(body, k, c);
+    ok('...opens with the place as written, and rebuilt (not the parsed object)', back.place === PL && Object.keys(back).join() === 'v,kind,title,doc,place', Object.keys(back));
+    const raw = hand.openBody(body.sealed, k, SP, DID_A);
+    ok('the hand-written implementation opens it to the same JSON, place last', Buffer.from(raw).toString('utf8').endsWith(',"place":"849VQH00+"}'), Buffer.from(raw).toString('utf8').slice(-50));
+    ok('openAny gives the card with its place', (await P.openAny(body, k, c)).card.place === PL);
+    for (const [name, o] of [['a finer code', { place: '849VQH7J+' }], ['a code that is a number', { place: 5 }], ['a place on a reply', { place: PL, replyTo: { id: evId(9) } }]]) {
+      const r = await code(async () => P.openAny(await sealJson(Object.assign({ v: 1, kind: 'postcard', title: '', doc: doc(para('hi')) }, o)), k, c));
+      ok('a sealed body with ' + name + ' is not a card this device will draw: refused on opening', r === 'card', r);
+    }
+    const env = P.viewEnvelope(withPlace(PL), { id: evId(1), author: DID_A, at: 1700000000000, constellation: 'greenhouse' });
+    ok('the envelope for drawing says the place in state.location, the code as written, and nothing finer', env.state.location === PL && env.state.title === '' && Object.keys(env.state).sort().join() === 'location,title');
+    const env2 = P.viewEnvelope(card('Seedlings', { title: 'Hello' }), { id: evId(1), author: DID_A, at: 1700000000000, constellation: 'greenhouse' });
+    ok('a card with no place has no location in its envelope', !('location' in env2.state) && env2.state.titleExplicit === true);
+    ok('the envelope of a card with a title and a place has both', P.viewEnvelope(withPlace(PL, { title: 'Hi' }), { id: evId(1), author: DID_A, at: 1700000000000 }).state.location === PL);
+    // the size the host accepts: a card at the cap with a place is refused a byte over, exactly as one without
+    {
+      const n = P.MAX_POST_BYTES - 20, big = exactly(n); big.place = PL;
+      ok('a card of exactly the cap with its place is taken, and one byte more is refused as too big', P.toBytes(big).length === P.MAX_POST_BYTES && (await code(() => P.toBytes(exactly(n + 1 ) && Object.assign(exactly(n + 1), { place: PL })))) === 'too-big');
+    }
+  });
+
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) process.exitCode = 1;
 })().catch((e) => { console.error('test stopped on an error: ' + (e && e.stack)); process.exit(1); });
