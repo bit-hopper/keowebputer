@@ -33,6 +33,8 @@
     "test:profile": "node tests/keo-profile-test.js",
     "test:badges": "node tests/keo-badges-test.js",
     "test:manifest": "node tests/keo-manifest-test.js",
+    "test:picture": "node tests/keo-picture-test.js",
+    "test:postcard": "node tests/keo-postcard-test.js",
     "test:mailkey": "node tests/keo-mailkey-test.js",
     "test:epoch": "node tests/keo-epoch-test.js",
     "test:pq": "node tests/keo-pq-test.js",
