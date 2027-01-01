@@ -8,8 +8,8 @@
  *
  * The turn animation, nav buttons and card-height fitting are copied from
  * ConstellationLounge's reel rather than shared with it (that file is large and
- * the lounge is not being touched here). Sort pills use the same vocabulary and
- * server values as the lounge: New / Stellar / Hyphy / Goosed.
+ * the lounge is not being touched here). The one sort pill, Stamps, asks the
+ * server for the plain newest-first listing (the lounge's "new" value).
  *
  * One reel object lives for the whole page. Homestar._render() rebuilds its own
  * morphs on every fetch and resize, so the reel keeps its morphs and is only
@@ -52,14 +52,13 @@ module("lively.identity.PostcardReel")
     var SWIPE_START_PX = 6;            // movement before a press counts as a swipe
 
     // Display name -> server `sort` value. "new" is the plain newest-first,
-    // cursor-paginated listing; the others come back as one capped ranked page.
-    // Any `sort` makes the server list through the viewer-aware query, which is
-    // what lets the owner see this reel instead of their mailbox listing.
+    // cursor-paginated listing; the server also offers "starred", "hyphy" and
+    // "goosed" (one capped ranked page each), but this reel shows only the one
+    // pill, called Stamps, so the rest are not listed here. Any `sort` makes the
+    // server list through the viewer-aware query, which is what lets the owner
+    // see this reel instead of their mailbox listing.
     var SORTS = [
-      { name: "New",     param: "new" },
-      { name: "Stellar", param: "starred" },
-      { name: "Hyphy",   param: "hyphy" },
-      { name: "Goosed",  param: "goosed" },
+      { name: "Stamps", param: "new" },
     ];
 
     function reducedMotion() {
@@ -227,6 +226,23 @@ module("lively.identity.PostcardReel")
           self._sortRow.push(p);
           x += w + 8;
         });
+        this._placeSortRow();
+      },
+
+      // The sort pills sit in one row centred across the panel, which is also the
+      // centre of the card area and of the turn buttons below it. With the one pill
+      // that is the pill itself. Needs the panel's width, so until attach() has given
+      // it the pills stay where _buildSortRow put them; _layout calls this again.
+      _placeSortRow: function () {
+        var w = this._w, GAP = 8;
+        if (!w || !this._sortRow.length) return;
+        var total = -GAP;
+        this._sortRow.forEach(function (m) { total += m.getExtent().x + GAP; });
+        var x = Math.round((w - total) / 2);
+        this._sortRow.forEach(function (m) {
+          m.setPosition(lively.pt(x, m.getPosition().y));
+          x += m.getExtent().x + GAP;
+        });
       },
 
       // Circular Material-Symbols button, as the lounge's reel nav.
@@ -285,6 +301,7 @@ module("lively.identity.PostcardReel")
         var areaY = 112;
 
         if (this._newBtn) this._newBtn.setPosition(lively.pt(w - PAD - this._newBtn.getExtent().x, 18));
+        this._placeSortRow();
 
         this._cardW = Math.min(CARD_MAX_W, inner);
         var cardX = PAD + Math.round((inner - this._cardW) / 2);
