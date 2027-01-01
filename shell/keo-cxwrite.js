@@ -25,6 +25,13 @@
 //             'about' (keo-cxpost.js). Readers believe only an entry whose author was an owner or an admin when the host took it (keo-cxfeed.js aboutText), so this refuses anybody
 //             else here in words, but the rule is the readers', not the host's: the host cannot tell this post from any other. The question is part of the act; no rate slot (an
 //             owner changing a description is not a reaction or a line of chat, and each change asks the person).
+//   eventSet  THE NEXT EVENT of a PRIVATE constellation (title, date and time, place), by an owner or an admin: one sealed post of the kind 'event' (keo-cxpost.js), or the removal of
+//             it. A change names the entry that began the event (`of`), so the answers stay with it; an entry that names nothing is a new event. Readers believe only an entry whose
+//             author was an owner or an admin when the host took it (keo-cxfeed.js eventState), so this refuses anybody else here in words, but the rule is the readers', not the host's.
+//             The question is part of the act and is asked every time; no rate slot.
+//   rsvp      a member's answer to the next event (going, maybe, can't go): one sealed post of the kind 'rsvp' that names the entry that began the event. The latest answer of a person
+//             is theirs. Held to ten a minute and a hundred a day in one constellation (each answer is an entry in a log that only grows); the question is the caller's to ask once
+//             for a constellation, as for a reaction.
 //   roomSet   a room's settings and look, all at once, in one `room-set` event: in the clear in a room that is not private, sealed under the room's key in a
 //             private one. The question is part of the act.
 //   archive   a room taken off every list and made read-only, or brought back (`room-archive`): by the room's owner or an admin, nothing deleted, nothing sealed (no
@@ -489,7 +496,6 @@
     // if nothing is sent). WHAT IT IS NOT: it is kept in this page's memory, by person and constellation (a reload forgets it; a sign-out does not clear it, which keo-cxreact-wire-test.js phase M indicates, by counting more places used than were sent since the sign-in, and does not isolate; another device has its own) and it is only this shell obeying it; a
     // member who sends events by other means is not held by it, and the host cannot hold them to it because it cannot tell a reaction from a card (both are sealed).
     var REACT_BURST = 12, REACT_BURST_MS = 60 * 1000, REACT_DAY = 300, REACT_DAY_MS = 24 * 60 * 60 * 1000;
-    var reacted = Object.create(null);
     function nowMs() { var t = typeof d.now === 'function' ? d.now() : Date.now(); return Number.isFinite(t) ? t : Date.now(); }
     function waitWords(ms) {
       var s = Math.max(1, Math.ceil(ms / 1000));
@@ -498,34 +504,44 @@
       if (m <= 90) return m + ' minutes';
       return Math.ceil(m / 60) + ' hours';
     }
-    // -> the slot taken ({ t }) or throws the refusal. `key` is the person and the constellation.
-    function takeReactSlot(key, address) {
-      var now = nowMs(), wait = 0, day = false;
-      // a time in the future (the clock was turned back) is taken as now, so a person is never held for as long as it was turned back. The list stays in order of time because
-      // every place is taken at the time of the call and this makes none later than now, so the Nth most recent is always the Nth from the end.
-      var list = (reacted[key] || []).filter(function (s) { return now - s.t < REACT_DAY_MS; });
-      list.forEach(function (s) { if (s.t > now) s.t = now; });
-      // the time left before the REACT_BURST-th most recent place is a minute old (nothing or less when it already is, which is how a full list that is old enough lets a person through)
-      if (list.length >= REACT_BURST) wait = list[list.length - REACT_BURST].t + REACT_BURST_MS - now;
-      if (list.length >= REACT_DAY) { var wd = list[list.length - REACT_DAY].t + REACT_DAY_MS - now; if (wd > wait) { wait = wd; day = true; } }
-      if (wait > 0) {
-        reacted[key] = list;
-        var err = say(day ? 'You have sent ' + REACT_DAY + ' reactions in ' + address + ' in the last day, which is as many as this device sends. The next one can go in about ' + waitWords(wait) + '.'
-          : 'You are reacting faster than this device sends. Wait about ' + waitWords(wait) + ' and try again.');
-        err.code = 'slow-down'; err.retryAfterMs = Math.ceil(wait);
-        throw err;
-      }
-      var slot = { t: now };
-      list.push(slot); reacted[key] = list;
-      return slot;
+    // One limiter per kind of thing that is cheap to press: { take(key, address) -> the slot taken ({ t }) or throws the refusal, giveBack(key, slot) }. `key` is the person and the constellation.
+    // spec: { burst, burstMs, day, dayMs, fast(wait) (the whole sentence for too fast, `wait` being the time in words), daily(address, wait) (the same for the day's count) }.
+    function makeLimiter(spec) {
+      var held = Object.create(null);
+      return {
+        take: function (key, address) {
+          var now = nowMs(), wait = 0, day = false;
+          // a time in the future (the clock was turned back) is taken as now, so a person is never held for as long as it was turned back. The list stays in order of time because
+          // every place is taken at the time of the call and this makes none later than now, so the Nth most recent is always the Nth from the end.
+          var list = (held[key] || []).filter(function (s) { return now - s.t < spec.dayMs; });
+          list.forEach(function (s) { if (s.t > now) s.t = now; });
+          // the time left before the burst-th most recent place is a minute old (nothing or less when it already is, which is how a full list that is old enough lets a person through)
+          if (list.length >= spec.burst) wait = list[list.length - spec.burst].t + spec.burstMs - now;
+          if (list.length >= spec.day) { var wd = list[list.length - spec.day].t + spec.dayMs - now; if (wd > wait) { wait = wd; day = true; } }
+          if (wait > 0) {
+            held[key] = list;
+            var err = say(day ? spec.daily(address, waitWords(wait)) : spec.fast(waitWords(wait)));
+            err.code = 'slow-down'; err.retryAfterMs = Math.ceil(wait);
+            throw err;
+          }
+          var slot = { t: now };
+          list.push(slot); held[key] = list;
+          return slot;
+        },
+        giveBack: function (key, slot) {
+          var list = held[key];
+          if (!list) return;
+          var at = list.indexOf(slot);
+          if (at >= 0) list.splice(at, 1);
+          if (list.length === 0) delete held[key];
+        }
+      };
     }
-    function giveBackReactSlot(key, slot) {
-      var list = reacted[key];
-      if (!list) return;
-      var at = list.indexOf(slot);
-      if (at >= 0) list.splice(at, 1);
-      if (list.length === 0) delete reacted[key];
-    }
+    var reactLimit = makeLimiter({ burst: REACT_BURST, burstMs: REACT_BURST_MS, day: REACT_DAY, dayMs: REACT_DAY_MS,
+      fast: function (wait) { return 'You are reacting faster than this device sends. Wait about ' + wait + ' and try again.'; },
+      daily: function (address, wait) { return 'You have sent ' + REACT_DAY + ' reactions in ' + address + ' in the last day, which is as many as this device sends. The next one can go in about ' + wait + '.'; } });
+    function takeReactSlot(key, address) { return reactLimit.take(key, address); }
+    function giveBackReactSlot(key, slot) { reactLimit.giveBack(key, slot); }
     async function react(args) {
       var me = await d.self(), a = args || {}, p = d.parse(a.address);
       if (!p.ok) throw say(p.error);
@@ -699,13 +715,122 @@
       return { address: p.address, id: sent.id, seq: sent.seq };
     }
 
+    // ---- THE NEXT EVENT -------------------------------------------------------------------------------------------------------------------------------------------------
+    // What the shell knows of the event comes from the reader of the feed (keo-cxfeed.js eventState, through `d.eventNow`), which opens the posts this device holds the keys for:
+    // { root, id, title, start, where, at, answers } for the event that is the latest set by an owner or an admin, past or not, or null. The OPENING of the posts cannot be done here
+    // (this file holds one key, the current one; the event may be sealed under an older epoch), and a stand-in for it is what the tests give.
+    var EVENT_ID_RE = /^[A-Za-z0-9_-]{43}$/;
+    function eventLine(v, what, max, optional, field) {
+      if (v === undefined || v === null) { if (optional) return undefined; throw say('Give ' + what + '.'); }
+      if (typeof v !== 'string') throw say('Give ' + what + ' as text.');
+      var t = v.replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+      if (t === '') { if (optional) return undefined; throw say('Give ' + what + '.'); }
+      if (t.length > max) throw say(what.charAt(0).toUpperCase() + what.slice(1) + ' is at most ' + max + ' characters, and this has ' + t.length + '.');
+      var probe = field === 'where' ? { title: 'x', start: '2000-01-01T00:00:00+00:00', where: t } : { title: t, start: '2000-01-01T00:00:00+00:00' };
+      if (!d.post.eventOf(probe)) throw say('That cannot be kept as ' + what + '.');     // control characters and the like: the rule the reader holds an entry to
+      return t;
+    }
+    function keyProblem(info, plan, me, what) {
+      if (info.epoch.n === 0) return 'This constellation has no key yet, so nothing can be kept in it. ' + (mayChangeKey(me) ? 'Give the key from the Constellations window.' : 'An owner or an admin has to give the key first.');
+      return 'People have come or left since the last key was made, so the key must be renewed before ' + what + '. ' + (mayChangeKey(me) ? 'Give the key from the Constellations window.' : 'An owner or an admin has to do that first.');
+    }
+    var EVENT_STALE = 'The next event changed since you opened it. Close this and open it again to see the new one.';
+    // args: { address, title, start (YYYY-MM-DDTHH:MM:00+HH:MM, the kernel's form), where?, of? (the id the feed gave the event), remove? (true takes it away), confirm, via? } -> { address, id, seq }.
+    // Every refusal is made BEFORE the question, in words.
+    async function eventSet(args) {
+      var me = await d.self(), a = args || {}, p = d.parse(a.address);
+      if (!p.ok) throw say(p.error);
+      if (typeof a.confirm !== 'function') throw say('The next event is not changed without asking the person first.');
+      if (a.remove !== undefined && typeof a.remove !== 'boolean') throw say('Taking the event away is yes or no.');
+      var remove = a.remove === true;
+      if (a.of !== undefined && a.of !== null && (typeof a.of !== 'string' || !EVENT_ID_RE.test(a.of))) throw say('That is not the id of an event.');
+      var title, where, at = null, body;
+      if (remove) {
+        if (a.title !== undefined || a.start !== undefined || a.where !== undefined) throw say('Taking the event away takes no title, time or place.');
+        if (typeof a.of !== 'string') throw say('Say which event to take away.');
+        body = { none: true };
+      } else {
+        title = eventLine(a.title, 'a title', d.post.EVENT_TITLE_MAX, false, 'title');
+        where = eventLine(a.where, 'a place', d.post.EVENT_WHERE_MAX, true, 'where');
+        at = typeof a.start === 'string' ? d.post.eventStartMs(a.start) : null;
+        if (at === null) throw say('Give the date and time of the event.');
+        if (at <= nowMs()) throw say('That time has already passed. Choose a time that is still to come.');
+        body = { title: title, start: a.start };
+        if (where !== undefined) body.where = where;
+        if (typeof a.of === 'string') body.of = a.of;
+      }
+      var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan(), mine = info.members[me.did];
+      if (!mine) throw say('Only a member of ' + p.address + ' may change its next event.');
+      if (info.parent !== undefined) throw say(p.name + ' is a cluster. The next event belongs to a private constellation, not to a cluster in it.');
+      if (!plan.sealed) throw say('The next event is only kept in a private constellation for now. ' + p.name + ' is not private.');
+      if (!mayChangeKey(mine)) throw say('Only an owner or an admin of ' + p.address + ' may change its next event.');
+      if (!reader.canPost()) throw say(keyProblem(info, plan, mine, 'anything can be kept in it'));
+      var n = info.epoch.n, noKey = 'This device does not hold the group\'s current key yet. Open the keys that wait for you first (Approve), then try again.';
+      var held = await d.keys.get(info.cx, n);
+      if (!held) throw say(noKey);
+      wipe(held);
+      var cur = await d.eventNow(p.address), live = cur && cur.at >= nowMs() ? cur : null;
+      if (typeof a.of === 'string' && (!live || live.root !== a.of)) throw say(EVENT_STALE);
+      if (typeof a.of !== 'string' && live) throw say('Somebody has already set the next event (' + live.title + '). ' + EVENT_STALE);
+      var yes = await a.confirm({ address: p.address, host: p.host, name: p.name, remove: remove, editing: typeof a.of === 'string', title: remove ? live.title : title, start: remove ? live.start : a.start, where: remove ? live.where : (where === undefined ? '' : where),
+        answers: remove || typeof a.of === 'string' ? live.answers.length : 0 });
+      if (yes !== true) throw say('Not changed: it was not confirmed.');
+      var key = await d.keys.get(info.cx, n);
+      if (!key) throw say(noKey);
+      var sealed;
+      try { sealed = await d.post.sealEvent(key, { space: info.cx, epoch: n, author: me.did }, body); }
+      catch (e) { throw say(sentenceOf(e, 'That event could not be sealed.')); }
+      finally { wipe(key); }
+      var sent = await d.send({ host: p.host, name: p.name, type: 'post', cx: info.cx, body: sealed, via: a.via });
+      return { address: p.address, id: sent.id, seq: sent.seq };
+    }
+
+    // An ANSWER to the next event. args: { address, event (the id the feed gave the event), what: 'going' | 'maybe' | 'not_going', confirm, via? } -> { address, id, seq, what }.
+    // `confirm` is the question: required, and the caller may ask it once for a constellation (the bridge op does) because an answer is cheap to change; it is put after every refusal
+    // that does not need the key and the key is read after the answer. The title, time and place of the event are handed to it so the question can name them.
+    var rsvpLimit = makeLimiter({ burst: 10, burstMs: 60 * 1000, day: 100, dayMs: 24 * 60 * 60 * 1000,
+      fast: function (wait) { return 'You are answering faster than this device sends. Wait about ' + wait + ' and try again.'; },
+      daily: function (address, wait) { return 'You have sent 100 answers in ' + address + ' in the last day, which is as many as this device sends. The next one can go in about ' + wait + '.'; } });
+    async function rsvp(args) {
+      var me = await d.self(), a = args || {}, p = d.parse(a.address);
+      if (!p.ok) throw say(p.error);
+      if (typeof a.confirm !== 'function') throw say('An answer is not sent without asking the person first.');
+      if (d.post.ANSWERS.indexOf(a.what) < 0) throw say('That is not an answer this device can send.');
+      if (typeof a.event !== 'string' || !EVENT_ID_RE.test(a.event)) throw say('That is not the id of an event.');
+      var got = await mustRead(p), reader = got.reader, info = reader.info(), plan = reader.plan(), mine = info.members[me.did];
+      if (!mine) throw say('Only a member of ' + p.address + ' may answer its events. Join it first, or ask an owner or an admin to add you.');
+      if (info.parent !== undefined) throw say(p.name + ' is a cluster. The next event belongs to a private constellation, not to a cluster in it.');
+      if (!plan.sealed) throw say('The next event is only kept in a private constellation for now. ' + p.name + ' is not private.');
+      if (!reader.canPost()) throw say(keyProblem(info, plan, mine, 'anybody can answer'));
+      // the place is taken first, before any key is read or any question asked, and given back if nothing is sent (as for a reaction)
+      var slotKey = me.did + '|' + info.cx, slot = rsvpLimit.take(slotKey, p.address);
+      try {
+        var n = info.epoch.n, noKey = 'This device does not hold the group\'s current key yet. Open the keys that wait for you first (Approve), then try again.';
+        var held = await d.keys.get(info.cx, n);
+        if (!held) throw say(noKey);
+        wipe(held);
+        var cur = await d.eventNow(p.address);
+        if (!cur || cur.at < nowMs()) throw say('There is no next event to answer.');
+        if (cur.root !== a.event) throw say(EVENT_STALE);
+        var yes = await a.confirm({ address: p.address, host: p.host, name: p.name, what: a.what, title: cur.title, start: cur.start, where: cur.where });
+        if (yes !== true) throw say('Not sent: it was not confirmed.');
+        var key = await d.keys.get(info.cx, n), body;
+        if (!key) throw say(noKey);
+        try { body = await d.post.sealRsvp(key, { space: info.cx, epoch: n, author: me.did }, { event: a.event, what: a.what }); }
+        catch (e) { throw say(sentenceOf(e, 'That answer could not be sealed.')); }
+        finally { wipe(key); }
+        var sent = await d.send({ host: p.host, name: p.name, type: 'post', cx: info.cx, body: body, via: a.via });
+        return { address: p.address, id: sent.id, seq: sent.seq, what: a.what };
+      } catch (e) { rsvpLimit.giveBack(slotKey, slot); throw e; }
+    }
+
     // null, or the sentence for why this person cannot make or join a private constellation (their own identity has no mail key). Reads nothing from a host.
     async function sealProblem() {
       var me = await d.self();
       try { await ownKey(me); return null; } catch (e) { return sentenceOf(e, 'This identity cannot be given a private constellation\'s key.'); }
     }
 
-    return { create: create, join: join, invite: invite, keychange: keychange, dropLeft: dropLeft, makeOwner: makeOwner, takeOver: takeOver, post: post, speak: speak, aboutSet: aboutSet, signal: signal, react: react, makeRoom: makeRoom, roomSet: roomSet, archive: archive, sealProblem: sealProblem };
+    return { create: create, join: join, invite: invite, keychange: keychange, dropLeft: dropLeft, makeOwner: makeOwner, takeOver: takeOver, post: post, speak: speak, aboutSet: aboutSet, eventSet: eventSet, rsvp: rsvp, signal: signal, react: react, makeRoom: makeRoom, roomSet: roomSet, archive: archive, sealProblem: sealProblem };
   }
 
   // The page's pieces, looked up when they are used (a file that loads later is found then).
@@ -736,7 +861,9 @@
       get room() { return root.keoCxRoom; },
       get left() { return root.keoCxLeftLogic; },
       get maxOwners() { return root.keoCxState && root.keoCxState.MAX_OWNERS; },
-      get ready() { return root.keoCxReady; }
+      get ready() { return root.keoCxReady; },
+      // the latest next event (past or not) as the feed's reader holds it, read afresh: what an edit and an answer must name (keo-cxfeed.js eventNow)
+      eventNow: function (address) { return root.keoCxFeed.eventNow({ address: address }); }
     };
   }
 

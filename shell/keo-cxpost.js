@@ -44,6 +44,13 @@
 // CARD, so it cannot hold it to who may write one: any member can put one in the log. Whose counts is the READER's rule (keo-cxfeed.js aboutOf): only one whose author was an owner or an
 // admin at the moment the host took it, the latest of those deciding. It is never drawn as a card and never counted as a broken post; `openPost` refuses it in words.
 //
+// THE NEXT EVENT is the fifth and the sixth kind: { v: 1, kind: 'event', title, start, where?, of? } (or, with nothing but v and kind, "no event"), and the answers to it,
+// { v: 1, kind: 'rsvp', event, what } with what 'going', 'maybe' or 'not_going' (the kernel's own three). Sealed as a card is, so the host sees only that a post was made, and never drawn as
+// a card or counted as a broken post. THE HOST CANNOT TELL THEM FROM A CARD, so it cannot hold anybody to who may write an event: any member can put one in the log. Whose counts is the
+// READER's rule (keo-cxfeed.js eventState): an event counts only if its author was an owner or an admin when the host took it, the latest of those is THE event, an edit that names the
+// event it edits (`of`, the id of the entry that began it) keeps the answers and anything else begins a new event; an answer counts only from somebody who is in the constellation
+// now and only if it names the event as it began (`event`), the latest of each person deciding. `openPost` refuses both in words.
+//
 // `viewEnvelope` makes the object the kernel's PostCardView draws from. It is NOT an envelope anybody signed and says it is public only because that is the
 // kind the view draws without asking for a passkey; it is for drawing, must never be stored, sent on or given to a check of signatures.
 //
@@ -313,6 +320,62 @@
     return b ? { text: b.text } : null;
   }
 
+  // ---- the next event and the answers to it -------------------------------------------------------------------------------------------
+  // The kernel's event card holds a title, a start (an ISO 8601 text with the UTC offset of whoever set it, which is how the card shows it: in the event's own offset, not the viewer's) and a
+  // place; its dialog writes the start as YYYY-MM-DDTHH:MM:00+HH:MM, and that is the ONE form accepted here, with a real date, an hour under 24, a minute under 60 and an offset of a real
+  // zone (up to 14 hours, a quarter-hour step). The title is one line of at most EVENT_TITLE_MAX characters and the place one line of at most EVENT_WHERE_MAX (the card cuts a line at its
+  // edge, so what is kept is what can be shown). Nothing is trimmed or changed here: a text with spaces at its ends or a line break is refused, and the shell trims before it asks.
+  var EVENT_TITLE_MAX = 80, EVENT_WHERE_MAX = 120, ANSWERS = ['going', 'maybe', 'not_going'];
+  function lineOk(t, max) { return typeof t === 'string' && t.length >= 1 && t.length <= max && cleanText(t) && !/[\n\r\t\u2028\u2029]/.test(t) && t === t.trim(); }
+  var START_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):00([+-])(\d{2}):(\d{2})$/;
+  // -> the moment a start text names, in milliseconds since 1970, or null when it is not exactly the one form above
+  function eventStartMs(t) {
+    var m = typeof t === 'string' ? START_RE.exec(t) : null;
+    if (!m) return null;
+    var y = +m[1], mo = +m[2], d = +m[3], h = +m[4], mi = +m[5], oh = +m[7], om = +m[8];
+    if (y < 2000 || y > 2999 || mo < 1 || mo > 12 || h > 23 || mi > 59 || oh > 14 || [0, 15, 30, 45].indexOf(om) < 0 || (oh === 14 && om !== 0)) return null;
+    var day = Date.UTC(y, mo - 1, d, h, mi);
+    var back = new Date(day);
+    if (back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1) return null;      // the 31st of April, the 30th of February (a day past the end of its month rolls the month over, so the month is all that has to be compared)
+    return day - (m[6] === '+' ? 1 : -1) * (oh * 60 + om) * 60000;
+  }
+  // -> the body object for an event { title, start, where?, of? } (of: the 43-character id of the entry that began the event this one edits) or for { none: true } (the next event taken
+  // away), or null for anything that is not exactly one. Used both to make one and to read one, so the two can never differ. Never a copy of what was given.
+  function eventOf(e) {
+    if (!isObj(e)) return null;
+    if (e.none === true) return only(e, ['none']) ? { v: 1, kind: 'event' } : null;
+    if (!only(e, ['title', 'start', 'where', 'of']) || !lineOk(e.title, EVENT_TITLE_MAX) || eventStartMs(e.start) === null) return null;
+    var out = { v: 1, kind: 'event', title: e.title, start: e.start };
+    if (e.where !== undefined && e.where !== null) { if (!lineOk(e.where, EVENT_WHERE_MAX)) return null; out.where = e.where; }
+    if (e.of !== undefined && e.of !== null) { if (typeof e.of !== 'string' || !EVENT_ID_RE.test(e.of)) return null; out.of = e.of; }
+    return out;
+  }
+  // -> { none: true } or { title, start, where?, of? } for a parsed object that is exactly an event, else null
+  function eventRead(o) {
+    if (!isObj(o) || !only(o, ['v', 'kind', 'title', 'start', 'where', 'of']) || o.v !== 1 || o.kind !== 'event') return null;
+    var rest = {};
+    Object.keys(o).forEach(function (k) { if (k !== 'v' && k !== 'kind') rest[k] = o[k]; });
+    // a sender may hand in null for "none" (eventOf leaves it out), but a body that carries one was not made by this code
+    if (Object.keys(rest).some(function (k) { return rest[k] === null; })) return null;
+    var b = Object.keys(rest).length === 0 ? { v: 1, kind: 'event', none: true } : eventOf(rest);
+    if (!b) return null;
+    if (b.none) return { none: true };
+    var out = { title: b.title, start: b.start };
+    if (b.where !== undefined) out.where = b.where;
+    if (b.of !== undefined) out.of = b.of;
+    return out;
+  }
+  // -> the body object for an answer { event (the id of the entry that began the event), what }, or null. Same two uses as above.
+  function rsvpOf(r) {
+    if (!isObj(r) || !only(r, ['event', 'what']) || typeof r.event !== 'string' || !EVENT_ID_RE.test(r.event) || ANSWERS.indexOf(r.what) < 0) return null;
+    return { v: 1, kind: 'rsvp', event: r.event, what: r.what };
+  }
+  function rsvpRead(o) {
+    if (!isObj(o) || !only(o, ['v', 'kind', 'event', 'what']) || o.v !== 1 || o.kind !== 'rsvp') return null;
+    var b = rsvpOf({ event: o.event, what: o.what });
+    return b ? { event: b.event, what: b.what } : null;
+  }
+
   // ---- sealing and opening -------------------------------------------------------------------------------------------------------------
   // ctx: { space (the constellation's id), epoch, author (the DID of whoever posts) }; key: the group key of that epoch. -> the body of the `post` event.
   async function sealPost(key, ctx, card) {
@@ -367,8 +430,29 @@
     return { kind: 'sealed', sealed: sealed };
   }
 
-  // Opens a sealed post and says which of the five it is. -> { card } (rebuilt, never what was parsed), { signal: 'started' | 'ended' }, { reaction: { post, what, on } },
-  // { chat: { text, replyTo? } } or { about: { text } } (the last three rebuilt field by field). Throws as openPost does.
+  // The next event (or its removal) as the body of a `post` event. ev: { title, start, where?, of? } or { none: true }. ctx and key as for sealPost. Throws 'input' for anything else.
+  async function sealEvent(key, ctx, ev) {
+    var o = eventOf(ev);
+    if (!o) throw fail('input', 'That is not an event.');
+    var bytes = enc.encode(JSON.stringify(o)), sealed;
+    try { sealed = await ke.sealBody(key, ctx, bytes); } finally { wipe(bytes); }
+    var why = ke.bodyError(sealed, MAX_POST_BYTES);
+    if (why) throw fail('too-big', 'That event is too long to send.');
+    return { kind: 'sealed', sealed: sealed };
+  }
+  // An answer to the event as the body of a `post` event. r: { event, what }.
+  async function sealRsvp(key, ctx, r) {
+    var o = rsvpOf(r);
+    if (!o) throw fail('input', 'That is not an answer to an event.');
+    var bytes = enc.encode(JSON.stringify(o)), sealed;
+    try { sealed = await ke.sealBody(key, ctx, bytes); } finally { wipe(bytes); }
+    var why = ke.bodyError(sealed, MAX_POST_BYTES);
+    if (why) throw fail('too-big', 'That answer is too long to send.');
+    return { kind: 'sealed', sealed: sealed };
+  }
+
+  // Opens a sealed post and says which of the seven it is. -> { card } (rebuilt, never what was parsed), { signal: 'started' | 'ended' }, { reaction: { post, what, on } },
+  // { chat: { text, replyTo? } }, { about: { text } }, { event: { none: true } | { title, start, where?, of? } } or { rsvp: { event, what } } (the last five rebuilt field by field). Throws as openPost does.
   async function openAny(body, key, ctx) {
     if (!isObj(body) || !only(body, ['kind', 'sealed']) || body.kind !== 'sealed' || !isObj(body.sealed)) throw fail('shape', 'That is not a sealed post.');
     var bytes, text, parsed;
@@ -386,6 +470,10 @@
     if (said) return { chat: said };
     var told = aboutRead(parsed);
     if (told) return { about: told };
+    var nextEvent = eventRead(parsed);
+    if (nextEvent) return { event: nextEvent };
+    var answered = rsvpRead(parsed);
+    if (answered) return { rsvp: answered };
     var r = check(parsed);
     if (r.error) throw fail('card', r.error);
     return { card: r.card };
@@ -393,13 +481,15 @@
 
   // body: the body of a `post` event as the host holds it; ctx: { space, author }, and epoch when the key given is known to be of that epoch.
   // -> the card, rebuilt (never what was parsed), or throws: 'shape' (not a sealed post), 'wrong-epoch', 'damaged' (does not open: another key, another
-  // group or another author), 'card' (opens, but is not a card this device will draw: the message says why; a call announcement, a reaction, a line of chat and a description are such posts), 'input'.
+  // group or another author), 'card' (opens, but is not a card this device will draw: the message says why; a call announcement, a reaction, a line of chat, a description, an event and an answer to one are such posts), 'input'.
   async function openPost(body, key, ctx) {
     var r = await openAny(body, key, ctx);
     if (r.signal) throw fail('card', 'This post is a call announcement, not a card.');
     if (r.reaction) throw fail('card', 'This post is a reaction, not a card.');
     if (r.chat) throw fail('card', 'This post is a line of chat, not a card.');
     if (r.about) throw fail('card', 'This post is a description, not a card.');
+    if (r.event) throw fail('card', 'This post is an event, not a card.');
+    if (r.rsvp) throw fail('card', 'This post is an answer to an event, not a card.');
     return r.card;
   }
 
@@ -421,5 +511,5 @@
     return env;
   }
 
-  return { MAX_POST_BYTES: MAX_POST_BYTES, MAX_TITLE: MAX_TITLE, CHAT_MAX_CHARS: CHAT_MAX_CHARS, CHAT_MAX_LINES: CHAT_MAX_LINES, ABOUT_MAX_CHARS: ABOUT_MAX_CHARS, ABOUT_MAX_LINES: ABOUT_MAX_LINES, cardError: cardError, excerpt: excerpt, toBytes: toBytes, sealPost: sealPost, openPost: openPost, sealSignal: sealSignal, sealReaction: sealReaction, sealChat: sealChat, chatOf: chatOf, chatCard: chatCard, sealAbout: sealAbout, aboutOf: aboutOf, REACTIONS: REACTIONS.slice(), openAny: openAny, viewEnvelope: viewEnvelope };
+  return { MAX_POST_BYTES: MAX_POST_BYTES, MAX_TITLE: MAX_TITLE, CHAT_MAX_CHARS: CHAT_MAX_CHARS, CHAT_MAX_LINES: CHAT_MAX_LINES, ABOUT_MAX_CHARS: ABOUT_MAX_CHARS, ABOUT_MAX_LINES: ABOUT_MAX_LINES, cardError: cardError, excerpt: excerpt, toBytes: toBytes, sealPost: sealPost, openPost: openPost, sealSignal: sealSignal, sealReaction: sealReaction, sealChat: sealChat, chatOf: chatOf, chatCard: chatCard, sealAbout: sealAbout, aboutOf: aboutOf, EVENT_TITLE_MAX: EVENT_TITLE_MAX, EVENT_WHERE_MAX: EVENT_WHERE_MAX, ANSWERS: ANSWERS.slice(), eventStartMs: eventStartMs, eventOf: eventOf, rsvpOf: rsvpOf, sealEvent: sealEvent, sealRsvp: sealRsvp, REACTIONS: REACTIONS.slice(), openAny: openAny, viewEnvelope: viewEnvelope };
 });

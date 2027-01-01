@@ -158,6 +158,8 @@
   var reactGranted = {};
   // LINES OF CHAT ask once the same way (cx.say): a "yes" lets the world in this page send chat lines in that one room until the session ends; same key, same drop at sign-out.
   var sayGranted = {};
+  // ANSWERS TO THE NEXT EVENT (cx.rsvp) ask once the same way: a "yes" lets the world in this page send answers (and change them) in that one constellation until the session ends.
+  var rsvpGranted = {};
   // The one place the shell asks keo-identity.js for an identity's backup file: for the copies keoBackupDest writes (when an identity is made, when its log grows, on Back up now).
   function exportCopy(x) { return window.keoIdentity.exportBackup(x); }
   function reactKey(sid, address) { return sid + '|' + address; }
@@ -1188,6 +1190,55 @@
         }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
       });
     },
+    // THE NEXT EVENT OF A PRIVATE CONSTELLATION (keo-cxwrite.js eventSet): title, date and time, place, set by an owner or an admin. The question is put EVERY time, worded by
+    // keo-cxview.js eventSetText from what this page checked itself (the address as parsed, the words as they will be kept, how many answers stay or stop showing). The world sends
+    // { address, title, start (YYYY-MM-DDTHH:MM:00+HH:MM), where?, of? (the id the feed gave the event: an edit), remove? (true takes it away: then only address and of) } and is given
+    // { address, id, seq }. A change to an event that is no longer the next one, a member who is not an owner or an admin, a cluster, a plain constellation and a key that is missing
+    // are all refused in words before the question.
+    //   cx.eventset { address, title, start, where?, of?, remove? } -> { address, id, seq }
+    'cx.eventset': function (a) {
+      a = a || {};
+      var p = window.keoCxView.parse(a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        var done = function () { if (window.keoCxFeed) window.keoCxFeed.forget(); };
+        return window.keoCxWrite.eventSet({
+          address: p.address, title: a.title, start: a.start, where: a.where, of: a.of, remove: a.remove,
+          confirm: function (w) {
+            return window.keoConfirm.ask({
+              title: w.remove ? 'Take away the next event of ' + p.address + '?' : (w.editing ? 'Change' : 'Set') + ' the next event of ' + p.address + '?', did: s.did, label: s.label,
+              yes: w.remove ? 'Remove event' : 'Save event', no: 'Cancel', safe: !w.remove,
+              text: window.keoCxViewLogic.eventSetText({ name: p.name, host: p.host }, w)
+            });
+          }
+        }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
+      });
+    },
+    // AN ANSWER TO THE NEXT EVENT (keo-cxwrite.js rsvp): Going, Maybe or Can't go, by any member. The question is put ONCE for a constellation and sign-in (see rsvpGranted): an answer
+    // is cheap to change, and a question on every press would make the buttons unusable. The world sends { address, event (the id the feed gave the event), what } and is given
+    // { address, id, seq, what }. At most ten answers a minute and a hundred a day go from this device in one constellation (said in words, before the question).
+    //   cx.rsvp { address, event, what: 'going' | 'maybe' | 'not_going' } -> { address, id, seq, what }
+    'cx.rsvp': function (a) {
+      a = a || {};
+      var p = window.keoCxView.parse(a.address);
+      if (!p.ok) return Promise.reject(new Error(p.error));
+      return window.keoIdentity.current().then(function (s) {
+        if (!s) throw new Error('Sign in first.');
+        var done = function () { if (window.keoCxFeed) window.keoCxFeed.forget(); };
+        var gk = reactKey(s.did, p.address);
+        return window.keoCxWrite.rsvp({
+          address: p.address, event: a.event, what: a.what,
+          confirm: function (w) {
+            if (rsvpGranted[gk] === true) return Promise.resolve(true);
+            return window.keoConfirm.ask({
+              title: 'Answer events in ' + p.address + '?', did: s.did, label: s.label, yes: 'Allow answers', no: 'Cancel', safe: true,
+              text: window.keoCxViewLogic.eventAnswerText({ name: p.name, host: p.host }, w)
+            }).then(function (yes) { if (yes === true) rsvpGranted[gk] = true; return yes; });
+          }
+        }).then(function (r) { done(); return r; }, function (e) { done(); throw e; });
+      });
+    },
     'prefs.get': function () { return window.keoWorlds.prefsGet(); },
     'prefs.set': function (a) { return window.keoWorlds.prefsSet({ key: a.key, value: a.value }); },
     // A link that leaves keo (keo-links.js): what the address says (nothing is fetched), then opening it in a new tab with no referrer. The world
@@ -1321,7 +1372,7 @@
       return window.keoBackupDest.afterChange(did, why, exporter);
     });
   });
-  window.keoIdentity.onEnd(function () { window.keoP2p.closeAll(); window.keoCxCall.reset(); window.keoDm.clear(); window.keoFriend.reset(); window.keoCards.reset(); window.keoIntro.reset(); window.keoLan.reset(); window.keoPoint.reset(); window.keoPhone.reset(); window.keoEnroll.reset(); window.keoTransfer.reset(); window.keoLibrary.reset(); window.keoContacts.clear(); window.keoWiki.reset(); window.keoHostClient.reset(); reactGranted = {}; sayGranted = {}; });
+  window.keoIdentity.onEnd(function () { window.keoP2p.closeAll(); window.keoCxCall.reset(); window.keoDm.clear(); window.keoFriend.reset(); window.keoCards.reset(); window.keoIntro.reset(); window.keoLan.reset(); window.keoPoint.reset(); window.keoPhone.reset(); window.keoEnroll.reset(); window.keoTransfer.reset(); window.keoLibrary.reset(); window.keoContacts.clear(); window.keoWiki.reset(); window.keoHostClient.reset(); reactGranted = {}; sayGranted = {}; rsvpGranted = {}; });
 
   window.addEventListener('message', function (ev) {
     var m = ev.data;

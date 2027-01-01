@@ -169,4 +169,39 @@ ok('the question is one plain paragraph of sentences (no markup, no line breaks)
 ok('nothing in a row but names, states and sentences: the keys of a row are a fixed small set', out.rows.every((x) => eq(Object.keys(x).sort(), ['added', 'address', 'due', 'held', 'host', 'kind', 'label', 'name', 'parent', 'role', 'state', 'text', 'waiting'])));
 ok('...and a cluster\'s row has the very same keys (the parent is a name, not an address, id or key)', eq(Object.keys(row(room('ok', heldEps))).sort(), ['added', 'address', 'due', 'held', 'host', 'kind', 'label', 'name', 'parent', 'role', 'state', 'text', 'waiting']) && !/did:keo/.test(JSON.stringify(row(room('ok', heldEps)))));
 ok('a row built from an epoch carrying more than the pipeline gives (a body, a copy) leaks none of it', !/body|download|sealedTo|did:keo/.test(JSON.stringify(v.rowFor(G, grp('ok', [{ epoch: 1, state: 'approve', text: 't', body: { secret: 1 }, download: 'D', sealedTo: ['did:keo:x'] }])))));
+// ---- the next event: how a time is written and what the shell's questions say
+{
+  const W = v.eventWhen;
+  ok('eventWhen writes the kernel card\'s form: weekday, month, day, year, the hour with AM or PM and the offset the event was given in', W('2027-03-06T11:00:00-08:00') === 'Sat, Mar 6, 2027 at 11 AM -08', W('2027-03-06T11:00:00-08:00'));
+  ok('...the minutes only when there are some, with a zero in front below ten', W('2027-03-06T11:05:00-08:00') === 'Sat, Mar 6, 2027 at 11:05 AM -08' && W('2027-03-06T11:30:00-08:00') === 'Sat, Mar 6, 2027 at 11:30 AM -08');
+  ok('...midnight is 12 AM and noon is 12 PM', W('2027-03-07T00:00:00+00:00') === 'Sun, Mar 7, 2027 at 12 AM +00' && W('2027-03-07T12:00:00+00:00') === 'Sun, Mar 7, 2027 at 12 PM +00' && W('2027-03-07T23:59:00+00:00') === 'Sun, Mar 7, 2027 at 11:59 PM +00');
+  ok('...an offset with minutes keeps them, and September has four letters', W('2099-09-02T09:30:00+05:30') === 'Wed, Sept 2, 2099 at 9:30 AM +05:30' && /^[A-Z][a-z]{2}, Sept /.test(W('2099-09-02T09:30:00+05:30')));
+  ok('...every month has its own abbreviation, in order', ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sept', 'Oct', 'Nov', 'Dec'].every((m, i) => W('2027-' + String(i + 1).padStart(2, '0') + '-10T10:00:00+00:00').split(', ')[1].split(' ')[0] === m));
+  ok('...the time is the one in the offset it was written in: it is not converted to the zone of the machine', W('2027-03-06T23:00:00-08:00') === 'Sat, Mar 6, 2027 at 11 PM -08' && W('2027-03-06T01:00:00+14:00') === 'Sat, Mar 6, 2027 at 1 AM +14');
+  ok('...a text that is not a time comes back as it is, and what is not a text as nothing', W('soon') === 'soon' && W('') === '' && W(5) === '' && W(null) === '' && W(undefined) === '');
+}
+{
+  const who = { name: 'moot', host: 'h.example' }, T = '2099-06-01T18:00:00+00:00';
+  const st = (w) => v.eventSetText(who, Object.assign({ remove: false, editing: false, title: 'Seed swap', start: T, where: 'Library', answers: 0 }, w));
+  const an = (w) => v.eventAnswerText(who, Object.assign({ what: 'going', title: 'Seed swap', start: T, where: '' }, w));
+  const t1 = st();
+  ok('the question for a new event names the constellation, the title in quotes, the time in the event\'s own words and the place', /keo sets the next event of moot to: "Seed swap", Mon, Jun 1, 2099 at 6 PM \+00, at "Library"\./.test(t1), t1);
+  ok('...says it is sealed with a key only the members hold, what the host sees (that a post was made, when and how long) and that it does not see the words', /sealed with the key only the members of moot hold/.test(t1) && /the host h\.example sees that you posted, when, and how long it is, and not what it says/.test(t1));
+  ok('...says a new event starts with no answers, that a person who joins later without the earlier key will not see it, and how often the passkey is asked', /It starts with no answers\./.test(t1) && /joins later without being given the earlier key will not see it/.test(t1) && /Your passkey is asked at most once \(twice if your identity has quantum-safe keys\)/.test(t1));
+  ok('...and tells the person which button to press if it was not them, as every question of the shell does', /^Your webputer asked for this\. If you did not just press Save, press Cancel\./.test(t1));
+  ok('with no place there is no place in the words', !/, at "/.test(st({ where: '' })) && !/undefined|null/.test(st({ where: undefined })));
+  ok('an edit says how many answers stay with the event: none, one, several', /Nobody has answered it yet\./.test(st({ editing: true, answers: 0 })) && /The one answer already given stays with it\./.test(st({ editing: true, answers: 1 })) && /The 7 answers already given stay with it\./.test(st({ editing: true, answers: 7 })));
+  const rm = st({ remove: true, editing: true, answers: 3 });
+  ok('the question for taking an event away says which one, how many answers stop showing, and presses Remove event', /^Your webputer asked for this\. If you did not just press Remove event, press Cancel\. keo takes away the next event of moot, "Seed swap"\. The 3 answers to it stop showing\./.test(rm), rm);
+  ok('...it says nothing of a time or a place it is not setting, and names the host and how much the host sees', !/Jun 1/.test(rm) && !/at "Library"/.test(rm) && /host h\.example sees that you posted, when, and how long it is\./.test(rm));
+  ok('...one answer and no answer are said in their own words', /The one answer to it stops showing\./.test(st({ remove: true, answers: 1 })) && /Nobody had answered it\./.test(st({ remove: true, answers: 0 })));
+  ok('a count that is not a positive whole number is read as none', ['many', -2, 1.5, undefined, null, NaN].every((n) => /Nobody has answered it yet\./.test(st({ editing: true, answers: n })) && /Nobody had answered it\./.test(st({ remove: true, answers: n }))));
+  const a1 = an();
+  ok('the question for an answer names the event, its time and the answer in words', /You are answering "Seed swap" \(Mon, Jun 1, 2099 at 6 PM \+00\) with: Going\./.test(a1), a1);
+  ok('...says the other members see how it was answered, the host only that a post was made, that another answer replaces it, and that it is asked once until sign-out', /The other members will see how you answered; the host sees only that you posted, when, and how long it is\./.test(a1) && /pressing another answer later replaces this one, and you will not be asked again for moot until you sign out\./.test(a1) && /quantum-safe keys/.test(a1));
+  ok('the three answers have their own words, and the old kernel word for not going is nobody\'s', /with: Going\./.test(an({ what: 'going' })) && /with: Maybe\./.test(an({ what: 'maybe' })) && /with: Can't go\./.test(an({ what: 'not_going' })) && /with: \?\./.test(an({ what: 'declined' })));
+  ok('every question is one plain paragraph of sentences: no line breaks, no markup', [t1, rm, a1, st({ editing: true, answers: 2 })].every((t) => typeof t === 'string' && !/[\n\r<>]/.test(t)));
+  ok('the title is put in as it is: a title that holds quotes and angle brackets stays text and nothing is dropped', /"Bring a "friend" <3"/.test(st({ title: 'Bring a "friend" <3' })));
+}
+
 console.log(failed ? failed + ' FAILED, ' + passed + ' passed' : 'all ' + passed + ' checks passed');

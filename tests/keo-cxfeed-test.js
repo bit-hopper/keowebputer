@@ -795,6 +795,136 @@ const safe = (fn) => { try { return fn(); } catch (e) { return { error: 'THREW: 
     ok('(real logs) N, an ordinary member of studio (in plaza), is told nothing about plaza', !('parent' in v) && !('takeover' in v) && v.people.every((x) => !('out' in x)), v);
   });
 
+  await section('the next event of a private constellation and the answers to it: owners and admins set it, any member answers, the latest of each decides, all by the role the host saw', async () => {
+    // a fifth member WITH a mail key (the shared N has none, so a key change cannot be made for them); it shadows N in this section only
+    const N = await F.makePerson('inception'); people.N2 = N; certs[N.did] = await F.cert(N, { aud: ORIGIN, now: START - 5 * MIN });
+    const h = newHost('mill'), MARK = 2 * MIN, FUT = '2099-06-01T18:00:00+00:00', FUT_MS = Date.UTC(2099, 5, 1, 18, 0, 0), FUT2 = '2099-07-02T09:30:00-07:00';
+    await take(h, O, 'genesis', { name: 'mill', host: HOST, policy: { join: 'invite', sealed: true } });
+    await take(h, O, 'member-add', { did: A.did }); await take(h, O, 'member-add', { did: B.did, role: 'admin' }); await take(h, O, 'member-add', { did: C.did }); await take(h, O, 'member-add', { did: N.did });
+    const cx = h.cx;
+    const m1 = await ep.makeEpoch({ space: cx, epoch: 1, prev: null, reason: 'create', history: false, recipients: sealTo([O.did, A.did, B.did, C.did, N.did]) });
+    await take(h, O, 'epoch', m1.body, { copies: m1.copies });
+    const ctx1 = (P) => ({ space: cx, epoch: 1, author: P.did });
+    const id = {};
+    const tell = async (label, P, ev) => { h.tick(MARK); id[label] = (await take(h, P, 'post', await PX.sealEvent(m1.key, ctx1(P), ev))).id; };
+    const answer = async (label, P, rootLabel, what) => { h.tick(MARK); id[label] = (await take(h, P, 'post', await PX.sealRsvp(m1.key, ctx1(P), { event: id[rootLabel] || rootLabel, what }))).id; };
+    const keys = { get: async (space, n) => (n === 1 ? new Uint8Array(m1.key) : null) };
+    const now = async (viewer) => { const got = await readHost(h, 'mill'); return FD.gather({ reader: got.reader, keys, post: PX, viewer: viewer || O.did }); };
+    const NOW = Date.now(), view = (res, viewer) => FD.eventView(res.event, viewer || O.did, NOW);
+    let res = await now();
+    ok('a private constellation with no event says so: the state is null and the feed answer carries event: null (a shell that keeps events says none, an older shell leaves the field out)', res.event === null && FD.feedPage(res, PX, {}, NOW).event === null && 'event' in FD.feedPage(res, PX, {}, NOW), [res.event]);
+    await tell('a1', A, { title: 'BY A MEMBER', start: FUT });
+    res = await now();
+    ok('an event by an ordinary member is nobody\'s: no event, and the entry is an item of its own state, not broken and not waiting and not a row of the reel', res.event === null && res.items.filter((i) => i.state === 'event').length === 1 && res.broken === 0 && res.waiting === 0 && FD.feedPage(res, PX, {}, NOW).postcards.length === 0, [res.event, res.items.map((i) => i.state)]);
+    await tell('o1', O, { title: 'Seed swap', start: FUT, where: 'Elm Street hall' });
+    res = await now();
+    ok('the owner\'s event is the constellation\'s: title, start, place and the number the answers name', res.event && res.event.title === 'Seed swap' && res.event.start === FUT && res.event.where === 'Elm Street hall' && res.event.at === FUT_MS && res.event.root === id.o1 && res.event.id === id.o1 && res.event.answers.length === 0, res.event);
+    let v = view(res);
+    ok('the card\'s fields are the kernel\'s: id (the root), title, startsAt, location, attendees, attendeeCount, maybeCount and myRsvp, and nothing else', eq(Object.keys(v), ['id', 'title', 'startsAt', 'location', 'attendees', 'attendeeCount', 'maybeCount', 'myRsvp']) && v.id === id.o1 && v.startsAt === FUT && v.location === 'Elm Street hall' && v.attendeeCount === 0 && v.maybeCount === 0 && v.myRsvp === null && eq(v.attendees, []), v);
+    // answers: any member, the latest of each person decides
+    await answer('r1', A, 'o1', 'going');
+    await answer('r2', C, 'o1', 'maybe');
+    await answer('r3', N, 'o1', 'not_going');
+    res = await now(A.did); v = view(res, A.did);
+    ok('answers count by person: A going, C maybe, N not going', v.attendeeCount === 1 && v.maybeCount === 1 && eq(v.attendees, [A.did]) && v.myRsvp === 'going', v);
+    await answer('r4', A, 'o1', 'not_going');
+    await answer('r5', C, 'o1', 'going');
+    res = await now(A.did); v = view(res, A.did);
+    ok('the latest answer of a person decides: A changed to not going, C to going', v.attendeeCount === 1 && v.maybeCount === 0 && eq(v.attendees, [C.did]) && v.myRsvp === 'not_going', v);
+    ok('the viewer\'s own answer is the one handed out as myRsvp, whoever looks (C going, N not going, B none)', view(res, C.did).myRsvp === 'going' && view(res, N.did).myRsvp === 'not_going' && view(res, B.did).myRsvp === null && view(res, 'did:keo:nobody').myRsvp === null && FD.eventView(res.event, undefined, NOW).myRsvp === null);
+    await answer('r6', O, 'o1', 'going'); await answer('r7', B, 'o1', 'going');
+    res = await now(); v = view(res);
+    ok('owners and admins answer like anybody; the count is the real one, oldest answer first', v.attendeeCount === 3 && eq(v.attendees, [C.did, O.did, B.did]) && v.myRsvp === 'going', v);
+    ok('nobody who is not going is handed out: not the maybe, not the not going', !JSON.stringify(v).includes(A.did) && !JSON.stringify(v).includes(N.did), v);
+    ok('the event and its answers are no row of the reel, no row of the chat and no count of broken or waiting posts', FD.feedPage(res, PX, {}, NOW).postcards.length === 0 && FD.chatPage(res, PX, {}).postcards.length === 0 && res.broken === 0 && res.waiting === 0 && FD.noteOf(res) === '', [res.broken, res.waiting, FD.noteOf(res)]);
+    ok('one card (cardOf) refuses an event and an answer in words that say it is not a postcard', /not a postcard/.test(FD.cardOf(res, PX, id.o1).error || '') && /not a postcard/.test(FD.cardOf(res, PX, id.r1).error || ''));
+    // an edit keeps the answers; the editor may be another owner or an admin
+    await tell('b1', B, { title: 'Seed swap (moved)', start: FUT2, where: 'Library', of: id.o1 });
+    res = await now(); v = view(res);
+    ok('an edit by an admin that names the event keeps the answers: new words and time, the same id, three still going', res.event.title === 'Seed swap (moved)' && res.event.start === FUT2 && res.event.at === Date.UTC(2099, 6, 2, 16, 30, 0) && res.event.root === id.o1 && res.event.id === id.b1 && v.id === id.o1 && v.attendeeCount === 3, [res.event, v]);
+    await tell('a2', A, { title: 'A MEMBER TRIES', start: FUT, of: id.o1 });
+    res = await now();
+    ok('an edit by a member is nobody\'s: the event is as it was', res.event.title === 'Seed swap (moved)' && res.event.id === id.b1, res.event);
+    // an entry with no "of", or a stale one, is a NEW event: the answers to the old one do not carry over
+    await tell('o2', O, { title: 'Bulb sale', start: FUT });
+    res = await now(); v = view(res);
+    ok('an entry that names nothing begins a new event: new id, no answers', res.event.title === 'Bulb sale' && res.event.root === id.o2 && v.id === id.o2 && v.attendeeCount === 0 && v.maybeCount === 0 && v.myRsvp === null && v.location === '', [res.event, v]);
+    await answer('r8', C, 'o1', 'going');
+    res = await now();
+    ok('an answer to the OLD event, sent after the new one began, counts for nothing', view(res).attendeeCount === 0 && res.event.answers.length === 0, res.event);
+    await tell('b2', B, { title: 'Late edit of the old one', start: FUT, of: id.o1 });
+    res = await now();
+    ok('an edit that names the OLD event is a new event, not an edit of the current one', res.event.title === 'Late edit of the old one' && res.event.root === id.b2 && res.event.answers.length === 0, res.event);
+    await tell('o3', O, { title: 'Bulb sale', start: FUT, of: id.b2 });
+    await answer('r9', A, 'b2', 'maybe');
+    res = await now(); v = view(res);
+    ok('and an answer to that event (named by its root, not by the entry that holds the words now) counts', v.id === id.b2 && v.maybeCount === 1 && res.event.title === 'Bulb sale', [res.event, v]);
+    // removal
+    await tell('a3', A, { none: true });
+    res = await now();
+    ok('a removal by a member takes nothing away', res.event && res.event.title === 'Bulb sale');
+    await tell('o4', O, { none: true });
+    res = await now();
+    ok('a removal by an owner takes the event away: null, and the feed answer says none', res.event === null && FD.feedPage(res, PX, {}, NOW).event === null);
+    await answer('r10', C, 'b2', 'going');
+    await tell('o5', O, { title: 'Back again', start: FUT, of: id.b2 });
+    res = await now();
+    ok('an entry that names the event that was removed starts a new one: the answers to the removed one do not come back', res.event.title === 'Back again' && res.event.root === id.o5 && res.event.answers.length === 0, res.event);
+    // by the role the host saw: an ordinary member made an owner later (the removal of somebody makes a key change due and the host then takes no post, so it comes last)
+    await tell('a4', A, { title: 'A MEMBER, LATE', start: FUT });
+    await take(h, O, 'owner-add', { did: A.did });
+    res = await now();
+    ok('a person made an owner afterwards does not bring an old event of theirs to life: it is the latest event entry and still not the event', res.event.title === 'Back again', res.event);
+    await tell('a5', A, { title: 'By a new owner', start: FUT, of: id.o5 });
+    res = await now();
+    ok('...and one they write once they are an owner counts (an edit of the event, so the same root)', res.event.title === 'By a new owner' && res.event.root === id.o5, res.event);
+    // people leave
+    await answer('r11', A, 'o5', 'going'); await answer('r12', C, 'o5', 'going'); await answer('r13', N, 'o5', 'maybe');
+    res = await now(); v = view(res);
+    ok('three answers to the event', v.attendeeCount === 2 && v.maybeCount === 1, v);
+    await take(h, O, 'member-remove', { did: C.did });
+    res = await now(); v = view(res);
+    ok('a person taken out of the constellation stops counting: their going is gone, the others stay', v.attendeeCount === 1 && eq(v.attendees, [A.did]) && v.maybeCount === 1, v);
+    // the rule on its own, with items made by hand
+    const EVN = (seq, role, ev, author) => ({ state: 'event', seq, id: 'e' + seq, role, author: author || 'did:o', event: ev });
+    const RS = (seq, event, what, author) => ({ state: 'rsvp', seq, id: 'a' + seq, author, rsvp: { event, what } });
+    const info = { members: { 'did:o': { role: 'owner', seq: 1 }, 'did:m': { role: 'member', seq: 2 }, 'did:n': { role: 'member', seq: 3 } } };
+    const ev = (t, o) => Object.assign({ title: t, start: FUT }, o || {});
+    ok('eventState: nothing at all, or only members\' events and other kinds, give no event', FD.eventState([], info, PX) === null && FD.eventState([EVN(1, 'member', ev('x'))], info, PX) === null && FD.eventState([EVN(1, undefined, ev('x')), EVN(2, 'Owner', ev('x'))], info, PX) === null && FD.eventState([Object.assign(EVN(1, 'owner', ev('x')), { state: 'about' })], info, PX) === null);
+    ok('eventState: the highest seq among owner and admin entries, whatever the order of the list', FD.eventState([EVN(5, 'owner', ev('five')), EVN(2, 'admin', ev('two')), EVN(9, 'member', ev('nine')), EVN(4, 'admin', ev('four'))], info, PX).title === 'five');
+    ok('eventState: an answer that came BEFORE the entry that began the event (a lower number) does not count, one after does', FD.eventState([EVN(5, 'owner', ev('x')), RS(3, 'e5', 'going', 'did:m'), RS(7, 'e5', 'going', 'did:n')], info, PX).answers.length === 1 && FD.eventState([EVN(5, 'owner', ev('x')), RS(3, 'e5', 'going', 'did:m'), RS(7, 'e5', 'going', 'did:n')], info, PX).answers[0].did === 'did:n');
+    ok('eventState: an answer by somebody who is not in the constellation is not counted', FD.eventState([EVN(1, 'owner', ev('x')), RS(2, 'e1', 'going', 'did:stranger')], info, PX).answers.length === 0);
+    ok('eventState: the latest answer of a person decides whatever the order of the list, and the answers come oldest first', (() => { const st = FD.eventState([RS(6, 'e1', 'maybe', 'did:m'), EVN(1, 'owner', ev('x')), RS(3, 'e1', 'going', 'did:m'), RS(4, 'e1', 'going', 'did:n')], info, PX); return eq(st.answers.map((a) => [a.did, a.what]), [['did:n', 'going'], ['did:m', 'maybe']]); })());
+    ok('eventState: an entry whose start is not a time is not an event (an earlier good one stays)', FD.eventState([EVN(1, 'owner', ev('good')), EVN(2, 'owner', ev('bad', { start: 'soon' }))], info, PX).title === 'good');
+    ok('eventState: an edit with no place leaves the place empty (it is a text, never missing)', FD.eventState([EVN(1, 'owner', ev('x', { where: 'here' })), EVN(2, 'owner', ev('x', { of: 'e1' }))], info, PX).where === '');
+    ok('eventState: a person called __proto__ or constructor is nobody', FD.eventState([EVN(1, 'owner', ev('x')), RS(2, 'e1', 'going', '__proto__'), RS(3, 'e1', 'going', 'constructor')], info, PX).answers.length === 0);
+    // when it is over
+    const st2 = FD.eventState([EVN(1, 'owner', ev('x'))], info, PX);
+    ok('eventView: an event is shown until its start and not after (the kernel\'s own host shows the next event whose start is not in the past)', FD.eventView(st2, 'did:m', FUT_MS - 1) !== null && FD.eventView(st2, 'did:m', FUT_MS) !== null && FD.eventView(st2, 'did:m', FUT_MS + 1) === null);
+    ok('eventView: nothing in, nothing out', FD.eventView(null, 'did:m', 0) === null && FD.eventView(undefined, 'did:m', 0) === null);
+    ok('eventView gives a copy: changing what was handed out changes nothing held', (() => { const a = FD.eventView(st2, 'did:m', 0); a.title = 'changed'; a.attendees.push('x'); return FD.eventView(st2, 'did:m', 0).title === 'x' && st2.title === 'x'; })());
+    ok('eventView hands out no more than four faces and counts every person going', (() => { const big = { root: 'r', title: 't', start: FUT, where: '', at: FUT_MS, answers: [1, 2, 3, 4, 5, 6].map((n) => ({ did: 'did:p' + n, what: 'going', seq: n })) }; const g = FD.eventView(big, 'did:p6', 0); return g.attendees.length === 4 && g.attendeeCount === 6 && g.myRsvp === 'going' && FD.MAX_FACES === 4; })());
+    // the answer is the shell's: no key, id of the constellation, or DID of anybody who is not going
+    ok('what the world is handed holds no key, no constellation id and no seal', !JSON.stringify(FD.feedPage(res, PX, {}, NOW)).includes(cx) && !/sealed|"key"/.test(JSON.stringify(FD.feedPage(res, PX, {}, NOW).event)));
+    ok('the feed page without a clock reads the real one: an event in 2099 is still shown', FD.feedPage(res, PX, {}).event !== null && FD.feedPage(res, PX, {}).event.title === 'By a new owner');
+    ok('a past event is not on the feed page: with a clock after it, the field is null', FD.feedPage(res, PX, {}, FUT_MS + 10 * 365 * 24 * HOUR).event === null);
+    // not in a plain constellation, not in a room: no member, and the posts are not looked for as events there
+    const rm = newHost('mill-room');
+    await take(rm, O, 'genesis', { name: 'mill-room', host: HOST, policy: { join: 'invite', sealed: true }, parent: 'mill' });
+    const rm1 = await ep.makeEpoch({ space: rm.cx, epoch: 1, prev: null, reason: 'create', history: false, recipients: sealTo([O.did]) });
+    await take(rm, O, 'epoch', rm1.body, { copies: rm1.copies });
+    await take(rm, O, 'post', await PX.sealEvent(rm1.key, { space: rm.cx, epoch: 1, author: O.did }, { title: 'in a cluster', start: FUT }));
+    const rres = await FD.gather({ reader: (await readHost(rm, 'mill-room')).reader, keys: { get: async (sp, n) => (n === 1 ? new Uint8Array(rm1.key) : null) }, post: PX, viewer: O.did });
+    ok('a cluster keeps no next event: its read has none and its feed page has no event member', rres.event === undefined && !('event' in FD.feedPage(rres, PX, {}, NOW)));
+    const pub = newHost('open-mill');
+    await take(pub, O, 'genesis', { name: 'open-mill', host: HOST, policy: { join: 'open' } });
+    const pres = await FD.gather({ reader: (await readHost(pub, 'open-mill')).reader, keys: {}, post: PX, viewer: O.did });
+    ok('a constellation that is not private has none either', pres.event === undefined && !('event' in FD.feedPage(pres, PX, {}, NOW)));
+    // a device that holds no key cannot tell: nothing is known and the posts wait
+    const nokey = await FD.gather({ reader: (await readHost(h, 'mill')).reader, keys: { get: async () => null }, post: PX, viewer: O.did });
+    ok('a device that holds no key knows of no event (it cannot tell which post is one) and says the posts wait', nokey.event === null && nokey.waiting > 10 && FD.noteOf(nokey).length > 0, [nokey.event, nokey.waiting]);
+  });
+
   console.log((failed ? 'FAILED' : 'ok') + ' ' + passed + ' passed, ' + failed + ' failed');
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error('the test stopped: ' + (e && e.stack)); process.exit(1); });

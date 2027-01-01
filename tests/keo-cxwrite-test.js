@@ -12,7 +12,7 @@
 const path = require('path');
 const sh = (f) => require(path.join(__dirname, '..', 'shell', f));
 const kd = sh('keo-did.js'), ep = sh('keo-epoch.js'), cs = sh('keo-cxstate.js'), cl = sh('keo-cxlog.js'), EK = sh('keo-epochkeys.js'), ready = sh('keo-cxready.js');
-const W = sh('keo-cxwrite.js'), V = sh('keo-cxview.js'), PX = sh('keo-cxpost.js');
+const W = sh('keo-cxwrite.js'), V = sh('keo-cxview.js'), PX = sh('keo-cxpost.js'), FD = sh('keo-cxfeed.js');
 const F = require('./cxlog-fixtures.js');
 const subtle = globalThis.crypto.subtle;
 let passed = 0, failed = 0;
@@ -77,7 +77,13 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
         list: { add: async (g) => { a.listed.push(g); } },
         changed: () => { a.changed++; },
         now: () => (a.clock === undefined ? Date.now() : a.clock),   // a test sets `clock` to move time without waiting
-        epoch: ep, ready, post: PX
+        epoch: ep, ready, post: PX,
+        // the next event as the feed's reader holds it (the page asks keoCxFeed.eventNow): the posts opened with the keys of THIS actor, read from the same reader d.read gives
+        eventNow: async (address) => {
+          const pa = V.parseAddress(address, rules), g = await d.read({ host: pa.host, name: pa.name });
+          const res = await FD.gather({ reader: g.reader, keys: { get: (s, e) => store.get(s, e) }, post: PX, viewer: (a.as || P).did });
+          return res.event === undefined ? null : res.event;
+        }
       };
       a.w = W.make(d);
       return a;
@@ -860,6 +866,192 @@ const rejected = async (p) => { try { await p; return null; } catch (e) { return
     ok('a clock turned back a long way does not hold the person for that long: the wait is at most a minute', !!back && back.code === 'slow-down' && back.retry <= 60000, back);
     const x = w.actor(X, { readers: { talk: readers.talk } });
     ok('a person who is not a member is refused as before, not as too fast', /Only a member/.test(await rejected(go(x, 0))));
+  });
+
+  await section('eventSet and rsvp: the next event of a private constellation (sealed by the shell, set only by an owner or an admin, answered by any member; the question is the caller\'s)', async () => {
+    const zero = (b) => !!b && b.length > 0 && b.every((x) => x === 0);
+    const ADDR = HOST + '/c/moot', FUT = '2099-06-01T18:00:00+00:00', FUT2 = '2099-07-02T09:30:00-07:00';
+    const confirmOf = (a) => async (what) => { a.asked.push(what); return a.answer; };
+    const w = world('moot'), o = w.actor(O), a = w.actor(A), c = w.actor(C);
+    await o.w.create({ name: 'moot', host: HOST, join: 'open', sealed: true });
+    await a.w.join({ address: ADDR });
+    await o.w.keychange({ address: ADDR });
+    await w.H.take(O, certs[O.did], 'member-add', { did: C.did, role: 'admin' });
+    await o.w.keychange({ address: ADDR });
+    await a.store.put(w.H.cx, 3, new Uint8Array(await o.store.get(w.H.cx, 3))); await c.store.put(w.H.cx, 3, new Uint8Array(await o.store.get(w.H.cx, 3)));     // the member steps forward from the key held; here the same bytes are simply put on both devices
+    const k3 = await o.store.get(w.H.cx, 3);
+    const lastBody = () => w.H.entries[w.H.entries.length - 1].msg.hello.body;
+    const openLast = (P) => PX.openAny(lastBody(), k3, { space: w.H.cx, author: P.did, epoch: 3 });
+    ok('(setup) three people hold the third key: an owner, a member and an admin', !!k3 && same(await a.store.get(w.H.cx, 3), k3) && same(await c.store.get(w.H.cx, 3), k3));
+    const n0 = o.sent.length;
+    o.gotBytes.length = 0;
+    const out = await o.w.eventSet({ address: ADDR, title: '  Seed   swap ', start: FUT, where: ' Elm Street  hall ', confirm: confirmOf(o) });
+    const ev = w.H.entries[w.H.entries.length - 1];
+    ok('one post event is sent, a sealed body and nothing else, for this constellation', eq(kinds(o).slice(n0), ['post']) && Object.keys(o.sent[n0].body).sort().join() === 'kind,sealed' && o.sent[n0].cx === w.H.cx && eq(ev.msg.hello.body, o.sent[n0].body));
+    ok('the answer is the address, the id and the number, and nothing else', eq(Object.keys(out).sort(), ['address', 'id', 'seq']) && out.address === ADDR && out.seq === w.H.entries.length && /^[A-Za-z0-9_-]{43}$/.test(out.id), out);
+    const op1 = await openLast(O);
+    ok('it opens, as the author, to an EVENT and not a card: the title and place with their white space tidied, the time as given, no edit named', eq(op1, { event: { title: 'Seed swap', start: FUT, where: 'Elm Street hall' } }) && op1.card === undefined, op1);
+    ok('...which is not a card: openPost refuses it', /event/.test(await rejected(PX.openPost(lastBody(), k3, { space: w.H.cx, author: O.did, epoch: 3 }))));
+    ok('the question was asked once, after the checks, with what will be kept and no answers to lose', o.asked.length === 1 && eq(o.asked[0], { address: ADDR, host: HOST, name: 'moot', remove: false, editing: false, title: 'Seed swap', start: FUT, where: 'Elm Street hall', answers: 0 }), o.asked);
+    ok('the key copy read was overwritten and nothing was kept', o.gotBytes.length === 2 && o.gotBytes.every(zero), [o.gotBytes.length]);
+    let r = await w.read();
+    ok('the real reader applies it, disputes nothing, and keeps the entry with the OWNER as the role its author had when the host took it', r.info().disputed.length === 0 && r.posts().length === 1 && r.posts()[0].role === 'owner' && r.posts()[0].author === O.did, r.posts());
+    ok('a place is optional: no place is a body with no place at all', await (async () => { await o.w.eventSet({ address: ADDR, title: 'Seed swap', start: FUT, where: '   ', of: out.id, confirm: confirmOf(o) }); return eq(await openLast(O), { event: { title: 'Seed swap', start: FUT, of: out.id } }); })());
+    // the member's answer, and then an edit that keeps it
+    o.asked.length = 0; a.asked.length = 0; a.gotBytes.length = 0;
+    const ans = await a.w.rsvp({ address: ADDR, event: out.id, what: 'going', confirm: confirmOf(a) });
+    ok('an answer is one post event, sealed; it opens, as the member, to { rsvp: { event, what } } naming the entry that BEGAN the event', eq(Object.keys(ans).sort(), ['address', 'id', 'seq', 'what']) && ans.what === 'going' && eq(await openLast(A), { rsvp: { event: out.id, what: 'going' } }));
+    ok('the question names the event as it is now (title, time, place) and the answer, once', a.asked.length === 1 && eq(a.asked[0], { address: ADDR, host: HOST, name: 'moot', what: 'going', title: 'Seed swap', start: FUT, where: '' }), a.asked);
+    ok('the key copy read for the answer was overwritten', a.gotBytes.length === 2 && a.gotBytes.every(zero), [a.gotBytes.length]);
+    const edit = await o.w.eventSet({ address: ADDR, title: 'Seed swap (moved)', start: FUT2, where: 'Library', of: out.id, confirm: confirmOf(o) });
+    ok('an edit names the entry that began the event and the question says it is an edit and how many answers stay with it', eq(await openLast(O), { event: { title: 'Seed swap (moved)', start: FUT2, where: 'Library', of: out.id } }) && o.asked[o.asked.length - 1].editing === true && o.asked[o.asked.length - 1].answers === 1, o.asked[o.asked.length - 1]);
+    r = await w.read();
+    const FDx = sh('keo-cxfeed.js');
+    const gathered = await FDx.gather({ reader: r, keys: { get: async (s, e) => o.store.get(s, e) }, post: PX, viewer: O.did });
+    ok('read back by the feed\'s reader: one event, the same root as the first entry, the new words, the member\'s answer kept', gathered.event.root === out.id && gathered.event.title === 'Seed swap (moved)' && gathered.event.answers.length === 1 && gathered.event.answers[0].what === 'going', gathered.event);
+
+    // every refusal before the question, in words
+    const sent0 = o.sent.length, asked0 = o.asked.length, keys0 = o.keyAsks || 0;
+    const bad = [
+      ['no title', { start: FUT }, /^Give a title\.$/], ['a title that is not text', { title: 5, start: FUT }, /^Give a title as text\.$/], ['a title of only spaces', { title: '   ', start: FUT }, /^Give a title\.$/],
+      ['81 characters of title', { title: 'x'.repeat(81), start: FUT }, /^A title is at most 80 characters, and this has 81\.$/], ['121 characters of place', { title: 'x', start: FUT, where: 'y'.repeat(121) }, /^A place is at most 120 characters, and this has 121\.$/],
+      ['a control character in the title', { title: 'a\u0000b', start: FUT }, /^That cannot be kept as a title\.$/], ['a place that is not text', { title: 'x', start: FUT, where: 7 }, /^Give a place as text\.$/],
+      ['no time', { title: 'x' }, /^Give the date and time of the event\.$/], ['a time that is not a time', { title: 'x', start: 'tomorrow' }, /^Give the date and time of the event\.$/], ['a time of a day that does not exist', { title: 'x', start: '2099-02-30T10:00:00+00:00' }, /^Give the date and time of the event\.$/],
+      ['a time that has passed', { title: 'x', start: '2001-01-01T10:00:00+00:00' }, /^That time has already passed\. Choose a time that is still to come\.$/],
+      ['an of that is not an id', { title: 'x', start: FUT, of: 'abc' }, /^That is not the id of an event\.$/], ['an of that is a number', { title: 'x', start: FUT, of: 4 }, /^That is not the id of an event\.$/],
+      ['a removal that is not yes or no', { remove: 'yes', of: out.id }, /^Taking the event away is yes or no\.$/], ['a removal with a title', { remove: true, of: out.id, title: 'x' }, /^Taking the event away takes no title, time or place\.$/],
+      ['a removal that names no event', { remove: true }, /^Say which event to take away\.$/], ['an address that is not one', { address: 'nowhere', title: 'x', start: FUT }, /./]
+    ];
+    for (const [what, args, re] of bad) { const m = await rejected(o.w.eventSet(Object.assign({ address: ADDR, confirm: confirmOf(o) }, args))); ok('refused in words before the question: ' + what, !!m && re.test(m), m); }
+    ok('nothing was sent, nothing asked and no key read for any of those', o.sent.length === sent0 && o.asked.length === asked0 && (o.keyAsks || 0) === keys0, [o.sent.length - sent0, o.asked.length - asked0, (o.keyAsks || 0) - keys0]);
+    ok('80 characters of title and 120 of place are taken (the edge is in)', await (async () => { await o.w.eventSet({ address: ADDR, title: 'x'.repeat(80), start: FUT, where: 'y'.repeat(120), of: out.id, confirm: confirmOf(o) }); return true; })());
+    ok('no question function is a refusal, nothing sent', await (async () => { const n = o.sent.length; const m = await rejected(o.w.eventSet({ address: ADDR, title: 'x', start: FUT, of: out.id })); return /^The next event is not changed without asking the person first\.$/.test(m) && o.sent.length === n; })());
+    o.answer = false;
+    const n1 = o.sent.length;
+    ok('a "no" sends nothing and says it was not confirmed', /^Not changed: it was not confirmed\.$/.test(await rejected(o.w.eventSet({ address: ADDR, title: 'no', start: FUT, of: out.id, confirm: confirmOf(o) }))) && o.sent.length === n1);
+    o.answer = true;
+
+    // what changed meanwhile: an edit of an event that is not the event any more, a new event while one stands
+    const n2 = o.sent.length, asked1 = o.asked.length;
+    const stale = await rejected(o.w.eventSet({ address: ADDR, title: 'x', start: FUT, of: 'A'.repeat(43), confirm: confirmOf(o) }));
+    ok('an edit that names an event that is not the next event is refused: it changed since the person opened it, before the question, nothing sent', /^The next event changed since you opened it\. Close this and open it again to see the new one\.$/.test(stale) && o.sent.length === n2 && o.asked.length === asked1, stale);
+    const twice = await rejected(o.w.eventSet({ address: ADDR, title: 'second', start: FUT, confirm: confirmOf(o) }));
+    ok('a NEW event while there is one is refused and names it, before the question, nothing sent', /^Somebody has already set the next event \(xxxxxxxx/.test(twice) && o.sent.length === n2 && o.asked.length === asked1, twice);
+    const ansBad = await rejected(a.w.rsvp({ address: ADDR, event: 'A'.repeat(43), what: 'going', confirm: confirmOf(a) }));
+    ok('an answer that names an event that is not the next event is refused the same way, nothing asked', /^The next event changed since you opened it\./.test(ansBad) && a.asked.length === 1, ansBad);
+
+    // who may write one: an owner or an admin, nobody else
+    const x = w.actor(X), mx = await rejected(x.w.eventSet({ address: ADDR, title: 'x', start: FUT, confirm: confirmOf(x) }));
+    ok('somebody who is not in the constellation is refused in words, nothing asked and nothing sent', /^Only a member of tinylil\.world\/c\/moot may change its next event\.$/.test(mx) && x.asked.length === 0 && x.sent.length === 0, mx);
+    const sa = a.sent.length, ma = await rejected(a.w.eventSet({ address: ADDR, title: 'mine', start: FUT, of: out.id, confirm: confirmOf(a) }));
+    ok('an ordinary member is refused in words that name the address, before the question, nothing sent', /^Only an owner or an admin of tinylil\.world\/c\/moot may change its next event\.$/.test(ma) && a.asked.length === 1 && a.sent.length === sa, ma);
+    const before = c.sent.length;
+    const outC = await c.w.eventSet({ address: ADDR, title: 'An admin edits', start: FUT, of: out.id, confirm: confirmOf(c) });
+    ok('an ADMIN may: one post event, that opens as the admin\'s', kinds(c).slice(before).join() === 'post' && !!outC.id && eq(await openLast(C), { event: { title: 'An admin edits', start: FUT, of: out.id } }));
+    r = await w.read();
+    ok('the reader keeps the admin\'s entry with the role ADMIN', r.info().disputed.length === 0 && r.posts().filter((p) => p.role === 'admin').length === 1, r.posts().map((p) => p.role));
+
+    // taking the event away
+    const nr = o.sent.length;
+    await o.w.eventSet({ address: ADDR, remove: true, of: out.id, confirm: confirmOf(o) });
+    ok('taking it away sends one post that opens to { event: { none: true } }, and the question says so and names the words it was', eq(await openLast(O), { event: { none: true } }) && o.sent.length === nr + 1 && o.asked[o.asked.length - 1].remove === true && o.asked[o.asked.length - 1].title === 'An admin edits' && o.asked[o.asked.length - 1].answers === 1, o.asked[o.asked.length - 1]);
+    const again = await rejected(o.w.eventSet({ address: ADDR, remove: true, of: out.id, confirm: confirmOf(o) }));
+    ok('taking away an event that is already gone is refused as a change since the person opened it', /changed since you opened it/.test(again), again);
+    const out2 = await o.w.eventSet({ address: ADDR, title: 'A new one', start: FUT, confirm: confirmOf(o) });
+    ok('a new event can be set once the old one is gone', eq(await openLast(O), { event: { title: 'A new one', start: FUT } }) && !!out2.id);
+    // an event whose time has come is over: nothing can be changed or answered, and a new one can be set
+    o.clock = Date.UTC(2100, 0, 1);
+    const over = await rejected(o.w.eventSet({ address: ADDR, title: 'late', start: '2101-01-01T10:00:00+00:00', of: out2.id, confirm: confirmOf(o) }));
+    ok('an event whose time has passed is over: an edit of it is refused', /changed since you opened it/.test(over), over);
+    const out3 = await o.w.eventSet({ address: ADDR, title: 'The next one', start: '2101-01-01T10:00:00+00:00', confirm: confirmOf(o) });
+    ok('...and a new one can then be set', !!out3.id);
+    a.clock = Date.UTC(2102, 0, 2);
+    const qOver = a.asked.length, sOver = a.sent.length;
+    ok('...and an answer to an event that is over is refused, in words, before the question', /^There is no next event to answer\.$/.test(await rejected(a.w.rsvp({ address: ADDR, event: out3.id, what: 'going', confirm: confirmOf(a) }))) && a.asked.length === qOver && a.sent.length === sOver);
+    o.clock = undefined; a.clock = undefined;
+
+    // a cluster, a constellation that is not private, a missing key, a key due
+    const cw = world('sub'), co = cw.actor(O);
+    await cw.H.take(O, certs[O.did], 'genesis', { name: 'sub', host: HOST, policy: { join: 'open', sealed: true }, parent: 'moot', room: { voice: true } });
+    const mc = await rejected(co.w.eventSet({ address: HOST + '/c/sub', title: 'x', start: FUT, confirm: confirmOf(co) }));
+    ok('a cluster is refused in words, before the question, nothing sent', /^sub is a cluster\. The next event belongs to a private constellation, not to a cluster in it\.$/.test(mc) && co.asked.length === 0 && co.sent.length === 0, mc);
+    ok('and cannot be answered either', /^sub is a cluster\./.test(await rejected(co.w.rsvp({ address: HOST + '/c/sub', event: 'A'.repeat(43), what: 'going', confirm: confirmOf(co) }))) && co.asked.length === 0);
+    const pw = world('plain'), po = pw.actor(O);
+    await po.w.create({ name: 'plain', host: HOST, join: 'open' });
+    const pn = pw.H.entries.length, pk = po.keyAsks || 0;
+    const mp = await rejected(po.w.eventSet({ address: HOST + '/c/plain', title: 'x', start: FUT, confirm: confirmOf(po) }));
+    ok('a constellation that is not private is refused in words, nothing asked, nothing added to the host\'s log, no key asked of the store', /^The next event is only kept in a private constellation for now\. plain is not private\.$/.test(mp) && po.asked.length === 0 && pw.H.entries.length === pn && (po.keyAsks || 0) === pk, mp);
+    ok('...and cannot be answered', /^The next event is only kept in a private constellation for now\. plain is not private\.$/.test(await rejected(po.w.rsvp({ address: HOST + '/c/plain', event: 'A'.repeat(43), what: 'going', confirm: confirmOf(po) }))) && po.asked.length === 0);
+    const fresh = w.actor(O), mf = await rejected(fresh.w.eventSet({ address: ADDR, title: 'x', start: FUT, confirm: confirmOf(fresh) }));
+    ok('an owner whose device does not hold the current key is told to open the waiting keys first, nothing asked, nothing sent', /does not hold the group's current key/.test(mf) && fresh.asked.length === 0 && fresh.sent.length === 0, mf);
+    const dw = world('due'), dO = dw.actor(O), dA = dw.actor(A);
+    await dO.w.create({ name: 'due', host: HOST, join: 'open', sealed: true });
+    await dA.w.join({ address: HOST + '/c/due' });
+    const md = await rejected(dO.w.eventSet({ address: HOST + '/c/due', title: 'x', start: FUT, confirm: confirmOf(dO) }));
+    ok('with a key change due nothing can be kept, and the words say the key must be renewed first', /must be renewed/.test(md) && /Give the key from the Constellations window/.test(md) && dO.asked.length === 0, md);
+    const mdA = await rejected(dA.w.rsvp({ address: HOST + '/c/due', event: 'A'.repeat(43), what: 'going', confirm: confirmOf(dA) }));
+    ok('...and a member who may not make the key is told an owner or an admin has to', /must be renewed before anybody can answer/.test(mdA) && /An owner or an admin has to do that first/.test(mdA) && dA.asked.length === 0, mdA);
+
+    // an answer: what is refused and what is not counted
+    const sa2 = a.sent.length, qa = a.asked.length;
+    const abad = [['an answer that is not one', { what: 'yes' }, /^That is not an answer this device can send\.$/], ['the old word for not going', { what: 'declined' }, /^That is not an answer this device can send\.$/], ['no event', { event: undefined }, /^That is not the id of an event\.$/],
+      ['an event that is not an id', { event: 'abc' }, /^That is not the id of an event\.$/]];
+    for (const [what, args, re] of abad) { const m = await rejected(a.w.rsvp(Object.assign({ address: ADDR, event: out3.id, what: 'maybe', confirm: confirmOf(a) }, args))); ok('refused in words before the question: ' + what, !!m && re.test(m), m); }
+    ok('no question function is a refusal, nothing sent', /^An answer is not sent without asking the person first\.$/.test(await rejected(a.w.rsvp({ address: ADDR, event: out3.id, what: 'maybe' }))) && a.sent.length === sa2 && a.asked.length === qa);
+    const sx = x.sent.length, mxa = await rejected(x.w.rsvp({ address: ADDR, event: out3.id, what: 'going', confirm: confirmOf(x) }));
+    ok('somebody who is not in the constellation may not answer, in words that say how to get in, nothing asked, nothing sent', /^Only a member of tinylil\.world\/c\/moot may answer its events\. Join it first, or ask an owner or an admin to add you\.$/.test(mxa) && x.asked.length === 0 && x.sent.length === sx, mxa);
+    a.answer = false;
+    ok('a "no" sends nothing', /^Not sent: it was not confirmed\.$/.test(await rejected(a.w.rsvp({ address: ADDR, event: out3.id, what: 'maybe', confirm: confirmOf(a) }))) && a.sent.length === sa2);
+    a.answer = true;
+    for (const what of ['maybe', 'not_going']) { await a.w.rsvp({ address: ADDR, event: out3.id, what, confirm: confirmOf(a) }); ok('the answer ' + what + ' is sent and opens as itself', eq(await openLast(A), { rsvp: { event: out3.id, what } })); }
+    const an = await FDx.gather({ reader: await w.read(), keys: { get: async (s, e) => o.store.get(s, e) }, post: PX, viewer: A.did });
+    ok('the latest answer of the member is the one that stands: not going', an.event && an.event.answers.length === 1 && an.event.answers[0].what === 'not_going', an.event);
+  });
+
+  await section('rsvp: how fast one person may answer (10 in a minute, 100 in a day, per person and constellation)', async () => {
+    const ADDR = HOST + '/c/beat', FUT = '2099-06-01T18:00:00+00:00';
+    const confirmOf = (a) => async (what) => { a.asked.push(what); return a.answer; };
+    const w = world('beat'), o = w.actor(O);
+    await o.w.create({ name: 'beat', host: HOST, join: 'open', sealed: true });
+    const ev = await o.w.eventSet({ address: ADDR, title: 'Tempo', start: FUT, confirm: confirmOf(o) });
+    const k1 = await o.store.get(w.H.cx, 1);
+    const readers = { beat: await w.read() };
+    const fast = async (P) => { const f = w.actor(P, { readers }); await f.store.put(w.H.cx, 1, new Uint8Array(k1)); return f; };
+    const T0 = 1750000000000, SEC = 1000, MIN_ = 60 * SEC, HR = 60 * MIN_, DAY = 24 * HR;
+    const go = (a, i) => a.w.rsvp({ address: ADDR, event: ev.id, what: ['going', 'maybe', 'not_going'][i % 3], confirm: confirmOf(a) });
+    const slow = async (p) => { try { await p; return null; } catch (e) { return { message: e && e.message, code: e && e.code, retry: e && e.retryAfterMs }; } };
+    const burst = async (a, n, at) => { let refused = 0; for (let i = 0; i < n; i++) { if (at) a.clock = at(i); if (await slow(go(a, i))) refused++; } return refused; };
+    const fo = await fast(O);
+    fo.clock = T0;
+    ok('ten answers in one instant are all sent, each asked about', (await burst(fo, 10)) === 0 && fo.sent.length === 10 && fo.asked.length === 10, [fo.sent.length, fo.asked.length]);
+    const asks0 = fo.keyAsks, sent0 = fo.sent.length, q0 = fo.asked.length;
+    const t11 = await slow(go(fo, 10));
+    ok('the eleventh is refused in words that say how long to wait, with a code and the wait in milliseconds', !!t11 && /^You are answering faster than this device sends\. Wait about 60 seconds and try again\.$/.test(t11.message) && t11.code === 'slow-down' && t11.retry === 60000, t11);
+    ok('the refusal comes before the question and before any key is read: nothing sent, nothing asked, no key copy read', fo.sent.length === sent0 && fo.asked.length === q0 && fo.keyAsks === asks0, [fo.sent.length, fo.asked.length, fo.keyAsks, asks0]);
+    fo.clock = T0 + 60000;
+    ok('at exactly a minute the first ten have run out and the next one is sent', (await burst(fo, 1)) === 0 && fo.sent.length === sent0 + 1);
+    // what is not sent is not counted
+    const fn = await fast(O);
+    fn.clock = T0 + 2 * HR;
+    fn.answer = false;
+    let refusedN = 0; for (let i = 0; i < 25; i++) if (await slow(go(fn, i))) refusedN++;
+    fn.answer = true;
+    ok('twenty-five answers turned down at the question use up no places: the next ten are all sent', refusedN === 25 && (await burst(fn, 10)) === 0 && fn.sent.length === 10, [refusedN, fn.sent.length]);
+    // the day
+    const fd = await fast(O);
+    ok('a hundred answers, one every 61 seconds (never ten in a minute), are all sent', (await burst(fd, 100, (i) => T0 + 6 * HR + i * 61 * SEC)) === 0 && fd.sent.length === 100, fd.sent.length);
+    fd.clock = T0 + 6 * HR + 100 * 61 * SEC;
+    const d101 = await slow(go(fd, 100));
+    ok('the hundred-and-first inside a day is refused with the day\'s sentence and a wait that is hours', !!d101 && /^You have sent 100 answers in tinylil\.world\/c\/beat in the last day, which is as many as this device sends\. The next one can go in about \d+ hours\.$/.test(d101.message) && d101.code === 'slow-down' && d101.retry > 15 * HR, d101);
+    fd.clock = T0 + 6 * HR + DAY;
+    ok('a day after the first of them it goes through', (await burst(fd, 1)) === 0);
+    // answers and reactions are counted apart: after ten answers a person may still send twelve reactions in the same instant (the event is itself a post that can be starred)
+    const fr = await fast(O);
+    fr.clock = T0 + 8 * DAY;
+    await burst(fr, 10);
+    let reactRefused = 0; for (let i = 0; i < 12; i++) if (await slow(fr.w.react({ address: ADDR, post: ev.id, what: 'star', on: i % 2 === 0, confirm: confirmOf(fr) }))) reactRefused++;
+    ok('the limit of answers is its own: ten answers and then twelve reactions in one instant are all sent', reactRefused === 0 && fr.sent.length === 22, [reactRefused, fr.sent.length]);
+    ok('...and the thirteenth reaction is then refused by the reactions\' own limit', (await slow(fr.w.react({ address: ADDR, post: ev.id, what: 'star', on: true, confirm: confirmOf(fr) })))?.code === 'slow-down');
   });
 
   await section('what the file does not do', async () => {

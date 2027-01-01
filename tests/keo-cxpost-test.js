@@ -609,6 +609,115 @@ const ctx = (epoch, author, space) => ({ space: space || SP, epoch, author: auth
     ok('the body of a description of the most words and lines passes the host\'s own size check for a sealed post', !ep.bodyError((await P.sealAbout(k, c, { text: 'x'.repeat(P.ABOUT_MAX_CHARS) })).sealed, P.MAX_POST_BYTES));
   });
 
+  // ================================================================ the next event and an answer to it
+  // Two more sealed kinds: { v: 1, kind: 'event', title, start, where?, of? } (or nothing but v and kind, which takes the event away) and { v: 1, kind: 'rsvp', event, what }.
+  await section('the next event and an answer to it', async () => {
+    const k = key32(), c = ctx(2, DID_A);
+    const sealRaw = async (bytes) => ({ kind: 'sealed', sealed: await ep.sealBody(k, c, bytes) });
+    const sealJson = (o) => sealRaw(enc.encode(typeof o === 'string' ? o : JSON.stringify(o)));
+    const EV = { title: 'Seed swap', start: '2027-03-06T11:00:00-08:00', where: 'Elm Street hall' };
+    ok('the limits: 80 characters of title, 120 of place, and the three answers named as the hosted events name them', P.EVENT_TITLE_MAX === 80 && P.EVENT_WHERE_MAX === 120 && JSON.stringify(P.ANSWERS) === '["going","maybe","not_going"]');
+    ok('ANSWERS is a copy: adding to it does not make a fourth answer taken', await (async () => { const mine = P.ANSWERS; mine.push('perhaps'); try { await P.sealRsvp(k, c, { event: evId(7), what: 'perhaps' }); return false; } catch (e) { return e.code === 'input'; } finally { mine.pop(); } })());
+    // the start time
+    ok('the start is a calendar time with its own offset, as the event window writes it: seen as milliseconds since 1970', P.eventStartMs('2027-03-06T11:00:00-08:00') === Date.UTC(2027, 2, 6, 19, 0, 0) && P.eventStartMs('2027-03-06T19:00:00+00:00') === Date.UTC(2027, 2, 6, 19, 0, 0) && P.eventStartMs('2027-03-07T00:30:00+05:30') === Date.UTC(2027, 2, 6, 19, 0, 0));
+    for (const t of ['2027-02-30T11:00:00-08:00', '2027-13-01T11:00:00-08:00', '2027-03-06T24:00:00-08:00', '2027-03-06T11:60:00-08:00', '2027-03-06T11:00:00Z', '2027-03-06T11:00:00', '2027-03-06T11:00-08:00', '2027-03-06T11:00:30-08:00', '2027-03-06T11:00:00-15:00', '2027-03-06T11:00:00+14:30',
+      '2027-03-06T11:00:00+05:10', '1999-12-31T11:00:00-08:00', '3000-01-01T11:00:00-08:00', ' 2027-03-06T11:00:00-08:00', '2027-03-06T11:00:00-08:00 ', '2027-03-06 11:00:00-08:00', '', 5, null, undefined, {}, '2027-03-06T11:00:00-8:00']) ok('the start ' + JSON.stringify(t) + ' is not a time this kind takes', P.eventStartMs(t) === null);
+    ok('a leap day is a day and the 29th of a common February is not', P.eventStartMs('2028-02-29T10:00:00+00:00') !== null && P.eventStartMs('2027-02-29T10:00:00+00:00') === null);
+    ok('the edges of the offsets are taken: +14:00 and -12:00 and +05:45', P.eventStartMs('2027-03-06T11:00:00+14:00') !== null && P.eventStartMs('2027-03-06T11:00:00-12:00') !== null && P.eventStartMs('2027-03-06T11:00:00+05:45') !== null);
+    // sealing and opening
+    const body = await P.sealEvent(k, c, EV);
+    const got = await P.openAny(body, k, c);
+    ok('an event is sealed and opens as an event and nothing else: { event: { title, start, where } }, with no card', JSON.stringify(got) === JSON.stringify({ event: EV }), got);
+    ok('...and the sealed body shows none of it in the clear', body.kind === 'sealed' && Object.keys(body).sort().join() === 'kind,sealed' && !JSON.stringify(body).includes('Seed') && !JSON.stringify(body).includes('event') && !JSON.stringify(body).includes('2027'));
+    ok('...and openPost, which gives cards only, refuses it with the code card and a sentence that says event', (await code(() => P.openPost(body, k, c))) === 'card' && /event/.test(await msg(() => P.openPost(body, k, c))));
+    const noPlace = await P.openAny(await P.sealEvent(k, c, { title: 'Seed swap', start: EV.start }), k, c);
+    ok('a place is optional: with none the event opens with no place member at all', JSON.stringify(noPlace) === JSON.stringify({ event: { title: 'Seed swap', start: EV.start } }), noPlace);
+    const ROOT = evId(7);
+    const edited = await P.openAny(await P.sealEvent(k, c, { title: 'Seed swap', start: EV.start, of: ROOT }), k, c);
+    ok('an edit names the entry that began the event, and it is carried as written', edited.event.of === ROOT, edited);
+    const none = await P.openAny(await P.sealEvent(k, c, { none: true }), k, c);
+    ok('an event with nothing in it opens to { event: { none: true } }: that is how an event is taken away', JSON.stringify(none) === JSON.stringify({ event: { none: true } }), none);
+    const raw = await ep.openBody(body.sealed, k, c), rawNone = await ep.openBody((await P.sealEvent(k, c, { none: true })).sealed, k, c);
+    ok('the plaintext sealed is exactly { v, kind, title, start, where } in that order', Buffer.from(raw).toString('utf8') === '{"v":1,"kind":"event","title":"Seed swap","start":"2027-03-06T11:00:00-08:00","where":"Elm Street hall"}', Buffer.from(raw).toString('utf8'));
+    ok('...and a removal is exactly { v, kind }', Buffer.from(rawNone).toString('utf8') === '{"v":1,"kind":"event"}', Buffer.from(rawNone).toString('utf8'));
+    ok('a card, a line of chat, a description, an announcement and a reaction still open as themselves beside it', (await P.openAny(await P.sealPost(k, c, card('hi')), k, c)).card.kind === 'postcard' && (await P.openAny(await P.sealChat(k, c, { text: 'hi' }), k, c)).chat.text === 'hi' &&
+      (await P.openAny(await P.sealAbout(k, c, { text: 'hi' }), k, c)).about.text === 'hi' && (await P.openAny(await P.sealSignal(k, c, 'ended'), k, c)).signal === 'ended' && (await P.openAny(await P.sealReaction(k, c, { post: evId(9), what: 'star', on: true }), k, c)).reaction.what === 'star');
+    // the edges of the words
+    for (const [t, w] of [['x'.repeat(P.EVENT_TITLE_MAX), 'y'.repeat(P.EVENT_WHERE_MAX)], ['\u00e9'.repeat(P.EVENT_TITLE_MAX), '\u00fc'.repeat(P.EVENT_WHERE_MAX)], ['a', 'b']]) {
+      const r = (await P.openAny(await P.sealEvent(k, c, { title: t, start: EV.start, where: w }), k, c)).event;
+      ok('title and place at the edge of the limits (' + t.length + ', ' + w.length + ' characters) are sealed and open', r.title === t && r.where === w);
+    }
+    const bad = [['no title', { start: EV.start }], ['an empty title', { title: '', start: EV.start }], ['a title over the limit', { title: 'x'.repeat(81), start: EV.start }], ['a title that is a number', { title: 4, start: EV.start }], ['a title with a space in front', { title: ' x', start: EV.start }],
+      ['a title with a space behind', { title: 'x ', start: EV.start }], ['a title with a line break', { title: 'a\nb', start: EV.start }], ['a title with a tab', { title: 'a\tb', start: EV.start }], ['a title with a control character', { title: 'a\u0000b', start: EV.start }],
+      ['a title with a lone surrogate half', { title: 'a\uD800b', start: EV.start }], ['a title with a line separator', { title: 'a\u2028b', start: EV.start }], ['no start', { title: 'x' }], ['a start that is not a time', { title: 'x', start: 'tomorrow' }], ['a start at a day that does not exist', { title: 'x', start: '2027-02-30T11:00:00-08:00' }],
+      ['a place over the limit', { title: 'x', start: EV.start, where: 'y'.repeat(121) }], ['a place with a line break', { title: 'x', start: EV.start, where: 'a\nb' }], ['a place that is a number', { title: 'x', start: EV.start, where: 4 }], ['a place that is empty (the sender leaves it out)', { title: 'x', start: EV.start, where: '' }],
+      ['an edit naming something that is not an id', { title: 'x', start: EV.start, of: 'abc' }], ['an edit naming a number', { title: 'x', start: EV.start, of: 5 }], ['a member that is not listed', { title: 'x', start: EV.start, doc: {} }], ['a removal with a title', { none: true, title: 'x' }],
+      ['a removal with a false flag', { none: false }], ['nothing', undefined], ['text', 'hello'], ['an array', []], ['null', null]];
+    for (const [name, e] of bad) ok('an event with ' + name + ' is refused before sealing, with the code input', (await code(() => P.sealEvent(k, c, e))) === 'input');
+    ok('eventOf gives exactly the listed members, in order, and refuses a member that is not listed (nothing rides along)', JSON.stringify(P.eventOf({ where: 'w', start: EV.start, title: 'x' })) === JSON.stringify({ v: 1, kind: 'event', title: 'x', start: EV.start, where: 'w' }) && P.eventOf({ title: 'x', start: EV.start, doc: {} }) === null && P.eventOf({ title: 'x', start: EV.start, v: 9 }) === null);
+    ok('a sender that hands in null for the place or for what it edits is read as leaving them out, and the sealed body has no null', (() => { const o = P.eventOf({ title: 'x', start: EV.start, where: null, of: null }); return JSON.stringify(o) === JSON.stringify({ v: 1, kind: 'event', title: 'x', start: EV.start }); })());
+    ok('...but a body that carries a null place or a null edit is not an event when it is opened', (await code(async () => P.openAny(await sealJson({ v: 1, kind: 'event', title: 'x', start: EV.start, where: null }), k, c))) === 'card' && (await code(async () => P.openAny(await sealJson({ v: 1, kind: 'event', title: 'x', start: EV.start, of: null }), k, c))) === 'card');
+    ok('the author is in the sealed header: it does not open as another author, in another group or under another key', (await code(async () => P.openAny(body, k, ctx(2, DID_B)))) === 'damaged' &&
+      (await code(async () => P.openAny(body, k, ctx(2, DID_A, evId(5))))) === 'damaged' && (await code(async () => P.openAny(body, key32(), c))) === 'damaged');
+    // what is NOT exactly an event falls through to the card rules and is refused as not a card
+    const good = { v: 1, kind: 'event', title: 'x', start: EV.start };
+    for (const [name, o] of [['an extra member', Object.assign({}, good, { doc: 1 })], ['a version that is not 1', Object.assign({}, good, { v: 2 })], ['a kind that is made up', Object.assign({}, good, { kind: 'party' })], ['a missing version', { kind: 'event', title: 'x', start: EV.start }],
+      ['a title that is a number', Object.assign({}, good, { title: 4 })], ['a title over the limit', Object.assign({}, good, { title: 'x'.repeat(81) })], ['a start that is a number', Object.assign({}, good, { start: 5 })], ['a start in the Z form', Object.assign({}, good, { start: '2027-03-06T11:00:00Z' })],
+      ['a title and no start', { v: 1, kind: 'event', title: 'x' }], ['a start and no title', { v: 1, kind: 'event', start: EV.start }], ['a place that is empty', Object.assign({}, good, { where: '' })], ['an of that is not an id', Object.assign({}, good, { of: 'nope' })],
+      ['a removal with a member', { v: 1, kind: 'event', where: 'x' }], ['an array', ['event']], ['a text', '"event"'], ['a __proto__ member', '{"v":1,"kind":"event","title":"x","start":"2027-03-06T11:00:00-08:00","__proto__":{"x":1}}']]) {
+      const r = await code(async () => P.openAny(await sealJson(o), k, c));
+      ok(name + ' is not an event: it is refused as not a card', r === 'card', r);
+    }
+    ok('a bare { v: 1, kind: "event" } is a removal and opens as one', JSON.stringify((await P.openAny(await sealJson({ v: 1, kind: 'event' }), k, c)).event) === '{"none":true}');
+    ok('an event that opens is a copy rebuilt field by field: title, start, where', JSON.stringify(Object.keys((await P.openAny(await sealJson(Object.assign({}, good, { where: 'w' })), k, c)).event)) === '["title","start","where"]');
+    const pl = hand.openBody((await P.sealEvent(k, c, EV)).sealed, k, SP, DID_A);
+    ok('the hand-written implementation of the written format opens it to the same JSON', Buffer.from(pl).toString('utf8') === Buffer.from(raw).toString('utf8'), Buffer.from(pl).toString('utf8'));
+    const hb = { kind: 'sealed', sealed: hand.sealBody(k, SP, 2, DID_B, enc.encode('{"v":1,"kind":"event","title":"by hand","start":"2027-03-06T11:00:00-08:00"}'), crypto.getRandomValues(new Uint8Array(16))) };
+    ok('and the library opens an event the hand-written implementation sealed, as the author it was sealed for', JSON.stringify(await P.openAny(hb, k, ctx(2, DID_B))) === JSON.stringify({ event: { title: 'by hand', start: '2027-03-06T11:00:00-08:00' } }));
+    ok('the body of an event of the most words passes the host\'s own size check for a sealed post', !ep.bodyError((await P.sealEvent(k, c, { title: 'x'.repeat(80), start: EV.start, where: 'y'.repeat(120), of: ROOT })).sealed, P.MAX_POST_BYTES));
+    // the bytes
+    {
+      const real = ep.sealBody; let seen = null;
+      ep.sealBody = async (...a) => { seen = a[2]; return real(...a); };
+      try { await P.sealEvent(k, c, EV); } finally { ep.sealBody = real; }
+      ok('the bytes handed to the sealing are overwritten when sealEvent returns', seen instanceof Uint8Array && seen.length > 20 && seen.every((b) => b === 0));
+      let tried = null; ep.sealBody = async (a, b, bytes) => { tried = bytes; throw new Error('boom'); };
+      try { await P.sealEvent(k, c, EV); } catch (e) { /* the sealing failed, as asked */ } finally { ep.sealBody = real; }
+      ok('and when the sealing fails', tried instanceof Uint8Array && tried.length > 20 && tried.every((b) => b === 0));
+      const realOpen = ep.openBody; let opened = null;
+      ep.openBody = async (...a) => { opened = await realOpen(...a); return opened; };
+      try { await P.openAny(body, k, c); } finally { ep.openBody = realOpen; }
+      ok('the bytes opened from an event are overwritten after they are read', opened instanceof Uint8Array && opened.length > 20 && opened.every((b) => b === 0));
+    }
+    // an answer
+    const rs = await P.sealRsvp(k, c, { event: ROOT, what: 'maybe' });
+    const rg = await P.openAny(rs, k, c);
+    ok('an answer is sealed and opens as an answer and nothing else: { rsvp: { event, what } }', JSON.stringify(rg) === JSON.stringify({ rsvp: { event: ROOT, what: 'maybe' } }), rg);
+    ok('...and the sealed body shows none of it in the clear', Object.keys(rs).sort().join() === 'kind,sealed' && !JSON.stringify(rs).includes('maybe') && !JSON.stringify(rs).includes('rsvp'));
+    ok('...and openPost refuses it with the code card and a sentence that says answer', (await code(() => P.openPost(rs, k, c))) === 'card' && /answer/.test(await msg(() => P.openPost(rs, k, c))));
+    for (const w of P.ANSWERS) ok('the answer ' + w + ' is sealed and opens', (await P.openAny(await P.sealRsvp(k, c, { event: ROOT, what: w }), k, c)).rsvp.what === w);
+    for (const [name, r] of [['an answer that is not one of the three', { event: ROOT, what: 'yes' }], ['going in capitals', { event: ROOT, what: 'Going' }], ['the kernel\'s old word for not going', { event: ROOT, what: 'declined' }], ['not-going with a hyphen', { event: ROOT, what: 'not-going' }],
+      ['no answer', { event: ROOT }], ['no event', { what: 'going' }], ['an event that is not an id', { event: 'abc', what: 'going' }], ['an event that is a number', { event: 4, what: 'going' }], ['an extra member', { event: ROOT, what: 'going', note: 'x' }],
+      ['an answer that is a boolean', { event: ROOT, what: true }], ['nothing', undefined], ['text', 'going'], ['an array', []], ['null', null]]) ok('an answer with ' + name + ' is refused before sealing, with the code input', (await code(() => P.sealRsvp(k, c, r))) === 'input');
+    ok('rsvpOf gives exactly three members and no others', JSON.stringify(P.rsvpOf({ event: ROOT, what: 'going' })) === JSON.stringify({ v: 1, kind: 'rsvp', event: ROOT, what: 'going' }) && P.rsvpOf({ event: ROOT, what: 'going', x: 1 }) === null);
+    const rraw = await ep.openBody(rs.sealed, k, c);
+    ok('the plaintext sealed is exactly { v, kind, event, what } in that order', Buffer.from(rraw).toString('utf8') === '{"v":1,"kind":"rsvp","event":"' + ROOT + '","what":"maybe"}', Buffer.from(rraw).toString('utf8'));
+    for (const [name, o] of [['an extra member', { v: 1, kind: 'rsvp', event: ROOT, what: 'going', x: 1 }], ['a version that is not 1', { v: 2, kind: 'rsvp', event: ROOT, what: 'going' }], ['an answer that is made up', { v: 1, kind: 'rsvp', event: ROOT, what: 'perhaps' }],
+      ['an event that is not an id', { v: 1, kind: 'rsvp', event: 'x', what: 'going' }], ['no event', { v: 1, kind: 'rsvp', what: 'going' }], ['no answer', { v: 1, kind: 'rsvp', event: ROOT }], ['another kind (an event)', { v: 1, kind: 'event', event: ROOT, what: 'going' }], ['another kind (a card)', { v: 1, kind: 'postcard', event: ROOT, what: 'going' }], ['no kind', { v: 1, event: ROOT, what: 'going' }], ['a __proto__ member', '{"v":1,"kind":"rsvp","event":"' + ROOT + '","what":"going","__proto__":{"x":1}}']]) {
+      const r = await code(async () => P.openAny(await sealJson(o), k, c));
+      ok(name + ' is not an answer: it is refused as not a card', r === 'card', r);
+    }
+    const rpl = hand.openBody((await P.sealRsvp(k, c, { event: ROOT, what: 'going' })).sealed, k, SP, DID_A);
+    ok('the hand-written implementation opens an answer to the same JSON', Buffer.from(rpl).toString('utf8') === '{"v":1,"kind":"rsvp","event":"' + ROOT + '","what":"going"}', Buffer.from(rpl).toString('utf8'));
+    ok('the author is in the sealed header of an answer too', (await code(async () => P.openAny(rs, k, ctx(2, DID_B)))) === 'damaged');
+    {
+      const real = ep.sealBody; let seen = null;
+      ep.sealBody = async (...a) => { seen = a[2]; return real(...a); };
+      try { await P.sealRsvp(k, c, { event: ROOT, what: 'going' }); } finally { ep.sealBody = real; }
+      ok('the bytes handed to the sealing of an answer are overwritten', seen instanceof Uint8Array && seen.length > 20 && seen.every((b) => b === 0));
+    }
+  });
+
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   if (failed) process.exitCode = 1;
 })().catch((e) => { console.error('test stopped on an error: ' + (e && e.stack)); process.exit(1); });

@@ -161,7 +161,50 @@
     return out.join(' ');
   }
 
-  var logic = { parseAddress: parseAddress, rowFor: rowFor, rowsFrom: rowsFrom, noticeFrom: noticeFrom, summaryOf: summaryOf, roomOpenText: roomOpenText, LABELS: LABELS };
+  // THE NEXT EVENT (ops cx.eventset and cx.rsvp). The time of an event is written the way the kernel's event card writes it, in the event's OWN offset and never converted to this
+  // device's zone: "Sat, Mar 6, 2027 at 11 AM -08" (the minutes only when there are some, the offset's minutes only when they are not 00, "Sept" for September, which the card keeps at four
+  // letters). A text that is not a time is given back as it is. Used only to word the shell's questions; the card in the lounge has its own copy of the same rule.
+  var EV_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], EV_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sept', 'Oct', 'Nov', 'Dec'];
+  function eventWhen(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/.exec(typeof iso === 'string' ? iso : '');
+    if (!m) return typeof iso === 'string' ? iso : '';
+    var year = +m[1], month = +m[2], day = +m[3], hour = +m[4], minute = +m[5];
+    var weekday = EV_DAYS[new Date(Date.UTC(year, month - 1, day)).getUTCDay()];
+    var time = (hour % 12 || 12) + (minute ? ':' + (minute < 10 ? '0' : '') + minute : '') + ' ' + (hour >= 12 ? 'PM' : 'AM');
+    var off = '', om = m[7] && m[7] !== 'Z' ? /^([+-])(\d{2}):?(\d{2})$/.exec(m[7]) : null;
+    if (om) off = ' ' + om[1] + om[2] + (om[3] !== '00' ? ':' + om[3] : '');
+    return weekday + ', ' + EV_MONTHS[month - 1] + ' ' + day + ', ' + year + ' at ' + time + off;
+  }
+  var EV_PASSKEY = 'Your passkey is asked at most once (twice if your identity has quantum-safe keys), to vouch for this device to that host.';
+  var EV_ANSWERS = { going: 'Going', maybe: 'Maybe', not_going: 'Can\'t go' };
+  // The question before an owner or an admin sets, changes or takes away the next event. `who` = { name, host } as the address parsed; `w` is what keo-cxwrite.js eventSet hands its
+  // confirm: { remove, editing, title, start, where, answers } (the words as they will be kept, or those of the event being taken away). The sentences say what is kept and who can read
+  // it, what the host sees (that a post was made, when and how long it is) and what happens to the answers; a person who joins later without the earlier key does not see it.
+  function eventSetText(who, w) {
+    var out = ['Your webputer asked for this. If you did not just press ' + (w.remove ? 'Remove event' : 'Save') + ', press Cancel.'];
+    var shown = '"' + w.title + '"' + (w.remove ? '' : ', ' + eventWhen(w.start) + (w.where ? ', at "' + w.where + '"' : ''));
+    var n = Number.isInteger(w.answers) ? w.answers : 0;
+    if (w.remove) {
+      out.push('keo takes away the next event of ' + who.name + ', ' + shown + '.');
+      out.push(n > 0 ? (n === 1 ? 'The one answer to it stops showing.' : 'The ' + n + ' answers to it stop showing.') : 'Nobody had answered it.');
+      out.push('The note that does it is sealed with the key only the members of ' + who.name + ' hold, and the host ' + who.host + ' sees that you posted, when, and how long it is.');
+    } else {
+      out.push('keo sets the next event of ' + who.name + ' to: ' + shown + '.');
+      out.push('It is sealed with the key only the members of ' + who.name + ' hold, so they read it in the lounge\'s info panel, and the host ' + who.host + ' sees that you posted, when, and how long it is, and not what it says.');
+      out.push(w.editing ? (n > 0 ? (n === 1 ? 'The one answer already given stays with it.' : 'The ' + n + ' answers already given stay with it.') : 'Nobody has answered it yet.') : 'It starts with no answers.');
+      out.push('Anybody who joins later without being given the earlier key will not see it.');
+    }
+    out.push(EV_PASSKEY);
+    return out.join(' ');
+  }
+  // The question before a member's answer is sent for the first time in a constellation in this sign-in (the op asks once, as for a reaction). `w` = { what, title, start, where }.
+  function eventAnswerText(who, w) {
+    return 'Your webputer asked for this. If you did not just press Going, Maybe or Can\'t go, press Cancel. You are answering "' + w.title + '" (' + eventWhen(w.start) + ') with: ' + (EV_ANSWERS[w.what] || '?') + '. ' +
+      'keo seals your answer with the key only the members of ' + who.name + ' hold and sends it to the host ' + who.host + '. The other members will see how you answered; the host sees only that you posted, when, and how long it is. ' +
+      'If you allow it, pressing another answer later replaces this one, and you will not be asked again for ' + who.name + ' until you sign out. ' + EV_PASSKEY;
+  }
+
+  var logic = { parseAddress: parseAddress, rowFor: rowFor, rowsFrom: rowsFrom, noticeFrom: noticeFrom, summaryOf: summaryOf, roomOpenText: roomOpenText, eventWhen: eventWhen, eventSetText: eventSetText, eventAnswerText: eventAnswerText, LABELS: LABELS };
   if (node) { module.exports = logic; return; }
   root.keoCxViewLogic = logic;
 

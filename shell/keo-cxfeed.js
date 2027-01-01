@@ -119,11 +119,55 @@
     return best ? best.about.text : '';
   }
 
+  // THE NEXT EVENT of a private constellation and the answers to it, from what was opened (keo-cxpost.js: the kinds 'event' and 'rsvp'). The host cannot tell either from a card, so every
+  // rule is the reader's, applied to the posts in the order the log took them:
+  //   - an event entry counts only if its author was an owner or an admin when the host took it (`role`, as for a description); the LATEST such entry decides, and an entry with nothing in it
+  //     but v and kind (`none`) takes the event away;
+  //   - an entry that names, in `of`, the entry that began the CURRENT event is an edit of it: the event keeps its identity (`root`), so the answers stay. Any other entry, including one
+  //     whose `of` names an event that is not the current one any more, begins a new event with a new root, and the answers to the old one no longer show;
+  //   - an answer counts when it names the current root in `event`, came after the root, and its author is IN the constellation now (a person who left, or was taken off, stops counting);
+  //     the latest answer of each person decides.
+  // Only what this device could open is here, so a post under a key it does not hold is not seen (`noteOf` says how many wait). -> null (no event), or { root (the id of the entry that
+  // began it: what an answer and an edit name), id (of the entry that holds the words now), title, start, where ('' for none), at (the start in ms), answers: [{ did, what, seq }] oldest first }.
+  function eventState(items, info, P) {
+    var sorted = items.slice().sort(function (a, b) { return a.seq - b.seq; }), cur = null;
+    sorted.forEach(function (it) {
+      if (it.state !== 'event' || !it.event || !(it.role === 'owner' || it.role === 'admin')) return;
+      var e = it.event;
+      if (e.none === true) { cur = null; return; }
+      var at = P.eventStartMs(e.start);
+      if (at === null) return;
+      var edit = cur !== null && typeof e.of === 'string' && e.of === cur.root;
+      cur = { root: edit ? cur.root : it.id, rootSeq: edit ? cur.rootSeq : it.seq, id: it.id, title: e.title, start: e.start, where: e.where === undefined ? '' : e.where, at: at };
+    });
+    if (cur === null) return null;
+    var members = (info && info.members) || {}, latest = Object.create(null);
+    sorted.forEach(function (it) {
+      if (it.state !== 'rsvp' || !it.rsvp || it.rsvp.event !== cur.root || it.seq <= cur.rootSeq) return;
+      if (!Object.prototype.hasOwnProperty.call(members, it.author)) return;
+      latest[it.author] = { did: it.author, what: it.rsvp.what, seq: it.seq };
+    });
+    var answers = Object.keys(latest).map(function (d) { return latest[d]; }).sort(function (a, b) { return a.seq - b.seq; });
+    return { root: cur.root, id: cur.id, title: cur.title, start: cur.start, where: cur.where, at: cur.at, answers: answers };
+  }
+  // What the world is handed of the event, in the shape the kernel's event card draws (EditEventDialog and ConstellationLounge _renderEventCard: id, title, startsAt, location, attendees
+  // (the people going, at most MAX_FACES of them: a card draws four), attendeeCount, maybeCount, myRsvp): null when there is none or its time has begun (the kernel's own host shows only an event
+  // whose start is not in the past), else the object. `id` is the root, which is what an answer and an edit must name. The DIDs of the people going ARE handed out, for their pictures (the
+  // members list gives them as well); nobody's "can't go" is, only that this person's own answer is. `now` is the caller's clock.
+  var MAX_FACES = 4;
+  function eventView(state, viewer, now) {
+    if (!state || !(state.at >= now)) return null;
+    var going = state.answers.filter(function (a) { return a.what === 'going'; }), mine = null;
+    state.answers.forEach(function (a) { if (typeof viewer === 'string' && a.did === viewer) mine = a.what; });
+    return { id: state.root, title: state.title, startsAt: state.start, location: state.where, attendees: going.slice(0, MAX_FACES).map(function (a) { return a.did; }), attendeeCount: going.length,
+      maybeCount: state.answers.filter(function (a) { return a.what === 'maybe'; }).length, myRsvp: mine };
+  }
+
   // Opens every post the reader holds. o: { reader, keys: { get(space, epoch) -> a key (a Uint8Array to overwrite) or null }, post: keo-cxpost.js }.
   // -> { name, sealed, items, dropped, waiting, broken, texts? }, and for a constellation that is not private (sealed false) the items are its cards in the clear, every one
   //    state 'open' or 'broken' (never 'wait': there is no key to wait for), epoch null, and `texts` is how many plain text posts there are (not cards: not shown)
-  //    items    every post the reader holds, oldest first: { id, seq, author, at (ms), epoch, state: 'open' | 'chat' | 'signal' | 'reaction' | 'about' | 'wait' | 'broken', card? (state open; or chat: the card a chat window DRAWS the line from, never a postcard), signal? ('started' |
-//             'ended', state signal: a call announcement, see callsOf), reaction? ({ post, what, on }, state reaction: see reactionsOf), about? ({ text }) and role? (the author's role when the host took it), state about: see aboutText), why? (the others) }
+  //    items    every post the reader holds, oldest first: { id, seq, author, at (ms), epoch, state: 'open' | 'chat' | 'signal' | 'reaction' | 'about' | 'event' | 'rsvp' | 'wait' | 'broken', card? (state open; or chat: the card a chat window DRAWS the line from, never a postcard), signal? ('started' |
+//             'ended', state signal: a call announcement, see callsOf), reaction? ({ post, what, on }, state reaction: see reactionsOf), about? ({ text }), event? ({ none } | { title, start, where?, of? }, state event: see eventState), rsvp? ({ event, what }, state rsvp) and role? (the author's role when the host took it), why? (the others) }
   //    viewer   the DID the reading is for (or undefined): what `mine` in a post's reactions is worked out for
   //    waiting  how many are under a key this device does not hold; broken how many are held but do not open to a card; dropped how many older ones the reader let go
   async function gather(o) {
@@ -157,6 +201,8 @@
               else if (got.reaction) { it.reaction = got.reaction; it.state = 'reaction'; }
               else if (got.chat) { it.chat = got.chat; it.card = P.chatCard(got.chat); it.state = 'chat'; }
               else if (got.about) { it.about = got.about; it.role = p.role; it.state = 'about'; }
+              else if (got.event) { it.event = got.event; it.role = p.role; it.state = 'event'; }
+              else if (got.rsvp) { it.rsvp = got.rsvp; it.state = 'rsvp'; }
               else { it.card = got.card; it.state = 'open'; }
             }
             catch (err) {
@@ -171,7 +217,8 @@
     for (i = 0; i < posts.length; i++) items.push(opened[posts[i].id]);
     // a private constellation that is not a room says what it says about itself; a room has its look (roomView) and the other kinds have no such text
     if (space.isPrivate && !space.room) space.about = aboutText(items);
-    return { name: info.name, sealed: true, items: items, dropped: reader.postsDropped, waiting: waiting, broken: broken, space: space, roster: rosterOf(info), viewer: o.viewer, creator: typeof info.createdBy === 'string' ? info.createdBy : null };
+    var nextEvent = space.isPrivate && !space.room ? eventState(items, info, P) : undefined;
+    return { name: info.name, sealed: true, items: items, dropped: reader.postsDropped, waiting: waiting, broken: broken, space: space, roster: rosterOf(info), viewer: o.viewer, creator: typeof info.createdBy === 'string' ? info.createdBy : null, event: nextEvent };
   }
 
   // A ROOM's settings and look, as they stand in its log (keo-cxroom.js; the reader keeps the latest `room-set` unopened, keo-cxlog.js `lookEntry`). o: { reader, keys:
@@ -309,14 +356,18 @@
   function badId(id) { return typeof id !== 'string' || !ID_RE.test(id); }
 
   // A page of the feed: the posts that answer nothing readable here, newest first. a: { limit?, cursor? } (the cursor is what the last page gave).
-  // -> { postcards: [{ objId, replies, envelope }], cursor (null when no more), text, space } or { error }
-  function feedPage(res, P, a) {
+  // -> { postcards: [{ objId, replies, envelope }], cursor (null when no more), text, space, event? } or { error }
+  //   event  the next event of a private constellation (eventView: null for none, the card's fields for one that has not begun); the field is LEFT OUT where this reader cannot tell
+  //          (a plain constellation, a room), so a screen can tell a shell that keeps events from one that does not. `now` is the clock, for a test to hold still.
+  function feedPage(res, P, a, now) {
     a = a || {};
     var cur = cursorOf(a.cursor), limit = limitOf(a.limit);
     if (!cur.ok) return { error: BAD_CURSOR };
     var th = threads(res), rx = reactionsOf(res), list = th.top.filter(function (it) { return cur.at === null || it.seq < cur.at; });
     var page = list.slice(0, limit);
-    return { postcards: page.map(function (it) { return rowOf(it, th, res, P, rx); }), cursor: list.length > page.length ? String(page[page.length - 1].seq) : null, text: noteOf(res), space: Object.assign({}, res.space) };
+    var out = { postcards: page.map(function (it) { return rowOf(it, th, res, P, rx); }), cursor: list.length > page.length ? String(page[page.length - 1].seq) : null, text: noteOf(res), space: Object.assign({}, res.space) };
+    if (res.event !== undefined) out.event = eventView(res.event, res.viewer, typeof now === 'number' ? now : Date.now());
+    return out;
   }
   // A ROOM'S CHAT: every post that is readable as a card OR as a line of chat, replies too, in the order the log numbered them (oldest first): the newest `limit` of those that come
   // before `cursor`. This is the only reader that gives a line of chat (a postcard's feed, one card and a card's replies never do: see threads).
@@ -379,7 +430,7 @@
     return page;
   }
 
-  var logic = { aboutText: aboutText, rosterOf: rosterOf, membersPage: membersPage, roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, chatPage: chatPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, callsOf: callsOf, reactionsOf: reactionsOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, MAX_OWNERS: MAX_OWNERS, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE, CHAT_PAGE: CHAT_PAGE, CHAT_MAX: CHAT_MAX };
+  var logic = { eventState: eventState, eventView: eventView, MAX_FACES: MAX_FACES, aboutText: aboutText, rosterOf: rosterOf, membersPage: membersPage, roomView: roomView, gather: gather, threads: threads, feedPage: feedPage, chatPage: chatPage, cardOf: cardOf, repliesPage: repliesPage, noteOf: noteOf, callsOf: callsOf, reactionsOf: reactionsOf, authorsOf: authorsOf, nameEnvelopes: nameEnvelopes, MAX_OWNERS: MAX_OWNERS, WORDS: WORDS, DEFAULT_PAGE: DEFAULT_PAGE, MAX_PAGE: MAX_PAGE, CHAT_PAGE: CHAT_PAGE, CHAT_MAX: CHAT_MAX };
   if (node) { module.exports = logic; return; }
   root.keoCxFeedLogic = logic;
 
@@ -499,6 +550,9 @@
     forget: forget,
     // a: { address, limit?, cursor? }. The first page (no cursor) is a read of the host at most every FRESH_MS; the next ones come from what that read found.
     feed: function (a) { a = a || {}; return load(a.address, a.cursor == null ? FRESH_MS : KEEP_MS).then(function (res) { return feedAnswer(res, a, feedPage(res, root.keoCxPost, a)); }); },
+    // THE NEXT EVENT as this reader holds it, read afresh (no memory): null for none, else { root, id, title, start, where, at, answers: [{ did, what, seq }] }, past or not. For the shell's
+    // own code only (keo-cxwrite.js eventSet and rsvp name the event by its `root`); NOT reached from the world: the DIDs and the time belong to the shell. a: { address }
+    eventNow: function (a) { a = a || {}; return load(a.address, 0).then(function (res) { return res.event === undefined ? null : res.event; }); },
     // a room's chat, flat and oldest first (chatPage above). The first page (no cursor) is a read of the host at most every FRESH_MS, like the feed's.
     chat: function (a) { a = a || {}; return load(a.address, a.cursor == null ? FRESH_MS : KEEP_MS).then(function (res) { return finish(res, a, chatPage(res, root.keoCxPost, a)); }); },
     card: function (a) { a = a || {}; return load(a.address, KEEP_MS).then(function (res) { return finish(res, a, cardOf(res, root.keoCxPost, a.id)); }); },
