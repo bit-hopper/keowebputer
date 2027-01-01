@@ -37,6 +37,38 @@ module("lively.identity.HomestarShelves")
                   "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces"];
     var GLYPHS = ["♈︎", "♉︎", "♊︎", "♋︎", "♌︎", "♍︎", "♎︎", "♏︎", "♐︎", "♑︎", "♒︎", "♓︎"];
 
+    // The Sky card's sign pills (HomestarUI.signChip, as the homestar's top draws them) start below the
+    // moon's block and flow onto more rows when the column is narrow; the card grows to hold them.
+    var SKY_SIGNS_Y = 122, SKY_SIGN_GAP = 8, SKY_SIGN_ROW_GAP = 6, SKY_BOTTOM = 14;
+
+    // The profile's sun, moon and rising signs that are set, each { kind, mark, str, idx }.
+    function skySigns(profile) {
+      return [["sun", "☉", profile.sunSign], ["moon", "☽", profile.moonSign], ["rising", "↑", profile.risingSign]]
+        .map(function (t) {
+          var i = SIGNS.indexOf(t[2]);
+          return i >= 0 ? { kind: t[0], mark: t[1], str: GLYPHS[i] + " " + SIGNS[i], idx: i } : null;
+        }).filter(Boolean);
+    }
+
+    // Where each pill goes when the rows may be maxW wide: [{ x, row }] in order, and the number of rows.
+    function flowSigns(signs, maxW) {
+      var x = 0, row = 0, places = [];
+      signs.forEach(function (s) {
+        var w = UI.signChipW(s.kind, s.mark, s.str);
+        if (x > 0 && x + w > maxW) { x = 0; row++; }
+        places.push({ x: x, row: row });
+        x += w + SKY_SIGN_GAP;
+      });
+      return { places: places, rows: signs.length ? row + 1 : 0 };
+    }
+
+    // The card's height for a card w wide: the usual one, or more when the pills need the room.
+    function skyHeight(signs, w) {
+      var rows = flowSigns(signs, w - 32).rows;
+      if (!rows) return SKY_H;
+      return Math.max(SKY_H, SKY_SIGNS_Y + rows * UI.SIGN_CHIP_H + (rows - 1) * SKY_SIGN_ROW_GAP + SKY_BOTTOM);
+    }
+
     // The moon as an SVG: a dark disc with the lit part drawn over it. The lit side
     // is the right when waxing and the left when waning. The terminator is an
     // ellipse arc whose half-width is |cos(2 pi f)| of the radius; it bulges toward
@@ -211,7 +243,8 @@ module("lively.identity.HomestarShelves")
       // new moon) and the profile's sun, moon and rising signs when it has them.
       // Computed in the browser; needs no server.
       sky: function (profile, now) {
-        return { h: SKY_H, build: function (x, y, w, h) {
+        var signs = skySigns(profile || {});
+        return { h: function (w) { return skyHeight(signs, w); }, build: function (x, y, w, h) {
           return lively.identity.HomestarShelves._skyPanel(x, y, w, h, profile || {}, now);
         } };
       },
@@ -237,13 +270,14 @@ module("lively.identity.HomestarShelves")
         box.addMorph(label(lively.rect(tx, 76, tw, 18), Math.round(mp.illumination * 100) + "% lit", { px: 12, color: MUTED }));
         box.addMorph(label(lively.rect(tx, 94, tw, 18), next, { px: 12, color: MUTED }));
 
-        var signs = [["☉", profile.sunSign], ["☽", profile.moonSign], ["↑", profile.risingSign]]
-          .map(function (pair) {
-            var i = SIGNS.indexOf(pair[1]);
-            return i >= 0 ? pair[0] + " " + GLYPHS[i] + " " + SIGNS[i] : null;
-          }).filter(Boolean);
+        var signs = skySigns(profile);
         if (signs.length) {
-          box.addMorph(label(lively.rect(16, 122, w - 32, 18), signs.join("   "), { px: 12, color: INK }));
+          var flow = flowSigns(signs, w - 32);
+          signs.forEach(function (s, k) {
+            var at = flow.places[k];
+            box.addMorph(UI.signChip(16 + at.x, SKY_SIGNS_Y + at.row * (UI.SIGN_CHIP_H + SKY_SIGN_ROW_GAP),
+              s.kind, s.mark, s.str, s.idx).morph);
+          });
         }
         return box;
       },

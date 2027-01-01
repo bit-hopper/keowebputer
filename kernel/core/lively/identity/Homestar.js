@@ -113,53 +113,6 @@ module("lively.identity.Homestar")
       return {morph: box, w: w, h: h};
     }
 
-    // The three signs are drawn as the page a host publishes draws them (keo-server lib/page.js,
-    // `.chip.sign`): a light grey pill with a hairline, the Sun, Moon or Rising mark in the page
-    // pink, and the sign itself in bold in the colour of its element. The signs run fire, earth,
-    // air, water round the zodiac, so the index modulo four picks the element; the four colours
-    // are ProfileCard's ELEMENT_RGB, copied (as MiniProfileCard does) so that this page does not
-    // load ProfileCard.js for a colour table.
-    var SIGN_ELEMENT_RGB = [[196, 56, 24], [38, 120, 66], [0, 118, 148], [95, 74, 196]];
-    var SIGN_CHIP_FILL = Color.rgb(247, 246, 249);
-    var SIGN_FONT = "'Atkinson Hyperlegible', Helvetica, Arial, sans-serif";   // the page's own font, for measuring
-    var signCanvas = null;
-
-    // Width in px of one line of text, measured, so that the pill hugs it as the published one does.
-    function signTextW(str, px, bold) {
-      signCanvas = signCanvas || document.createElement("canvas").getContext("2d");
-      signCanvas.font = (bold ? "bold " : "") + px + "px " + SIGN_FONT;
-      return signCanvas.measureText(str).width;
-    }
-
-    // kind: "sun" | "moon" | "rising"; mark: its glyph; idx: the sign's place in SIGNS.
-    // Returns the same { morph, w, h } as chip().
-    function signChip(x, y, kind, mark, idx) {
-      var h = 24, PAD_L = 9, PAD_R = 12, GAP = 6;
-      // A label's text starts 4 px to the right of its rectangle (the box's 1 px border and the text's own inset)
-      // and, at 12 px, its line sits 2 px above the box's middle (the 17 px mark sits 1.5 px below it). Both were
-      // measured against the published page's pills; the rectangles below cancel them so the ink lands where that
-      // page puts it.
-      var INSET_X = 4, Y12 = 3, Y17 = -0.5;
-      // The Sun's glyph is a small circled dot beside the moon and the arrow, so it is drawn larger.
-      var markPx = kind === "sun" ? 17 : 12;
-      var signStr = GLYPHS[idx] + " " + SIGNS[idx];
-      var markW = signTextW(mark, markPx, false), signW = signTextW(signStr, 12, true);
-      var w = PAD_L + markW + GAP + signW + PAD_R;
-      var box = new lively.morphic.Box(lively.rect(x, y, w, h));
-      box.applyStyle({ fill: SIGN_CHIP_FILL, borderRadius: h / 2, borderWidth: 1, borderColor: CARD_BORDER, clipMode: "hidden" });
-      noDrag(box);
-      // Each label clips to its own rectangle, so it is given the text's width plus the inset on both sides and a little over.
-      var SLACK = 2 * INSET_X + 2;
-      var markLabel = label(lively.rect(PAD_L - INSET_X, markPx === 17 ? Y17 : Y12, markW + SLACK, 24), mark, { px: markPx, color: PINK });
-      // The moon and the arrow are thin at this size; the published page thickens them with a stroke.
-      if (kind !== "sun") markLabel.renderContext().shapeNode.style.webkitTextStroke = "0.6px " + PINK.toString();
-      box.addMorph(markLabel);
-      var rgb = SIGN_ELEMENT_RGB[idx % 4];
-      box.addMorph(label(lively.rect(PAD_L - INSET_X + markW + GAP, Y12, signW + SLACK, 20), signStr,
-        { px: 12, bold: true, color: Color.rgb(rgb[0], rgb[1], rgb[2]) }));
-      return { morph: box, w: w, h: h };
-    }
-
     var getJSON = UI.getJSON;
 
     Object.subclass("lively.identity.HomestarController",
@@ -688,7 +641,7 @@ module("lively.identity.Homestar")
         if (st && st.label) items.push({ text: (st.emoji ? st.emoji + " " : "") + trunc(st.label, 16) });
         [["sun", "☉", p.sunSign], ["moon", "☽", p.moonSign], ["rising", "↑", p.risingSign]].forEach(function (t) {
           var i = SIGNS.indexOf(t[2]);
-          if (i >= 0) items.push({ sign: { kind: t[0], mark: t[1], idx: i } });
+          if (i >= 0) items.push({ sign: { kind: t[0], mark: t[1], str: GLYPHS[i] + " " + SIGNS[i], idx: i } });
         });
         (p.links || []).slice(0, 5).forEach(function (l) {
           var url = l && safeUrl(l.url);
@@ -702,7 +655,7 @@ module("lively.identity.Homestar")
 
         var cx = x, rowY = y;
         items.forEach(function (it) {
-          var c = it.sign ? signChip(cx, rowY, it.sign.kind, it.sign.mark, it.sign.idx)
+          var c = it.sign ? UI.signChip(cx, rowY, it.sign.kind, it.sign.mark, it.sign.str, it.sign.idx)
                           : chip(cx, rowY, it.text, { onClick: it.onClick });
           if (cx > x && cx + c.w > x + maxW) {
             cx = x; rowY += 30;

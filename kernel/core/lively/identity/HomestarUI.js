@@ -2,7 +2,8 @@
  * lively.identity.HomestarUI
  *
  * Morph-building helpers and colour tokens shared by the homestar page
- * (Homestar.js) and its postcard reel (PostcardReel.js). Plain functions on a
+ * (Homestar.js), its postcard reel (PostcardReel.js) and its shelves
+ * (HomestarShelves.js). Plain functions on a
  * namespace object, so callers can alias them without depending on a closure.
  */
 
@@ -16,7 +17,65 @@ module("lively.identity.HomestarUI")
     var INK = Color.rgb(42, 36, 56);
     var MUTED = Color.rgb(122, 115, 144);
 
+    // The three signs are drawn as the page a host publishes draws them (keo-server lib/page.js,
+    // `.chip.sign`): a light grey pill with a hairline, the Sun, Moon or Rising mark in the page
+    // pink, and the sign itself in bold in the colour of its element. The signs run fire, earth,
+    // air, water round the zodiac, so the sign's index modulo four picks the element; the four
+    // colours are ProfileCard's ELEMENT_RGB, copied (as MiniProfileCard does) so that the
+    // homestar does not load ProfileCard.js for a colour table.
+    var SIGN_ELEMENT_RGB = [[196, 56, 24], [38, 120, 66], [0, 118, 148], [95, 74, 196]];
+    var SIGN_CHIP_FILL = Color.rgb(247, 246, 249);
+    var SIGN_CHIP_H = 24, SIGN_PAD_L = 9, SIGN_PAD_R = 12, SIGN_GAP = 6;
+    var SIGN_FONT = "'Atkinson Hyperlegible', Helvetica, Arial, sans-serif";   // the page's own font, for measuring
+    var signCanvas = null;
+
+    // Width in px of one line of text, measured, so that the pill hugs it as the published one does.
+    function signTextW(str, px, bold) {
+      signCanvas = signCanvas || document.createElement("canvas").getContext("2d");
+      signCanvas.font = (bold ? "bold " : "") + px + "px " + SIGN_FONT;
+      return signCanvas.measureText(str).width;
+    }
+
+    // The Sun's glyph is a small circled dot beside the moon and the arrow, so it is drawn larger.
+    function signMarkPx(kind) { return kind === "sun" ? 17 : 12; }
+
+    // kind: "sun" | "moon" | "rising"; mark: its glyph; signStr: the sign's glyph, a space and its name.
+    function signChipW(kind, mark, signStr) {
+      return SIGN_PAD_L + signTextW(mark, signMarkPx(kind), false) + SIGN_GAP + signTextW(signStr, 12, true) + SIGN_PAD_R;
+    }
+
+    // Returns { morph, w, h }, the shape the homestar's other chips have. idx: the sign's place in the
+    // zodiac (0 Aries), for its element's colour.
+    function signChip(x, y, kind, mark, signStr, idx) {
+      var UI = lively.identity.HomestarUI;
+      // A label's text starts 4 px to the right of its rectangle (the box's 1 px border and the text's own inset)
+      // and, at 12 px, its line sits 2 px above the box's middle (the 17 px mark sits 1.5 px below it). Both were
+      // measured against the published page's pills; the rectangles below cancel them so the ink lands where that
+      // page puts it.
+      var INSET_X = 4, Y12 = 3, Y17 = -0.5;
+      var h = SIGN_CHIP_H, markPx = signMarkPx(kind);
+      var markW = signTextW(mark, markPx, false), signW = signTextW(signStr, 12, true);
+      var w = SIGN_PAD_L + markW + SIGN_GAP + signW + SIGN_PAD_R;
+      var box = new lively.morphic.Box(lively.rect(x, y, w, h));
+      box.applyStyle({ fill: SIGN_CHIP_FILL, borderRadius: h / 2, borderWidth: 1, borderColor: CARD_BORDER, clipMode: "hidden" });
+      UI.noDrag(box);
+      // Each label clips to its own rectangle, so it is given the text's width plus the inset on both sides and a little over.
+      var SLACK = 2 * INSET_X + 2;
+      var markLabel = UI.label(lively.rect(SIGN_PAD_L - INSET_X, markPx === 17 ? Y17 : Y12, markW + SLACK, 24), mark, { px: markPx, color: PINK });
+      // The moon and the arrow are thin at this size; the published page thickens them with a stroke.
+      if (kind !== "sun") markLabel.renderContext().shapeNode.style.webkitTextStroke = "0.6px " + PINK.toString();
+      box.addMorph(markLabel);
+      var rgb = SIGN_ELEMENT_RGB[idx % 4];
+      box.addMorph(UI.label(lively.rect(SIGN_PAD_L - INSET_X + markW + SIGN_GAP, Y12, signW + SLACK, 20), signStr,
+        { px: 12, bold: true, color: Color.rgb(rgb[0], rgb[1], rgb[2]) }));
+      return { morph: box, w: w, h: h };
+    }
+
     lively.identity.HomestarUI = {
+      signChip: signChip,
+      signChipW: signChipW,
+      SIGN_CHIP_H: SIGN_CHIP_H,
+
       PINK: PINK,
       PINK_SOFT: PINK_SOFT,
       PAGE_FILL: Color.rgb(250, 248, 252),
