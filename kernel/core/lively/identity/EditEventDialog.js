@@ -21,12 +21,12 @@
  * Open: lively.identity.EditEventDialog.open(name, event, onSaved)
  *   event: null (create mode) or { id, title, startsAt, location } (edit mode)
  *
- * LOCAL MODE (a private constellation read on this device, ConstellationLounge local mode; the same window, the same fields and the same calendar):
- *   lively.identity.EditEventDialog.openLocal({ address, name, event, onSaved })
+ * LOCAL MODE (a constellation read on this device, ConstellationLounge local mode; the same window, the same fields and the same calendar):
+ *   lively.identity.EditEventDialog.openLocal({ address, name, event, onSaved, isPrivate })
  *   Nothing here talks to a host. Save sends the event with LocalIdentity.cxEventSet (the shell's cx.eventset): the shell puts its own question to the person first and seals the event
  *   with the constellation's key; `event.id` is what an edit names, so the answers already given stay with it. Everything the shell refuses (a time that has passed, a person who is
  *   not an owner or an admin, an event that changed since it was opened, ...) comes back in words and is shown in an amber box inside the window, where the hosted window uses a
- *   browser alert. A blue note says the event is sealed. When editing, a Remove event button takes the event away (the same question). Typed words are kept when the calendar is
+ *   browser alert. A blue note says the event is sealed; for a constellation that is NOT private (`isPrivate: false`) an amber note says it is public instead. When editing, a Remove event button takes the event away (the same question). Typed words are kept when the calendar is
  *   pressed (the hosted window forgets them). `onSaved(result)` is called with the shell's answer when the change was sent (the window is closed by then).
  */
 
@@ -138,6 +138,7 @@ module("lively.identity.EditEventDialog")
         this._address = o.address;
         this._busy = false;
         this._note = "";
+        this._public = o.isPrivate === false;     // a constellation that is not private keeps the event in the clear: the window says so instead of "Sealed"
         this.load(o.name, o.event || null, o.onSaved);
       },
 
@@ -389,7 +390,9 @@ module("lively.identity.EditEventDialog")
           return b;
         }
         if (this._local) {
-          noteBox("Sealed. Only people in this constellation can read this event and who answered. The host sees that something changed, not what.",
+          if (this._public) noteBox("Public. Anybody who can reach this host can read this event and who answered, and it cannot be taken back: an older version stays in the log.",
+            Color.rgb(255, 244, 222), "#f0dcae", Color.rgb(138, 86, 10), "seal");
+          else noteBox("Sealed. Only people in this constellation can read this event and who answered. The host sees that something changed, not what.",
             Color.rgb(238, 245, 255), "#c9dcf7", Color.rgb(39, 74, 128), "seal");
           if (this._note) noteBox(this._note, Color.rgb(255, 244, 222), "#f0dcae", Color.rgb(138, 86, 10), "note");
         }

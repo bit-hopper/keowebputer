@@ -7,12 +7,12 @@
  * in words before the question, which this window shows above its buttons.
  *
  * One tab, About: a Description box of at most 300 characters and six lines, with a counter. What is written is SEALED with the constellation's key, which the window says in a
- * note under the box (the host sees that something changed, not what). Empty words take the description away. Not here yet: a picture, a banner, the people.
+ * note under the box (the host sees that something changed, not what). A constellation that is not private (`isPrivate: false`) keeps it in the clear, and the note says that in amber. Empty words take the description away. Not here yet: a picture, a banner, the people.
  *
  * Look: a morphic Window like ClusterSettingsDialog (Arial 12 px, a light body, a white title), its frame in the pink of the constellation settings window of a hosted
  * constellation.
  *
- * Opened with lively.identity.ConstellationAboutDialog.open({ address, name, text, onSaved }): `address` is the constellation's address as the shell knows it, `name` its name for
+ * Opened with lively.identity.ConstellationAboutDialog.open({ address, name, text, onSaved, isPrivate }): `address` is the constellation's address as the shell knows it, `name` its name for
  * the title, `text` the description it has now (what the box starts with), `onSaved(result)` is called with the shell's answer when the change was sent (the window is closed by
  * then; the answer is { address, id, seq }). A second call for the same constellation brings the window forward.
  *
@@ -276,17 +276,19 @@ module("lively.identity.ConstellationAboutDialog")
 
           y = this._drawDescription(content, y);
 
-          // that it is sealed, in a soft blue box
-          var sealWords = "Sealed. Only people in this constellation can read this. The host sees that something changed, not what.";
+          // that it is sealed, in a soft blue box; in a constellation that is not private, that it is public, in a soft amber one
+          var isPublic = this._o.isPrivate === false;
+          var sealWords = isPublic ? "Public. Anybody who can reach this host can read this, and it cannot be taken back: an older version stays in the log."
+            : "Sealed. Only people in this constellation can read this. The host sees that something changed, not what.";
           var sl = Math.max(1, Math.ceil(textWidth(sealWords, 12, false) * 1.06 / (INNER_W - 32)));
           var sh = sl * 18 + 16;
           var seal = noDrag(new lively.morphic.Box(lively.rect(PAD, y, INNER_W, sh)));
-          seal.setFill(Color.rgb(238, 245, 255));
+          seal.setFill(isPublic ? Color.rgb(255, 244, 222) : Color.rgb(238, 245, 255));
           seal.applyStyle({ borderWidth: 0, borderRadius: 10 });
           content.addMorph(seal);
-          seal.renderContext().shapeNode.style.boxShadow = "inset 0 0 0 1px #c9dcf7";
+          seal.renderContext().shapeNode.style.boxShadow = "inset 0 0 0 1px " + (isPublic ? "#f0dcae" : "#c9dcf7");
           seal.renderContext().shapeNode.setAttribute("data-about", "seal");
-          text(seal, sealWords, 16, 8, INNER_W - 32, { color: SEAL_INK });
+          text(seal, sealWords, 16, 8, INNER_W - 32, { color: isPublic ? WARN_INK : SEAL_INK });
           y += sh + ROW_GAP;
 
           // what the shell (or this window) said, in a soft amber box

@@ -2560,8 +2560,8 @@ module("lively.identity.ConstellationLounge")
     "quick info", {
       // Read on this device: the same banner, avatar and name as below, then only what is known here (the host named in the address, that the posts are
       // opened with the keys this device holds, and what the shell said could not be shown). The event card and the picture rows need a host's page and are not drawn.
-      // A PRIVATE constellation read through a shell that says what it says about itself (`space.about` is a string, even an empty one) gets the fuller panel of
-      // _renderPrivateInfoLocal; an older shell, or a public constellation, gets what follows.
+      // A constellation (private or not; a cluster has no such panel) read through a shell that says what it says about itself (`space.about` is a string, even an empty one) gets the
+      // fuller panel of _renderPrivateInfoLocal; an older shell gets what follows.
       _renderQuickInfoLocal: function () {
         var self = this;
         (this._quickInfoBox.submorphs || []).slice().forEach(function (m) { m.remove(); });
@@ -2592,7 +2592,7 @@ module("lively.identity.ConstellationLounge")
           return y + lines * 18 + (gap === undefined ? 8 : gap);   // a public constellation's panel has more lines under the name and keeps them close, so all of it fits
         }
         var y = avY + AVATAR + 10, sp = this._space;
-        if (sp && sp.isPrivate && typeof sp.about === "string") {
+        if (sp && typeof sp.about === "string") {
           this._renderPrivateInfoLocal(avX, avY, AVATAR, RING, BANNER_H);
           this._disableDragging(this._quickInfoBox);
           return;
@@ -2610,13 +2610,15 @@ module("lively.identity.ConstellationLounge")
         this._disableDragging(this._quickInfoBox);
       },
 
-      // The panel of a PRIVATE constellation read on this device (slice a of the quick info panel; the mock is research/constellation-panel in the keo repository): the pills
-      // (Map, then Wiki and Canvas dimmed, which have nothing behind them), under the name the host, how many people, when it began and by whom, then what the constellation
+      // The panel of a constellation read on this device (slice a of the quick info panel, for a private one; slice d draws it for one that is not private too; the mock is
+      // research/constellation-panel in the keo repository): the pills (Map, only in a private constellation because a postcard can carry a location only there, then Wiki and
+      // Canvas dimmed, which have nothing behind them), under the name the host, how many people, when it began and by whom, then what the constellation
       // says about itself (`space.about`, at most 300 characters and six lines), the next event as the hosted panel's own card (`event`, see _cleanEvent: a member answers Going, Maybe
       // or Can't go, an owner or an admin sets it), and for an owner or an admin (`space.manage`) the gear that opens its settings window. The shell gives the creator's name only
       // when the host gave one (`space.createdBy`: name@host); it is drawn pink, as plain text. Everything is placed the way the hosted panel places it (the pills right of the
       // widest of the title and the detail lines and clear of the card, the gear at the bottom right of what is visible before the members column), with the card's room kept out
-      // of the description's width. The description is wrapped here, line by line, so that the lines drawn are the lines
+      // of the description's width. In a constellation that is not private a person who is not a member can open the page: where anyone may join they get a green Join pill in the
+      // bottom right corner (where an owner's gear sits) and no sentence, and where it is joined by invitation, one grey line in the last row and no button. The description is wrapped here, line by line, so that the lines drawn are the lines
       // counted: when it does not fit under the details it ends in an ellipsis and its tooltip holds all of it.
       _renderPrivateInfoLocal: function (avX, avY, AVATAR, RING, BANNER_H) {
         var self = this, sp = this._space, box = this._quickInfoBox;
@@ -2638,7 +2640,7 @@ module("lively.identity.ConstellationLounge")
         var maxLineW = Math.max(60, rightLimit - avX);
         var titleStr = this._fitMemberLabel(ctx, "c/" + this._name, "", maxLineW, 17.3333, true), hostStr = this._host ? this._fitMemberLabel(ctx, "on " + this._host, "", maxLineW, 13.3333, false) : "";
         var members = typeof sp.members === "number" ? sp.members : 0;
-        var countStr = "private \u00b7 " + members + (members === 1 ? " member" : " members");
+        var countStr = (sp.isPrivate ? "private" : "public") + " \u00b7 " + members + (members === 1 ? " member" : " members");
         var createdStr = sp.created ? "Created " + this._formatDate(sp.created) : "";
         var byName = typeof sp.createdBy === "string" && sp.createdBy ? sp.createdBy : "";
         var byPrefix = byName && createdStr ? createdStr + " by " : "", NAME_MAX_W = Math.max(60, Math.min(260, maxLineW - (byPrefix ? measure(byPrefix, 10) : 0)));
@@ -2693,12 +2695,10 @@ module("lively.identity.ConstellationLounge")
         // the pills: right of the widest of the title and the detail lines, slid left (down to just clear the avatar) when the group would pass the right limit, and left out
         // one by one when they still would not fit (the hosted panel's rule, with no event card yet to clear)
         var pillY = BANNER_H + 8, PILL_SPACING = 10;
-        var pillSpecs = [
-          { label: "Map", tooltip: "Show the postcards that have a location on a map",
-            onClick: function () { self._openQuickInfoMap(); } },
-          { label: "Wiki", tooltip: "Wiki (coming soon)", dimmed: true },
-          { label: "Canvas", tooltip: "Canvas (coming soon)", dimmed: true },
-        ];
+        // (a postcard can carry a location only in a private constellation, so a public one has no map to show and no Map pill)
+        var pillSpecs = [];
+        if (sp.isPrivate) pillSpecs.push({ label: "Map", tooltip: "Show the postcards that have a location on a map", onClick: function () { self._openQuickInfoMap(); } });
+        pillSpecs.push({ label: "Wiki", tooltip: "Wiki (coming soon)", dimmed: true }, { label: "Canvas", tooltip: "Canvas (coming soon)", dimmed: true });
         var pillGroupW = PILL_SPACING * (pillSpecs.length - 1);
         pillSpecs.forEach(function (spec) { pillGroupW += qiPillWidth(QI_PILL_TEXT_W[spec.label]); });
         var pillMinX = avX + AVATAR + RING + 16;
@@ -2729,18 +2729,44 @@ module("lively.identity.ConstellationLounge")
         // card will be
         var GEAR_CLEARANCE = 8, MAX_DESC_LINES = 6, DESC_LINE_H = 18, NOTE_H = 24;
         // the sentence about an answer that was not sent (the card's buttons) comes first, then what a press on Map said, then what the shell could not show
-        var about = sp.about || "", note = this._eventNote || (mapNoteInSlot ? this._mapNote : this._localNote) || "", bottom = h - GEAR_CLEARANCE - (note ? NOTE_H : 0);
+        var about = sp.about || "", note = this._eventNote || (mapNoteInSlot ? this._mapNote : this._localNote) || "";
+        // A person who is not a member of a constellation that is not private (slice d): where anyone may join, the green Join pill in the bottom right corner, and what the shell said
+        // about a Join that did not happen in red on the last row; where it is joined by invitation, one grey line on the last row and no button. These two lines are what the person
+        // needs to read, so they take the row before the shell's other notes (a count of plain text posts that are not shown).
+        var JOIN_W = 96, JOIN_H = 30, visitor = !sp.isPrivate && !sp.member, joinDrawn = visitor && sp.join === "open", joinLeft = rightLimit - JOIN_W;
+        var noteRgb = [150, 95, 10], noteWhole = false;
+        if (visitor) {
+          if (!joinDrawn) { note = "You are not a member, so you cannot post here. This constellation is joined by invitation: ask an owner or an admin to add you."; noteRgb = GREY; noteWhole = true; }
+          else if (this._joinNote) { note = this._joinNote; noteRgb = [176, 42, 55]; noteWhole = true; }
+        }
+        // what the shell says could not be shown (posts that wait for a key, ...), as its first sentence on one amber line; all of it is the tooltip. It keeps clear of the gear, and of the Join pill.
+        // A visitor's line is shown whole: on one row as wide as the panel's visible part when it fits there (the event card ends well above this row, at 318 of 366, so the row may run
+        // under its column), else on up to three rows left of the card (about 390 px of room at the usual window width), the last cut with an ellipsis when it still does not fit.
+        var noteRows = [];
         if (note) {
-          // what the shell says could not be shown (posts that wait for a key, ...), as its first sentence on one amber line; all of it is the tooltip. It keeps clear of the gear.
-          var firstEnd = note.search(/\.(\s|$)/), first = firstEnd < 0 ? note : note.slice(0, firstEnd + 1), noteMaxW = Math.max(120, (cardDrawn ? textRight : visibleW - 36 - 12) - avX - 8);
-          var noteShown = this._fitMemberLabel(ctx, first, "", noteMaxW, 13.3333, false);
-          if (noteShown === first && first.length < note.length) noteShown = this._fitMemberLabel(ctx, first + " \u2026", "", noteMaxW, 13.3333, false);
-          var noteT = label(noteShown, avX, h - GEAR_CLEARANCE - NOTE_H + 2, 10, [150, 95, 10], false);
+          var firstEnd = note.search(/\.(\s|$)/), first = noteWhole || firstEnd < 0 ? note : note.slice(0, firstEnd + 1);
+          // (a row is at least 120 px wide, but beside the Join pill in a window of 700 px the panel is only about 250 px wide and the room left of the pill is less than that: there the floor
+          // is 60, so that a row never runs under the pill)
+          var floorW = joinDrawn ? 60 : 120;
+          var wideW = Math.max(floorW, (joinDrawn ? joinLeft - 12 : visibleW - 36 - 12) - avX - 8), narrowW = Math.max(floorW, (joinDrawn ? joinLeft - 12 : cardDrawn ? textRight : visibleW - 36 - 12) - avX - 8);
+          var noteShown = this._fitMemberLabel(ctx, first, "", noteWhole ? wideW : narrowW, 13.3333, false);
+          if (noteWhole && noteShown !== first) {
+            var wrappedRows = this._wrapLocal(first, narrowW, function (str) { return measure(str, 10) * 1.08; });
+            noteRows = wrappedRows.length <= 3 ? wrappedRows : wrappedRows.slice(0, 2).concat(this._fitMemberLabel(ctx, wrappedRows.slice(2).join(" "), "", narrowW, 13.3333, false));
+          } else {
+            if (noteShown === first && first.length < note.length) noteShown = this._fitMemberLabel(ctx, first + " \u2026", "", narrowW, 13.3333, false);
+            noteRows = [noteShown];
+          }
+        }
+        var bottom = h - GEAR_CLEARANCE - (noteRows.length ? NOTE_H + (noteRows.length - 1) * 18 : 0);
+        noteRows.forEach(function (row, i) {
+          var noteT = label(row, avX, h - GEAR_CLEARANCE - NOTE_H + 2 - (noteRows.length - 1 - i) * 18, 10, noteRgb, false);
           noteT.eventsAreIgnored = false;
           noteT.toolTip = note;
-        }
+        });
         if (about) {
           var descW = Math.max(cardDrawn ? 60 : 160, Math.min(594, textRight - avX));
+          if (joinDrawn && avX + descW + 8 > joinLeft) bottom = Math.min(bottom, h - JOIN_H - 16);   // the lines end above the Join pill instead of running under it
           var fit = Math.floor((bottom - descY - 6) / DESC_LINE_H), maxLines = Math.max(0, Math.min(MAX_DESC_LINES, fit));
           var wrapped = this._wrapLocal(about, descW, function (str) { return measure(str, 10); });
           if (maxLines > 0) {
@@ -2762,6 +2788,15 @@ module("lively.identity.ConstellationLounge")
           var cardBottomMax = h - 14;
           if (this._event) this._renderEventCard(this._event, EVENT_CARD_X, BANNER_H, visibleW, cardBottomMax);
           else this._renderEmptyEventCard(EVENT_CARD_X, BANNER_H, visibleW, cardBottomMax);
+        }
+
+        // the Join pill of somebody who is not a member and may join (the shell asks the person first, exactly as the Constellations window's Join does)
+        if (joinDrawn) {
+          var joinBtn = new lively.morphic.Button(lively.rect(joinLeft, h - 10 - JOIN_H, JOIN_W, JOIN_H));
+          box.addMorph(joinBtn);
+          this._paintPillButton(joinBtn, { label: this._joining ? "Joining\u2026" : "Join", fillCss: "#2f9e5b", textColor: Color.rgb(255, 255, 255), radius: 15 });
+          joinBtn.toolTip = "Become a member of this constellation so you can answer and post";
+          joinBtn.onMouseDown = function () { self._doLocalJoin(joinBtn); };
         }
 
         // the gear: owners and admins only (the shell re-checks, and so does every reader of the log: an entry from anybody else is ignored)
@@ -2815,7 +2850,7 @@ module("lively.identity.ConstellationLounge")
         var self = this;
         lively.require("lively.identity.ConstellationAboutDialog").toRun(function () {
           lively.identity.ConstellationAboutDialog.open({
-            address: self._address, name: self._name, text: (self._space && self._space.about) || "",
+            address: self._address, name: self._name, text: (self._space && self._space.about) || "", isPrivate: !(self._space && self._space.isPrivate === false),
             onSaved: function () { self._refreshSpace(); },
           });
         });
@@ -2854,7 +2889,7 @@ module("lively.identity.ConstellationLounge")
       _openEventDialog: function (ev) {
         var self = this;
         if (this._local) {
-          lively.identity.EditEventDialog.openLocal({ address: this._address, name: this._name, event: ev || null, onSaved: function () { self._eventNote = ""; self._refreshSpace(); } });
+          lively.identity.EditEventDialog.openLocal({ address: this._address, name: this._name, event: ev || null, isPrivate: !(this._space && this._space.isPrivate === false), onSaved: function () { self._eventNote = ""; self._refreshSpace(); } });
           return;
         }
         lively.identity.EditEventDialog.open(this._name, ev || null, function () { self._refreshQuickInfo(); });
