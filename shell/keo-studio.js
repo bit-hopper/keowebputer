@@ -163,6 +163,11 @@
           };
         });
       },
+      // The ids of the stamps the person has, in the album's order, and nothing else the Studio holds. For a screen that only draws them (the homestar's Gallery): `open` would carry every
+      // photo and sticker of the person's across the bridge for it. Not for deciding what a card may carry: the card format and `cleanDraft` do that.
+      stamps: function () {
+        return serial(async function () { return card.starterStamps(did); });
+      },
       // Keeps the card as it is now; null forgets it. Resolves true.
       save: function (draft) {
         return serial(async function () {
@@ -260,6 +265,7 @@
   function inOrder(fn) { var p = wire.then(function () { return withStore(fn); }); wire = p.catch(function () {}); return p; }
   root.keoStudio = {
     open: function () { return inOrder(function (st) { return st.open(); }); },
+    stamps: function () { return inOrder(function (st) { return st.stamps(); }); },
     save: function (draft) { return inOrder(function (st) { return st.save(draft); }); },
     add: function (role, bytes) { return inOrder(function (st) { return st.add(role, bytes); }); },
     remove: function (id) { return inOrder(function (st) { return st.remove(id); }); },

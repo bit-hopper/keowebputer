@@ -1,14 +1,18 @@
 // THE POSTCARDS CARD OF THE HOMESTAR, THE WAY IN AND OUT OF THE POSTCARDS PAGE (kernel lively.identity.Homestar `_buildPostcardsCard`, HomestarUI `emblemUrl`, PostcardsPage, PostcardArt `tabs`,
 // MenuBarEntry): a person gets to the page where postcards are made from the Postcards card of their homestar, not from the menu bar. By a real mouse and real keys, a virtual authenticator.
-//   A  the card: its words and their order, the emblem, Mailbox and Map grey with their tooltip, "+ Postcard", the empty Gallery; the identity menu no longer holds "Postcards"
-//   B  the card at widths of 1360, 1000, 700, 420 and 320 points: nothing over the edge or over anything else, no word cut off, the row of entries wrapping
-//   C  presses: Mailbox and Map do nothing; Stamps, Studio, "+ Postcard" and "Open the Studio" go to the page at the right place; the emblem and the name lead back
-//   D  on the page: the same four entries, Mailbox and Map grey and inert, the arrow keys passing them over, "+ Postcard" keeping the card that is being made, the emblem leaving with what
-//      was typed a moment before kept
-//   E  the page's head at narrow widths
+//   A  the card: its words and their order, the emblem, the four entries as solid pills (Mailbox blue, Map green, Stamps pink, Studio violet, white words; Mailbox and Map pale, with their tooltip, no ring on any),
+//      "+ Postcard", the Gallery on its Stamps part (nine stamps in a 3 x 3 grid, the ones the person has first and whole, the rest faded, a count, the switch, the link to the album); the identity menu no longer holds "Postcards"
+//   B  the card at widths of 1360, 1000, 700, 420 and 320 points: nothing over the edge or over anything else, no word cut off, the row of entries wrapping, the grid keeping three columns, the switch beside the
+//      Gallery's name or under it
+//   C  presses: Mailbox and Map and a stamp do nothing; Stamps, Studio, "+ Postcard", "See all 12 in Stamps" and "Open the Studio" go to the page at the right place; the emblem and the name lead back;
+//      the switch (My postcards, Stamps, the part already shown doing nothing, the part kept through a redraw and not beyond the page)
+//   D  on the page: the same four entries in their colours with white words, the ring on the open one alone, darker under the pointer, Mailbox and Map pale and inert, the arrow keys passing them over,
+//      "+ Postcard" keeping the card that is being made, the emblem leaving with what was typed a moment before kept
+//   E  the page's head at narrow widths (the ring of the open pill inside the head and clear of the next pill)
 //   F  a STAND-IN: a page served by a host (a handle, not an identity) still builds the old reel of postcards, and a local identity builds no reel
+//   H  a STAND-IN: the Gallery in states this page cannot be made to show (the shell's ids not known, an id the album does not have, the drawings not loaded, the other part)
 // NOT covered: a headed run, touch, a screen reader, a hover showing the tooltip (the title attribute the browser shows is read, not the bubble), a second press while the move is on (a click count of two does not reproduce it),
-// the keyboard on the homestar's morphic buttons (they take no focus), a window under 320 points.
+// the keyboard on the homestar's morphic buttons (they take no focus), a window under 320 points, postcards listed in "My postcards" (nothing can list one yet: its empty state is the only one there is).
 // Usage: [KEO_HEADLESS=1] node keo-homestar-postcards-ui-test.js <repo root> <package folder> <work dir>          KEO_SHOTS=<folder> keeps screenshots
 const path = require('path');
 const args = require('./args.js')(), { check, note, until, sleep, world, worldOf, call, go, start, phase, pointOf, pressMorph } = require('./studio-rig.js');
@@ -28,13 +32,28 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
     if (!c) return null;
     const rect = (m) => { const b = m.renderContext().shapeNode.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map((v) => Math.round(v * 10) / 10); };
     const items = [];
+    // how much of a morph's own colour reaches the screen: the product of the opacities of its node and every node above it
+    const seen = (e) => { let o = 1; for (; e && e.nodeType === 1; e = e.parentNode) o *= parseFloat(getComputedStyle(e).opacity); return Math.round(o * 1000) / 1000; };
     (function walk(m, owner) { (m.submorphs || []).forEach((s) => {
       const n = s.renderContext().shapeNode, img = n.tagName === 'IMG' ? n : n.querySelector('img'), isText = typeof s.textString === 'string';
-      items.push({ name: s.getName(), owner: owner, rect: rect(s), text: isText ? s.textString : null, colour: isText ? (() => { let e = n; while (e.firstElementChild) e = e.firstElementChild; return getComputedStyle(e).color; })() : null, tip: n.parentNode && s.renderContext().morphNode ? s.renderContext().morphNode.getAttribute('title') : null, image: s instanceof lively.morphic.Image ? !!(img && img.complete && img.naturalWidth > 0) : null,
+      items.push({ name: s.getName(), owner: owner, rect: rect(s), text: isText ? s.textString : null, fill: getComputedStyle(n).backgroundColor, border: getComputedStyle(n).borderTopColor, shadow: getComputedStyle(n).boxShadow, opacity: seen(n), colour: isText ? (() => { let e = n; while (e.firstElementChild) e = e.firstElementChild; return getComputedStyle(e).color; })() : null, tip: n.parentNode && s.renderContext().morphNode ? s.renderContext().morphNode.getAttribute('title') : null, image: s instanceof lively.morphic.Image ? !!(img && img.complete && img.naturalWidth > 0) : null,
         clipped: isText && (n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1) });
       walk(s, s.getName() || owner); }); })(c, 'card');
     return { card: rect(c), win: [innerWidth, innerHeight], items: items };
   });
+  // The stamps of the Gallery, read from the morphs and from the drawing each holds: the id from the morph's name, whether it is drawn faded, its tooltip, and the drawing's rectangle against the morph's
+  const tiles = () => w.evaluate(() => {
+    const c = $world.get('HomestarPostcards'), g = c && c.get('PostcardsGallery');
+    if (!g) return [];
+    return g.submorphs.filter((m) => /^PostcardsStamp_/.test(m.getName())).map((m) => {
+      const n = m.renderContext().shapeNode, s = n.querySelector('.kpc-stamp'), b = n.getBoundingClientRect(), d = s && s.getBoundingClientRect(), cs = s && getComputedStyle(s);
+      return { id: m.getName().slice('PostcardsStamp_'.length), rect: [b.x, b.y, b.width, b.height].map((v) => Math.round(v * 10) / 10), drawn: !!s, missing: !!s && s.classList.contains('missing'),
+        tip: s ? s.getAttribute('title') : null, drawing: d ? [d.x, d.y, d.width, d.height].map((v) => Math.round(v * 10) / 10) : null, opacity: cs ? cs.opacity : null, filter: cs ? cs.filter : null,
+        shown: !!n.querySelector('.kpc-stamp-art svg') };
+    });
+  });
+  // the colours each entry is meant to have (its own, and under the pointer), written out here and not read from the code under test
+  const COLOURS = { Mailbox: ['rgb(29, 78, 216)', 'rgb(30, 64, 175)'], Map: ['rgb(47, 158, 91)', 'rgb(39, 138, 77)'], Stamps: ['rgb(204, 0, 87)', 'rgb(168, 0, 72)'], Studio: ['rgb(103, 58, 183)', 'rgb(85, 48, 150)'] };
   const byName = (l, n) => l.items.find((i) => i.name === n);
   const textOf = (l, n) => l.items.find((i) => i.owner === n && i.text !== null);
   const inside = (r, o, by) => r[0] >= o[0] - by && r[1] >= o[1] - by && r[0] + r[2] <= o[0] + o[2] + by && r[1] + r[3] <= o[1] + o[3] + by;
@@ -59,21 +78,62 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
   const menu = await until(() => w.evaluate(() => { const l = $world.get('IdentityMenuBarEntry').morphMenuItems().map((i) => i[0]); return l.indexOf('Sign out') >= 0 ? l : null; }));
   check('the identity menu holds no "Postcards": the way in is the homestar\'s card', !!menu && menu.indexOf('Postcards') < 0 && menu.indexOf('Diary') >= 0, menu);
   await until(() => pointOf(w, 'HomestarPostcards'));
+  // the stamps arrive after the card (the drawings are loaded on demand and the shell is asked which the person has), each by a redraw: wait until they are as they will stay
+  const sres = await call(w, 'studio.stamps');
+  check('the shell answers studio.stamps with the ids of the stamps the person has, four of them, and nothing else', sres.ok && Object.keys(sres.r).join() === 'stamps' && Array.isArray(sres.r.stamps) && sres.r.stamps.length === 4, sres);
+  const heldIds = sres.ok && sres.r && Array.isArray(sres.r.stamps) ? sres.r.stamps : [];
+  const album = await w.evaluate(() => lively.identity.postcardArt ? lively.identity.postcardArt.STAMPS.map((s) => s.id) : []);
+  const order = heldIds.length ? album.filter((id) => heldIds.indexOf(id) >= 0).concat(album.filter((id) => heldIds.indexOf(id) < 0)).slice(0, 9) : [];
+  await until(async () => { const ts = await tiles(); return ts.length === 9 && ts.slice(0, heldIds.length).every((x) => !x.missing) ? ts : null; }, 20000).catch(() => null);
   let c = await still();
   check('the homestar holds the Postcards card', !!c && c.items.length > 10, c && c.items.length);
   const words = c.items.filter((i) => i.text !== null).map((i) => i.text).sort();
-  const want = ['+ Postcard', '0 cards', 'Gallery', 'Map', 'Mailbox', 'Open the Studio', 'Postcards', 'Shared by you', 'Showing your cards here comes later. Until then you can make one in the Studio.', 'Stamps', 'Studio', 'You show no postcards here yet'].sort();
-  check('with the words of the card and no others', JSON.stringify(words) === JSON.stringify(want), words);
+  const total = album.length, countWords = heldIds.length + ' of ' + total + ' stamps';
+  const want = ['+ Postcard', countWords, 'Gallery', 'Map', 'Mailbox', 'My postcards', 'Postcards', 'See all ' + total + ' in Stamps \u203A', 'Shared by you', 'Stamps', 'Stamps', 'Studio'].sort();
+  check('with the words of the card and no others (the Gallery on its stamps: a count, the switch, the link)', JSON.stringify(words) === JSON.stringify(want), words);
+  check('the person holds four of the twelve stamps, and the shell said which (ids only), so the count says "4 of 12 stamps"', heldIds.length === 4 && total === 12 && countWords === '4 of 12 stamps', [heldIds, total]);
   const entries = ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => byName(c, 'PostcardsEntry' + n));
   check('the four entries are in one row, in the order Mailbox, Map, Stamps, Studio', entries.every((e) => !!e) && entries.every((e, i) => i === 0 || (e.rect[0] > entries[i - 1].rect[0] + entries[i - 1].rect[2] - 1 && Math.abs(e.rect[1] - entries[0].rect[1]) < 1)), entries.map((e) => e && e.rect));
   const lab = (n) => textOf(c, 'PostcardsEntry' + n);
   check('Mailbox and Map carry the title "(coming soon)" that the browser shows when they are pointed at, Stamps and Studio carry none', byName(c, 'PostcardsEntryMailbox').tip === 'Mailbox (coming soon)' && byName(c, 'PostcardsEntryMap').tip === 'Map (coming soon)' && !byName(c, 'PostcardsEntryStamps').tip && !byName(c, 'PostcardsEntryStudio').tip, entries.map((e) => e.tip));
-  check('and are written in a grey, the other two in the accent', lab('Mailbox').colour === lab('Map').colour && lab('Stamps').colour === lab('Studio').colour && lab('Mailbox').colour !== lab('Stamps').colour, ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => lab(n).colour));
+  const pillOf = (n) => byName(c, 'PostcardsEntry' + n);
+  check('each entry is a solid pill of its own colour: Mailbox blue, Map green, Stamps pink, Studio violet', ['Mailbox', 'Map', 'Stamps', 'Studio'].every((n) => pillOf(n).fill === COLOURS[n][0]), ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => pillOf(n).fill));
+  check('with white words on every one', ['Mailbox', 'Map', 'Stamps', 'Studio'].every((n) => lab(n).colour === 'rgb(255, 255, 255)'), ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => lab(n).colour));
+  check('Mailbox and Map are drawn pale (about 45 in 100 as strong as the colour), Stamps and Studio in full', ['Mailbox', 'Map'].every((n) => Math.abs(pillOf(n).opacity - 0.45) < 0.01) && ['Stamps', 'Studio'].every((n) => pillOf(n).opacity === 1), ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => pillOf(n).opacity));
+  check('no entry on the card has a ring: the card only leads to the page, it marks none as open', ['Mailbox', 'Map', 'Stamps', 'Studio'].every((n) => pillOf(n).shadow === 'none'), ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => pillOf(n).shadow));
+  check('the edge of each pill is its own colour too (no outline of another colour round it)', ['Mailbox', 'Map', 'Stamps', 'Studio'].every((n) => pillOf(n).border === COLOURS[n][0]), ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => pillOf(n).border));
+  // under the pointer, by a real mouse move: a built entry goes to its darker shade, one that is not built gives no sign of being pressable
+  const hov = async (n) => { const q = await pointOf(w, 'PostcardsEntry' + n); await page.mouse.move(q.x, q.y); await sleep(500); return byName(await look(), 'PostcardsEntry' + n); };
+  const hs = await hov('Stamps'), hm = await hov('Mailbox'), ho = await hov('Studio');
+  await page.mouse.move(5, 500); await sleep(400);
+  const away = await look();
+  check('under the pointer Stamps and Studio go to their darker shades and Mailbox (not built) does not change; away from it the colours are back', hs.fill === COLOURS.Stamps[1] && ho.fill === COLOURS.Studio[1] && hm.fill === COLOURS.Mailbox[0] && hm.opacity === 0.45 && byName(away, 'PostcardsEntryStamps').fill === COLOURS.Stamps[0] && byName(away, 'PostcardsEntryStudio').fill === COLOURS.Studio[0], [hs.fill, ho.fill, hm.fill, hm.opacity]);
   const emblem = c.items.find((i) => i.image !== null), nameAt = c.items.find((i) => i.text === 'Postcards').rect, newBtn = byName(c, 'PostcardsNew');
   check('the emblem is drawn (its picture is loaded), 1.6 times as wide as it is high, before the name', !!emblem && emblem.image === true && Math.abs(emblem.rect[2] / emblem.rect[3] - 1.6) < 0.05 && emblem.rect[0] + emblem.rect[2] <= nameAt[0] + 1, [emblem, nameAt]);
   check('"+ Postcard" is at the right of the card, level with the name', !!newBtn && newBtn.rect[0] > nameAt[0] + nameAt[2] && newBtn.rect[1] < nameAt[1] + nameAt[3] && newBtn.rect[0] + newBtn.rect[2] <= c.card[0] + c.card[2] - 19, [newBtn && newBtn.rect, nameAt]);
   const tray = byName(c, 'PostcardsGallery');
-  check('the Gallery is empty and says so, with "Open the Studio" inside its tray', !!tray && /no postcards here yet/.test(c.items.find((i) => i.owner === 'PostcardsGallery' && /no postcards/.test(i.text || '')).text) && !!byName(c, 'PostcardsOpenStudio') && byName(c, 'PostcardsOpenStudio').owner === 'PostcardsGallery');
+  let ts = await tiles();
+  check('the Gallery opens on the stamps: a tray with nine stamps, and no "Open the Studio" and no sentence about no postcards', !!tray && ts.length === 9 && !byName(c, 'PostcardsOpenStudio') && !c.items.some((i) => /no postcards/.test(i.text || '')), [!!tray, ts.length]);
+  check('the nine are the four the person has, in the album\'s order, then the first five of the others in the album\'s order', JSON.stringify(ts.map((x) => x.id)) === JSON.stringify(order), [ts.map((x) => x.id), order]);
+  check('each is a drawing of the album\'s own stamp (its picture is there), and the four held are whole and the other five faded (the album\'s own faded look: half as strong, grey)',
+    ts.every((x) => x.drawn && x.shown) && ts.slice(0, 4).every((x) => !x.missing && x.opacity === '1') && ts.slice(4).every((x) => x.missing && x.opacity === '0.5' && /grayscale\(1\)/.test(x.filter)), ts.map((x) => [x.id, x.missing, x.opacity, x.filter]));
+  check('each stamp\'s tooltip is its name, and those the person does not have say ", not collected"', ts.every((x) => x.tip && (x.missing ? /, not collected$/.test(x.tip) : !/not collected/.test(x.tip))), ts.map((x) => x.tip));
+  const colsOf = (l) => Array.from(new Set(l.map((x) => Math.round(x.rect[0])))).sort((a, b) => a - b), rowsOf = (l) => Array.from(new Set(l.map((x) => Math.round(x.rect[1])))).sort((a, b) => a - b);
+  const gridOk = (l, tr) => {
+    const cx = colsOf(l), ry = rowsOf(l), wd = l[0].rect[2], ht = l[0].rect[3];
+    return l.length === 9 && cx.length === 3 && ry.length === 3 && l.every((x) => Math.abs(x.rect[2] - wd) < 1 && Math.abs(x.rect[3] - ht) < 1 && Math.abs(x.rect[3] / x.rect[2] - 1.25) < 0.03)
+      && Math.abs((cx[1] - cx[0]) - (cx[2] - cx[1])) <= 1 && Math.abs((ry[1] - ry[0]) - (ry[2] - ry[1])) <= 1 && Math.abs((cx[0] - tr[0]) - ((tr[0] + tr[2]) - (cx[2] + wd))) <= 1.5 && cx[0] >= tr[0] && cx[2] + wd <= tr[0] + tr[2] && ry[0] >= tr[1] && ry[2] + ht <= tr[1] + tr[3]
+      && l.every((x, i) => Math.round(x.rect[0]) === cx[i % 3] && Math.round(x.rect[1]) === ry[Math.floor(i / 3)])
+      && l.every((x) => x.drawing && Math.abs(x.drawing[2] - x.rect[2]) < 1.5 && Math.abs(x.drawing[3] - x.rect[3]) < 1.5 && Math.abs(x.drawing[0] - x.rect[0]) < 1.5 && Math.abs(x.drawing[1] - x.rect[1]) < 1.5);
+  };
+  check('they stand in a grid of three columns and three rows, in reading order, evenly spaced and centred in the tray, each 4 wide to 5 high, inside it, each drawing exactly filling its morph', gridOk(ts, tray.rect), [ts.map((x) => x.rect), tray.rect]);
+  const galleryLabel = c.items.find((i) => i.text === 'Gallery'), countLabel = c.items.find((i) => i.text === countWords), swBox = byName(c, 'PostcardsSwitch');
+  const segS = byName(c, 'PostcardsSwitch_stamps'), segM = byName(c, 'PostcardsSwitch_mine'), segWord = (n) => textOf(c, n);
+  check('the head of the Gallery: its name, then the count, and at the right the switch of two segments, Stamps and My postcards', !!galleryLabel && !!countLabel && !!swBox && !!segS && !!segM && countLabel.rect[0] >= galleryLabel.rect[0] + galleryLabel.rect[2] - 1 && swBox.rect[0] >= countLabel.rect[0] + countLabel.rect[2] - 1 && segM.rect[0] >= segS.rect[0] + segS.rect[2] - 1 && inside(swBox.rect, c.card, 0), [galleryLabel && galleryLabel.rect, countLabel && countLabel.rect, swBox && swBox.rect]);
+  check('Stamps is the part shown: its segment has the soft fill and words in the accent, the other segment is plain with grey words and the accent is the one of "Stamps" on the card\'s own words',
+    segS.fill !== segM.fill && segWord('PostcardsSwitch_stamps').colour !== segWord('PostcardsSwitch_mine').colour && segWord('PostcardsSwitch_stamps').colour === textOf(c, 'PostcardsSeeAll').colour, [segS.fill, segM.fill, segWord('PostcardsSwitch_stamps').colour, segWord('PostcardsSwitch_mine').colour, textOf(c, 'PostcardsSeeAll').colour]);
+  const seeAll = byName(c, 'PostcardsSeeAll'), lastRow = Math.max(...ts.map((x) => x.rect[1] + x.rect[3]));
+  check('"See all 12 in Stamps ›" lies in the tray under the grid, centred on it', !!seeAll && seeAll.owner === 'PostcardsGallery' && seeAll.rect[1] >= lastRow && inside(seeAll.rect, tray.rect, 0) && Math.abs((seeAll.rect[0] + seeAll.rect[2] / 2) - (tray.rect[0] + tray.rect[2] / 2)) <= 1.5, [seeAll && seeAll.rect, lastRow, tray.rect]);
   check('nothing over the edge, over anything else or cut off', problems(c).length === 0, problems(c));
   await shot('a-homestar-1360');
 
@@ -91,6 +151,15 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
     check(width + ' wide: "+ Postcard" is ' + (c.card[2] >= 336 ? 'beside the name' : 'under the name'), c.card[2] >= 336 ? nb[1] < nm[1] + nm[3] : nb[1] >= nm[1] + nm[3] - 1, [nb, nm]);
     const e0 = e.slice().sort((a, b) => a[1] - b[1] || a[0] - b[0]);
     check(width + ' wide: the entries read in the same order along the rows', e.every((r, i) => r === e0[i]), e);
+    const tw = await tiles(), trw = byName(c, 'PostcardsGallery').rect;
+    check(width + ' wide: nine stamps in three columns and three rows inside the tray, evenly spaced, none over another, each drawing filling its morph', gridOk(tw, trw), [tw.map((x) => x.rect), trw]);
+    const sw2 = byName(c, 'PostcardsSwitch').rect, gl = c.items.find((i) => i.text === 'Gallery').rect, cl = c.items.find((i) => i.text === countWords).rect, beside = sw2[1] < gl[1] + gl[3] - 1;
+    check(width + ' wide: the switch is ' + (beside ? 'at the right of the Gallery\'s name and count' : 'under them, at the left') + ' and inside the card', (beside ? sw2[0] >= cl[0] + cl[2] - 1 : sw2[1] >= gl[1] + gl[3] - 1 && sw2[0] <= gl[0] + 6) && inside(sw2, c.card, 0), [sw2, gl, cl]);
+    check(width + ' wide: the link is inside the tray, under the grid', (() => { const s = byName(c, 'PostcardsSeeAll').rect; return inside(s, trw, 0) && s[1] >= Math.max(...tw.map((x) => x.rect[1] + x.rect[3])); })());
+    note(width + ' wide: a stamp is ' + tw[0].rect[2] + ' x ' + tw[0].rect[3] + ', columns ' + colsOf(tw).join('/') + ', the switch is ' + (beside ? 'beside' : 'under') + ' the name, the card is ' + c.card[2] + ' wide');
+    const gx = colsOf(tw)[1] - colsOf(tw)[0] - tw[0].rect[2], gy = rowsOf(tw)[1] - rowsOf(tw)[0] - tw[0].rect[3];
+    if (width === 1360) check('1360 wide: the switch is beside the name, a stamp has its full 104 points, and the gaps are 18 across and 16 down', beside && Math.abs(tw[0].rect[2] - 104) < 1 && Math.abs(gx - 18) <= 1 && Math.abs(gy - 16) <= 1, [beside, tw[0].rect, gx, gy]);
+    if (width === 320) check('320 wide: the switch is under the name, a stamp is smaller than 104 and at least 40 points wide, and the nine stand closer together (10 across and 10 down)', !beside && tw[0].rect[2] < 104 && tw[0].rect[2] >= 40 && Math.abs(gx - 10) <= 1 && Math.abs(gy - 10) <= 1, [beside, tw[0].rect, gx, gy]);
     await shot('b-homestar-' + width);
   }
   await page.setViewportSize({ width: 1360, height: 1000 }); await sleep(500);
@@ -103,6 +172,8 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
   await pressMorph(page, w, 'PostcardsEntryMap'); await sleep(1500);
   check('nor one on Map', (await kind()) === 'homestar' && worldOf(page) === w && !!(await look()));
   check('the page did not come', await w.evaluate(() => !document.querySelector('.kpp')));
+  await pressMorph(page, w, 'PostcardsStamp_' + order[0]); await sleep(1500);
+  check('nor does a press on a stamp: nothing opens', (await kind()) === 'homestar' && worldOf(page) === w && !!(await look()) && await w.evaluate(() => !document.querySelector('.kpp')));
   await pressMorph(page, w, 'PostcardsEntryStamps');
   w = await reach('a press on Stamps', 'postcards');
   await until(() => w.evaluate(() => document.querySelector('.kpa')));
@@ -111,6 +182,18 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
   await w.locator('.kpp-home').click();
   w = await reach('the emblem and the name', 'homestar');
   check('the emblem and the name lead back to the homestar', (await kind()) === 'homestar' && !!(await until(() => look())));
+  await until(async () => (await tiles()).length === 9);
+  // the card is taller than a 1000-point window (the link lies under its lower edge), and the homestar scrolls: the person scrolls down, so the test does
+  const below = await w.evaluate(() => $world.get('PostcardsSeeAll').renderContext().shapeNode.getBoundingClientRect().bottom > innerHeight);
+  note('the link "See all 12 in Stamps" is ' + (below ? 'below' : 'inside') + ' the lower edge of a 1360 x 1000 window before scrolling');
+  await w.evaluate(() => scrollTo(0, document.documentElement.scrollHeight)); await sleep(400);
+  await pressMorph(page, w, 'PostcardsSeeAll');
+  w = await reach('a press on "See all 12 in Stamps"', 'postcards');
+  await until(() => w.evaluate(() => document.querySelector('.kpa')));
+  check('"See all 12 in Stamps" opens the page at the album', await w.evaluate(() => !!document.querySelector('.kpa') && !document.querySelector('.kps') && document.querySelector('.kpp-views .on').getAttribute('data-tab') === 'stamps'));
+  await w.locator('.kpp-home').click();
+  w = await reach('the emblem and the name', 'homestar');
+  await until(() => look());
   await pressMorph(page, w, 'PostcardsEntryStudio');
   w = await reach('a press on Studio', 'postcards');
   check('a press on Studio opens the page at the Studio, at its first tab', await w.evaluate(() => (document.querySelector('.kps h1') || {}).textContent === 'Studio' && document.querySelector('.kpp-views .on').getAttribute('data-tab') === 'studio') && await tabOn() === 'collage', await tabOn());
@@ -123,19 +206,62 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
   await w.locator('.kpp-home').click();
   w = await reach('the emblem and the name', 'homestar');
   await until(() => look());
+  // the switch: My postcards, then Stamps again; a press on the part that is shown does nothing
+  await until(async () => (await tiles()).length === 9);
+  const stampsFill = (await look()).items.find((i) => i.name === 'PostcardsSwitch_stamps').fill;
+  await pressMorph(page, w, 'PostcardsSwitch_mine');
+  let m = await until(async () => { const l = await look(); return l && byName(l, 'PostcardsOpenStudio') && l.items.length > 10 ? l : null; });
+  check('a press on "My postcards" shows that part: no stamps, no link, no count of stamps, and the empty state with "Open the Studio"', !!m && (await tiles()).length === 0 && !byName(m, 'PostcardsSeeAll') && m.items.some((i) => i.text === '0 cards') && !m.items.some((i) => / stamps$/.test(i.text || '')), m && m.items.map((i) => i.text).filter(Boolean));
+  const mWords = m.items.filter((i) => i.text !== null).map((i) => i.text).sort();
+  const mWant = ['+ Postcard', '0 cards', 'Gallery', 'Map', 'Mailbox', 'My postcards', 'Only postcards you choose to list show here, and only yours. Make one in the Studio.', 'Open the Studio', 'Postcards', 'Shared by you', 'Stamps', 'Stamps', 'Studio', 'You list no postcards here yet'].sort();
+  check('the words of the card with that part shown, and no others', JSON.stringify(mWords) === JSON.stringify(mWant), mWords);
+  check('now "My postcards" has the chosen look and "Stamps" the plain one (the two swapped)', byName(m, 'PostcardsSwitch_mine').fill === stampsFill && byName(m, 'PostcardsSwitch_stamps').fill !== stampsFill, [byName(m, 'PostcardsSwitch_mine').fill, byName(m, 'PostcardsSwitch_stamps').fill, stampsFill]);
+  check('"Open the Studio" is inside the tray; nothing over the edge, over anything else or cut off', byName(m, 'PostcardsOpenStudio').owner === 'PostcardsGallery' && problems(m).length === 0, problems(m));
+  await shot('c-my-postcards');
+  const rectsOf = (l) => JSON.stringify(l.items.map((i) => [i.name, i.rect]));
+  await pressMorph(page, w, 'PostcardsSwitch_mine'); await sleep(700);
+  const m2 = await look();
+  check('a press on the part that is shown does nothing: the card is the same', !!m2 && rectsOf(m2) === rectsOf(m) && !!byName(m2, 'PostcardsOpenStudio'));
+  await pressMorph(page, w, 'PostcardsSwitch_stamps');
+  await until(async () => (await tiles()).length === 9);
+  c = await still();
+  ts = await tiles();
+  check('a press on "Stamps" brings the stamps back, as they were', JSON.stringify(ts.map((x) => x.id)) === JSON.stringify(order) && ts.slice(0, 4).every((x) => !x.missing) && c.items.some((i) => i.text === countWords) && !!byName(c, 'PostcardsSeeAll') && !byName(c, 'PostcardsOpenStudio'), ts.map((x) => x.id));
+  // the part chosen is kept when the homestar is drawn again (a resize draws it again)
+  await pressMorph(page, w, 'PostcardsSwitch_mine');
+  await until(async () => { const l = await look(); return l && byName(l, 'PostcardsOpenStudio'); });
+  await w.evaluate(() => { $world.get('HomestarPostcards').testMark = 1; });      // the card's morph is a new one after a redraw, and then has no mark
+  await page.setViewportSize({ width: 1100, height: 1000 }); await sleep(900);
+  m = await still();
+  check('the part chosen stays through a redraw of the homestar (a narrower window; the card was drawn again): still "My postcards"', !!byName(m, 'PostcardsOpenStudio') && (await tiles()).length === 0 && await w.evaluate(() => !$world.get('HomestarPostcards').testMark));
+  await page.setViewportSize({ width: 1360, height: 1000 }); await sleep(900);
+  await still();
   await pressMorph(page, w, 'PostcardsOpenStudio');
   w = await reach('a press on "Open the Studio"', 'postcards');
-  check('"Open the Studio" in the empty Gallery opens the Studio', await w.evaluate(() => (document.querySelector('.kps h1') || {}).textContent) === 'Studio');
+  check('"Open the Studio" in the empty "My postcards" opens the Studio', await w.evaluate(() => (document.querySelector('.kps h1') || {}).textContent) === 'Studio');
   check('the menu bar names the page', await until(() => w.evaluate(() => { const e = $world.get(/^MenuBar/).submorphs.find((m) => m.name === 'WorldNameMenuBarEntry'); return e.textString === 'Postcards'; })));
   // Every one of these moves was made by a real press, after which the browser asks "Leave site?" unless the world lifted its exit warning for the call
   check('none of these moves (the four buttons, and the emblem on the way back each time) raised the browser\'s leave-site question', t.dialogs.length === 0, t.dialogs);
   check('the runtime\'s exit warning is on in the world that was reached (a reload by the person still asks)', await w.evaluate(() => lively.Config.askBeforeQuit === true));
 
   phase('D on the page');
-  const views = () => w.evaluate(() => Array.from(document.querySelectorAll('.kpp-views button')).map((b) => ({ id: b.getAttribute('data-tab'), soon: b.classList.contains('soon'), off: b.getAttribute('aria-disabled'), on: b.classList.contains('on'), tip: b.title, colour: getComputedStyle(b).color, text: b.textContent })));
+  const views = () => w.evaluate(() => Array.from(document.querySelectorAll('.kpp-views button')).map((b) => ({ id: b.getAttribute('data-tab'), soon: b.classList.contains('soon'), off: b.getAttribute('aria-disabled'), on: b.classList.contains('on'), tip: b.title, colour: getComputedStyle(b).color, bg: getComputedStyle(b).backgroundColor, border: getComputedStyle(b).borderTopColor, opacity: getComputedStyle(b).opacity, shadow: getComputedStyle(b).boxShadow, text: b.textContent })));
   let v = await views();
   check('the page holds the same four entries in the same order, and "+ Postcard" at the right', v.map((x) => x.text).join() === 'Mailbox,Map,Stamps,Studio' && await w.evaluate(() => { const n = document.querySelector('.kpp-new'), t = document.querySelector('.kpp-views').getBoundingClientRect(), b = n.getBoundingClientRect(), box = document.querySelector('.kpp-top').getBoundingClientRect(); return n.textContent === '+ Postcard' && b.left > t.right && b.right <= box.right && b.right > box.right - 40; }), v.map((x) => x.text));
-  check('Mailbox and Map are grey, say (coming soon) and are marked as not available; Stamps and Studio are not', v[0].soon && v[1].soon && v[0].off === 'true' && v[1].off === 'true' && v[0].tip === 'Mailbox (coming soon)' && v[1].tip === 'Map (coming soon)' && !v[2].soon && !v[3].soon && v[2].off === null && v[3].off === null && v[0].colour === v[1].colour && v[0].colour !== v[2].colour && v[0].colour !== 'rgb(255, 255, 255)', v);
+  check('Mailbox and Map say (coming soon) and are marked as not available; Stamps and Studio are not', v[0].soon && v[1].soon && v[0].off === 'true' && v[1].off === 'true' && v[0].tip === 'Mailbox (coming soon)' && v[1].tip === 'Map (coming soon)' && !v[2].soon && !v[3].soon && v[2].off === null && v[3].off === null, v);
+  const NAMES = ['Mailbox', 'Map', 'Stamps', 'Studio'];
+  check('on the page each entry is a solid pill of the colour it has on the card, with white words', v.every((x, i) => x.bg === COLOURS[NAMES[i]][0] && x.colour === 'rgb(255, 255, 255)'), v.map((x) => [x.bg, x.colour]));
+  check('and the edge of each is its own colour', v.every((x) => x.border === x.bg), v.map((x) => [x.border, x.bg]));
+  check('Mailbox and Map are drawn pale (45 in 100), Stamps and Studio in full', Math.abs(v[0].opacity - 0.45) < 0.01 && Math.abs(v[1].opacity - 0.45) < 0.01 && v[2].opacity === '1' && v[3].opacity === '1', v.map((x) => x.opacity));
+  check('the open one, Studio, alone has a ring: a white gap of 2 points, then 2 points in its own violet; no other entry has one', /^rgb\(255, 255, 255\) 0px 0px 0px 2px, rgb\(103, 58, 183\) 0px 0px 0px 4px$/.test(v[3].shadow) && v[0].shadow === 'none' && v[1].shadow === 'none' && v[2].shadow === 'none', v.map((x) => x.shadow));
+  const hoverBg = async (n) => { await w.locator('.kpp-views [data-tab=' + n.toLowerCase() + ']').hover({ force: true }); await sleep(450); return (await views()).map((x) => x.bg); };
+  let hb = await hoverBg('Stamps');
+  check('under the pointer Stamps goes to its darker pink and the others keep their colour', hb[2] === COLOURS.Stamps[1] && hb[0] === COLOURS.Mailbox[0] && hb[1] === COLOURS.Map[0] && hb[3] === COLOURS.Studio[0], hb);
+  hb = await hoverBg('Studio');
+  check('and the open Studio goes to its darker violet (its ring stays)', hb[3] === COLOURS.Studio[1] && /rgb\(103, 58, 183\) 0px 0px 0px 4px/.test((await views())[3].shadow), hb);
+  hb = await hoverBg('Mailbox');
+  check('a pale one (Mailbox) does not change under the pointer: it keeps its blue, stays pale, and a not built entry gives no sign of being pressable', hb[0] === COLOURS.Mailbox[0] && Math.abs((await views())[0].opacity - 0.45) < 0.01, hb);
+  await page.mouse.move(700, 600); await sleep(300);
   check('the page\'s "+ Postcard" shares no key with the Studio\'s own "Start a new card" (a test and a script find that one by its key)', await w.evaluate(() => document.querySelectorAll('[data-k=new]').length === 1 && document.querySelector('[data-k=new]').textContent === 'Start a new card'));
   check('the open one is Studio', v[3].on && !v[2].on && !v[0].on && !v[1].on, v.map((x) => x.on));
   // `force`: the button is marked as not available, so the tool would wait for it for ever; the press is still a real mouse press at its middle
@@ -145,6 +271,8 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
   check('a press on Mailbox or on Map changes nothing: still the Studio, neither is the open one', await w.evaluate(() => (document.querySelector('.kps h1') || {}).textContent) === 'Studio' && v[3].on && !v[0].on && !v[1].on, v.map((x) => x.on));
   await w.locator('.kpp-views [data-tab=stamps]').click();
   check('a press on Stamps opens the album', await until(() => w.evaluate(() => !!document.querySelector('.kpa'))) && (await views())[2].on);
+  v = await views();
+  check('the ring moved with it: Stamps has the white gap and a ring of its own pink, and Studio has none now', /^rgb\(255, 255, 255\) 0px 0px 0px 2px, rgb\(204, 0, 87\) 0px 0px 0px 4px$/.test(v[2].shadow) && v[3].shadow === 'none' && v[0].shadow === 'none' && v[1].shadow === 'none', v.map((x) => x.shadow));
   await page.keyboard.press('ArrowLeft'); await sleep(250);
   let f = await w.evaluate(() => ({ tab: document.activeElement.getAttribute('data-tab'), on: document.querySelector('.kpp-views .on').getAttribute('data-tab') }));
   check('the left arrow from Stamps passes over Map and Mailbox and goes to Studio', f.tab === 'studio' && f.on === 'studio', f);
@@ -182,12 +310,19 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
     const r = parts.map((p) => p.getBoundingClientRect());
     r.forEach((b, i) => { if (b.left < tb.left - 1 || b.right > tb.right + 1 || b.bottom > tb.bottom + 1 || b.right > W + 1) bad.push('outside the head: ' + parts[i].textContent.trim()); if (parts[i].scrollWidth > parts[i].clientWidth + 2) bad.push('cut off: ' + parts[i].textContent.trim());
       for (let j = i + 1; j < r.length; j++) if (!(b.right <= r[j].left + 0.5 || r[j].right <= b.left + 0.5 || b.bottom <= r[j].top + 0.5 || r[j].bottom <= b.top + 0.5)) bad.push('over each other: ' + parts[i].textContent.trim() + ' and ' + parts[j].textContent.trim()); });
+    // the open pill's ring (4 points outside the pill) stays inside the head and does not reach any other part
+    const on = document.querySelector('.kpp-views .on');
+    if (on) {
+      const o = on.getBoundingClientRect(), g = 4;
+      if (o.left - g < tb.left || o.right + g > tb.right || o.top - g < tb.top || o.bottom + g > tb.bottom) bad.push('the ring is outside the head');
+      parts.forEach((p) => { if (p === on) return; const b = p.getBoundingClientRect(); if (!(o.right + g <= b.left || b.right <= o.left - g || o.bottom + g <= b.top || b.bottom <= o.top - g)) bad.push('the ring reaches ' + p.textContent.trim()); });
+    }
     return { bad: bad, rows: new Set(r.map((b) => Math.round(b.top))).size };
   });
   for (const width of [1360, 700, 420, 320]) {
     await page.setViewportSize({ width, height: 900 }); await sleep(350);
     const h = await headOk();
-    check(width + ' wide: the head of the page has everything inside it, nothing over anything or cut off', h.bad.length === 0, h.bad);
+    check(width + ' wide: the head of the page has everything inside it, nothing over anything or cut off, and the open pill\'s ring inside the head and clear of the rest', h.bad.length === 0, h.bad);
     await shot('e-page-' + width);
   }
   check('and at 320 the head is in more than one row', (await headOk()).rows >= 2);
@@ -197,6 +332,8 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
   await w.locator('.kpp-home').click();
   w = await reach('the emblem', 'homestar');
   await until(() => look());
+  // My postcards was the part when the homestar was last left: a new visit opens on the stamps again (the choice is kept by the page and not beyond it)
+  check('the homestar opens on the stamps again, though it was left with "My postcards" shown', !!(await until(async () => (await tiles()).length === 9)) && !byName(await look(), 'PostcardsOpenStudio'));
   // The homestar object is not reachable from a page, so its method is called on a stand-in with a handle, and the reel it would make is a recording stand-in (no request is made)
   const built = await w.evaluate(() => {
     const P = lively.identity.HomestarController.prototype, Real = lively.identity.PostcardReel, made = [];
@@ -215,6 +352,61 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
   });
   check('STAND-IN: for a host\'s page (a handle) the old reel of postcards is built and the new card is not', built.hosted.reel && built.hosted.card === 0 && built.hosted.handles[0] === 'maya', built.hosted);
   check('STAND-IN: for a local identity the card is built and no reel', !built.local.reel && built.local.card === 1 && built.local.y === 5 && built.local.handles.length === 0, built.local);
+
+  // STAND-IN: `_buildPostcardsCard` is called on a stand-in for the page's object, whose `_add` keeps the card and puts it in the world (it is taken out again). These are the states this page cannot be made to
+  // show: the shell's ids not known (the read failed), an id the album does not have, the drawings not loaded yet, and the other part. Nothing here is drawn by a real redraw.
+  phase('H the Gallery in states made by a stand-in');
+  const sts = await w.evaluate(() => {
+    const P = lively.identity.HomestarController.prototype, art = lively.identity.postcardArt, out = {};
+    // only inside the card itself: `get` also finds a morph of that name elsewhere in the world (the real card is there too)
+    const find = (m, n) => { if (m.getName() === n) return m; for (const k of m.submorphs || []) { const f = find(k, n); if (f) return f; } return null; };
+    const build = (key, held, view, withArt) => {
+      let card = null;
+      const fake = { _heldStamps: held, _postcardsView: view, _isLocalId: P._isLocalId, _scheduleRender: function () {}, _openPostcardsPage: function () {}, _galleryStamps: P._galleryStamps, _galleryMine: P._galleryMine, _add: function (m) { card = m; $world.addMorph(m); } };
+      try {
+        if (!withArt) lively.identity.postcardArt = undefined;
+        P._buildPostcardsCard.call(fake, 0, 0, 700);
+        const g = find(card, 'PostcardsGallery'), tiles = g.submorphs.filter((m) => /^PostcardsStamp_/.test(m.getName())), drawn = tiles.map((m) => m.renderContext().shapeNode.querySelector('.kpc-stamp'));
+        out[key] = { tiles: tiles.length, ids: tiles.map((m) => m.getName().slice(15)), faded: drawn.filter((s) => s && s.classList.contains('missing')).length, tips: drawn.map((s) => s && s.getAttribute('title')),
+          link: !!find(card, 'PostcardsSeeAll'), open: !!find(card, 'PostcardsOpenStudio'), words: (function all(m) { return (m.submorphs || []).reduce((l, k) => l.concat(typeof k.textString === 'string' ? [k.textString] : [], all(k)), []); })(card), trayH: g.getExtent().y, cardH: card.getExtent().y };
+      } catch (e) { out[key] = { error: String(e && e.stack || e).slice(0, 300) }; }
+      finally { lively.identity.postcardArt = art; if (card) card.remove(); }
+    };
+    build('unknown', null, 'stamps', true);
+    build('foreign', ['st-kyoto-lantern', 'no-such-stamp', 7], 'stamps', true);
+    build('noart', ['st-kyoto-lantern'], 'stamps', false);
+    build('mine', ['st-kyoto-lantern'], 'mine', true);
+    build('all', art.STAMPS.map((s) => s.id), 'stamps', true);
+    return out;
+  });
+  check('STAND-IN: the shell\'s ids not known: nine stamps, every one faded, the count says "12 stamps", no tooltip says "not collected", and nothing throws', !sts.unknown.error && sts.unknown.tiles === 9 && sts.unknown.faded === 9 && sts.unknown.words.indexOf('12 stamps') >= 0 && sts.unknown.tips.every((x) => x && !/not collected/.test(x)) && sts.unknown.link, sts.unknown);
+  check('STAND-IN: one id the album has and ones it does not (a name and a number): only the known one counts, "1 of 12 stamps", and it comes first and whole', !sts.foreign.error && sts.foreign.tiles === 9 && sts.foreign.faded === 8 && sts.foreign.ids[0] === 'st-kyoto-lantern' && sts.foreign.words.indexOf('1 of 12 stamps') >= 0, sts.foreign);
+  check('STAND-IN: the drawings not loaded: no stamps, no link, no count, and the tray has the height it has with them (the card does not jump when they come)', !sts.noart.error && sts.noart.tiles === 0 && !sts.noart.link && !sts.noart.words.some((x) => / stamps$/.test(x)) && Math.abs(sts.noart.trayH - sts.unknown.trayH) <= 1 && Math.abs(sts.noart.cardH - sts.unknown.cardH) <= 1, [sts.noart, sts.unknown.trayH, sts.unknown.cardH]);
+  check('STAND-IN: the other part: no stamps and no link, "0 cards", the empty state and "Open the Studio"', !sts.mine.error && sts.mine.tiles === 0 && !sts.mine.link && sts.mine.open && sts.mine.words.indexOf('0 cards') >= 0 && sts.mine.words.indexOf('You list no postcards here yet') >= 0, sts.mine);
+  check('STAND-IN: all twelve held: nine whole stamps, none faded, "12 of 12 stamps"', !sts.all.error && sts.all.tiles === 9 && sts.all.faded === 0 && sts.all.words.indexOf('12 of 12 stamps') >= 0, sts.all);
+
+  // The kernel's own call and the loader. `studioStamps` is called with the page's `keo.call` wrapped (only recording the names), and `_loadStamps` on a stand-in whose answer the test gives and which comes after the drawings are
+  // there (the order the real page cannot be made to show every time): the card is drawn again when the ids come, whatever they are, and ids that are not text are dropped.
+  const via = await w.evaluate(() => new Promise((done) => { const k = window.keo, orig = k.call, seen = []; k.call = function (op) { seen.push(op); return orig.apply(this, arguments); };
+    lively.identity.localIdentity.studioStamps((err, r) => { k.call = orig; done({ err: err ? String(err) : null, ops: seen, keys: r ? Object.keys(r) : null, n: r && r.stamps && r.stamps.length }); }); }));
+  check('the kernel asks the shell for studio.stamps (and not for the whole Studio) and gets the ids only', !via.err && via.ops.join() === 'studio.stamps' && via.keys.join() === 'stamps' && via.n === 4, via);
+  const loads = await w.evaluate(() => new Promise((done) => {
+    const P = lively.identity.HomestarController.prototype, li = lively.identity.localIdentity, real = li.studioStamps, out = [];
+    const cases = [{ k: 'good', give: [null, { stamps: ['st-a', 7, 'st-b', null] }] }, { k: 'error', give: [new Error('no'), null] }, { k: 'nolist', give: [null, { stamps: 'st-a' }] }, { k: 'nothing', give: [null, null] }];
+    let i = 0;
+    const next = () => {
+      const c = cases[i++]; if (!c) { li.studioStamps = real; return done(out); }
+      const fake = { _heldStamps: 'untouched', renders: 0, _isLocalId: () => true, _scheduleRender: function () { this.renders++; } };
+      li.studioStamps = function (cb) { setTimeout(() => cb(c.give[0], c.give[1]), 50); };
+      P._loadStamps.call(fake);
+      const early = fake.renders;
+      setTimeout(() => { out.push({ k: c.k, held: fake._heldStamps, early: early, renders: fake.renders }); next(); }, 500);
+    };
+    next();
+  }));
+  const L = (k) => loads.find((x) => x.k === k);
+  check('STAND-IN: the ids come after the drawings: the card is drawn again when they come (two redraws in all), and only ids that are text are kept', L('good').renders === 2 && JSON.stringify(L('good').held) === JSON.stringify(['st-a', 'st-b']), loads);
+  check('STAND-IN: an error, an answer with no list and no answer at all each leave "not known" (null) and the card is drawn again', ['error', 'nolist', 'nothing'].every((k) => L(k).held === null && L(k).renders === 2), loads);
 
   check('nothing was asked for outside the package', t.asked.length === 0, t.asked);
   check('no error on the page', t.errors.length === 0, t.errors);

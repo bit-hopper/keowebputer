@@ -35,6 +35,23 @@ ok('the drawings are only drawings: no script, handler, link or address', drawin
   ok('the emblem on the homestar\'s card is the same drawing as the one at the head of the postcards page', !!page && page.length > 300 && page === card, [page && page.length, card && card.length]);
 }
 
+// the four entries (Mailbox, Map, Stamps, Studio) are solid pills on the homestar's card (Homestar.js, drawn by HomestarUI `pill`) and on the postcards page (its CSS, by `data-tab`): they are
+// two modules and cannot share one list, so the two must agree on the order, each colour, the darker shade under the pointer and how pale an entry that is not built yet is drawn
+{
+  const file = (f) => fs.readFileSync(path.join(KERNEL, 'core', 'lively', 'identity', f), 'utf8');
+  const home = [...file('Homestar.js').matchAll(/\{ name: "(\w+)", view: (?:null|"\w+"), color: "(#[0-9A-Fa-f]{6})", hover: "(#[0-9A-Fa-f]{6})" \}/g)].map((m) => [m[1].toLowerCase(), m[2].toUpperCase(), m[3].toUpperCase()]);
+  const pageCss = [...file('PostcardsPage.js').matchAll(/button\[data-tab=(\w+)\] \{ --pc: (#[0-9A-Fa-f]{6}); --pcd: (#[0-9A-Fa-f]{6}); \}/g)].map((m) => [m[1], m[2].toUpperCase(), m[3].toUpperCase()]);
+  const views = [...(file('PostcardsPage.js').match(/var VIEWS = \[([^\]]*)\]/) || ['', ''])[1].matchAll(/\{ id: "(\w+)", name: "(\w+)"(?:, soon: true)?/g)].map((m) => m[1]);
+  ok('the homestar lists four entries with a colour and a shade under the pointer each', home.length === 4 && home.every((e) => e[1] !== e[2]), home);
+  ok('and the postcards page gives the same four the same two colours, and in the same order as its own list of parts', same(home.map((e) => e[0]), views) && same(sorted(home.map((e) => e.join())), sorted(pageCss.map((e) => e.join()))), [home, pageCss, views]);
+  const pale = file('HomestarUI.js').match(/var PALE_PILL = ([0-9.]+);/), paleCss = file('PostcardsPage.js').match(/button\.soon:hover \{[^}]*opacity: ([0-9.]+);/);
+  ok('an entry that is not built yet is drawn equally pale on the card and on the page', !!pale && !!paleCss && Number(pale[1]) === Number(paleCss[1]) && Number(pale[1]) === 0.45, [pale && pale[1], paleCss && paleCss[1]]);
+  const white = (h) => { const c = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+  const ratio = (h) => 1.05 / (white(h) + 0.05);
+  const ratios = Object.fromEntries(home.map((e) => [e[0], Math.round(ratio(e[1]) * 100) / 100]));
+  ok('white words on each colour: at least 3 to 1 on every one (large or bold text) and at least 4.5 to 1 on all but Map (its green is the project\'s button green, 3.41 to 1: a known shortfall, measured here)', home.every((e) => ratio(e[1]) >= 3) && home.filter((e) => ratio(e[1]) < 4.5).map((e) => e[0]).join() === 'map', ratios);
+}
+
 // ---- what the Studio makes, the store keeps and the format takes -----------------------------------------------------------------------------------------
 const clean = (d) => { try { return S.cleanDraft(JSON.parse(JSON.stringify(d))); } catch (e) { return e.message; } };
 const flat = (v) => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((n) => [n, x[n]])) : x);

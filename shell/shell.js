@@ -560,6 +560,8 @@
     'badges.set': function (a) { return window.keoBadges.set(a.badges); },
     // The postcard Studio (keo-studio.js): the card being made, the person's own photos and stickers, and the stamps they have, sealed on this device. Nothing is sent. Signed in only.
     'studio.open': function () { return window.keoStudio.open(); },
+    // Only the ids of the stamps the person has, for the homestar's Gallery; none of the card, photos or stickers. Signed in only.
+    'studio.stamps': function () { return window.keoStudio.stamps().then(function (ids) { return { stamps: ids }; }); },
     'studio.save': function (a) { return window.keoStudio.save(a.draft); },
     'studio.add': function (a) { return window.keoStudio.add(a.role, a.bytes); },
     'studio.remove': function (a) { return window.keoStudio.remove(a.id); },

@@ -24,13 +24,15 @@ const disk = (page) => page.evaluate(() => new Promise((done, no) => { const q =
 start(args, {}, async (page, t) => {
   phase('A signed out');
   let w = await world(page, 'gate'), r;
-  for (const [op, a] of [['studio.open', {}], ['studio.save', { draft: draft() }], ['studio.add', { role: 'photo', bytes: [1] }], ['studio.remove', { id: 'aaaaaaaaaaaa' }]]) { r = await call(w, op, a); check('signed out, ' + op + ' is refused', !r.ok && /Sign in/.test(r.e), r); }
+  for (const [op, a] of [['studio.open', {}], ['studio.stamps', {}], ['studio.save', { draft: draft() }], ['studio.add', { role: 'photo', bytes: [1] }], ['studio.remove', { id: 'aaaaaaaaaaaa' }]]) { r = await call(w, op, a); check('signed out, ' + op + ' is refused', !r.ok && /Sign in/.test(r.e), r); }
 
   phase('B a card and a picture');
   const ben = await page.evaluate(() => window.keoIdentity.create({ label: 'Ben' }));
   w = await go(page, w, { kind: 'enter' }, 'homestar');
   r = await open(w);
   check('a new identity has no card, no pictures, four stamps and the limits', r.draft === null && r.pictures.length === 0 && r.stamps.length === 4 && r.limits.title === 80 && r.note === '', r);
+  const st = await call(w, 'studio.stamps'), benStamps = r.stamps;
+  check('studio.stamps (what the homestar\'s Gallery asks) gives the four ids that studio.open gives, in the same order, and nothing else: no card, no pictures, no limits', st.ok && flat(st.r) === flat({ stamps: benStamps }) && benStamps.length === 4 && new Set(benStamps).size === 4 && benStamps.every((x) => /^st-[a-z-]+$/.test(x)), st);
   r = await call(w, 'studio.save', { draft: draft() });
   check('a card is kept', r.ok && r.r === true, r);
   r = await add(w, 'photo', webp.data);
@@ -86,12 +88,16 @@ start(args, {}, async (page, t) => {
   check('signing out leads to the start page, not back to the postcards', !(await page.evaluate(() => window.keoIdentity.sessionWorldKey())));
   r = await page.evaluate(() => window.keoStudio.open().then(() => 'opened', (e) => e.message));
   check('and the Studio cannot be opened any more', /Sign in/.test(r), r);
+  r = await page.evaluate(() => window.keoStudio.stamps().then(() => 'answered', (e) => e.message));
+  check('nor the stamps asked for (the Gallery\'s question)', /Sign in/.test(r), r);
 
   phase('H another identity, and removing the first');
   const cleo = await page.evaluate(() => window.keoIdentity.create({ label: 'Cleo' }));
   w = await go(page, w, { kind: 'enter' }, 'homestar');
   r = await open(w);
   check('another identity on this device finds nothing of the first one\'s', r.draft === null && r.pictures.length === 0, r);
+  const cleoStamps = await call(w, 'studio.stamps');
+  check('and is asked for its own stamps: four ids, the ones its own studio.open gives', cleoStamps.ok && flat(cleoStamps.r) === flat({ stamps: r.stamps }) && r.stamps.length === 4, [cleoStamps, r.stamps]);
   await call(w, 'studio.save', { draft: draft({ title: 'Cleo\'s own' }) });
   check('the disk holds both, each under its own identity', (await disk(page)).keys.filter((k) => k.startsWith(ben.did)).length === 2 && (await disk(page)).keys.length === 3);
   const ask = w.evaluate((did) => window.keo.call('identity.remove', { did }, 20000).then((x) => ({ ok: x }), (e) => ({ e: e.message })), ben.did);

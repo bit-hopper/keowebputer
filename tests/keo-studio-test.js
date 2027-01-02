@@ -45,6 +45,13 @@ const pngOf = (w, h) => { const zlib = require('zlib'), table = Array.from({ len
   ok('the stamps are the four the identity starts with', JSON.stringify(o.stamps) === JSON.stringify(P.starterStamps(DID_A)) && o.stamps.length === 4);
   ok('another identity has its own four', JSON.stringify((await mk({ did: DID_B }).st.open()).stamps) === JSON.stringify(P.starterStamps(DID_B)));
   ok('opening writes nothing', keys(A.backend).length === 0);
+  // `stamps`: only the ids, for the homestar's Gallery, which must not have to carry the person's photos and stickers to get them
+  const st4 = await A.st.stamps();
+  ok('`stamps` gives the same four ids as `open`, in the album\'s order, and only ids', Array.isArray(st4) && JSON.stringify(st4) === JSON.stringify(o.stamps) && st4.length === 4 && st4.every((id) => typeof id === 'string' && P.STAMPS.some((s) => s.id === id)), st4);
+  ok('another identity gets its own four from `stamps`', JSON.stringify(await mk({ did: DID_B }).st.stamps()) === JSON.stringify(P.starterStamps(DID_B)) && JSON.stringify(await mk({ did: DID_B }).st.stamps()) !== JSON.stringify(st4));
+  st4.length = 0;
+  ok('what `stamps` gives is a copy: emptying it changes nothing for the next ask', (await A.st.stamps()).length === 4);
+  ok('`stamps` writes nothing and reads no record (a store with a backend that fails on every read still answers)', await (async () => { const dead = S.memoryBackend(); for (const f of ['all', 'get', 'put', 'del']) dead[f] = () => Promise.reject(new Error('disk gone')); return (await mk({ backend: dead }).st.stamps()).length === 4; })() && keys(A.backend).length === 0);
   ok('it says what a card is held to: the card format\'s own limits, and how much of their own a person can keep', Object.keys(P.LIMITS).every((k) => o.limits[k] === P.LIMITS[k]) && o.limits.keepPhotos === S.KEEP.photo && o.limits.keepStickers === S.KEEP.sticker && o.limits.photoBytes === S.PHOTO_BYTES && o.limits.photoKept === S.PHOTO_EDGE && Object.keys(o.limits).length === Object.keys(P.LIMITS).length + 4, o.limits);
   o.limits.title = 1;
   ok('and what it says is a copy: changing it changes no limit', P.LIMITS.title === 80 && (await A.st.open()).limits.title === 80);
