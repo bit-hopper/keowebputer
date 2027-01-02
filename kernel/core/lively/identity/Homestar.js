@@ -61,14 +61,18 @@ module("lively.identity.Homestar")
     var TRANSIT_REFRESH_MS = 60 * 1000;   // matches how long the transit proxy keeps an answer
 
     // The Postcards card of a local identity (_buildPostcardsCard): its inner margin, and its entries in the order they are drawn.
-    // `view` is what the postcards page calls the part, or null for one that is not built (Mailbox, Map). `color` is the entry's solid colour (white words on it) and `hover` the shade
-    // under the pointer. The postcards page draws the same four (PostcardsPage.js, its CSS by `data-tab`); tests/keo-postcardart-test.js compares the two lists.
+    // `view` is what the postcards page calls the part, or null for one that is not built (Mailbox, Map). `color` is the entry's outline and `text` the colour of its words (the green outline is too light for
+    // words on white, so its words are darker). Under the pointer the pill takes a faint shade of its colour: POSTCARDS_HOVER of it over white. The postcards page draws the same four
+    // (PostcardsPage.js, its CSS by `data-tab`, and 6% where this says .06); tests/keo-postcardart-test.js compares the two lists.
     var POSTCARDS_PAD = 20;
     var POSTCARDS_ENTRIES = [
-      { name: "Mailbox", view: null, color: "#1D4ED8", hover: "#1E40AF" }, { name: "Map", view: null, color: "#2F9E5B", hover: "#278A4D" },
-      { name: "Stamps", view: "stamps", color: "#CC0057", hover: "#A80048" }, { name: "Studio", view: "studio", color: "#673AB7", hover: "#553096" },
+      { name: "Mailbox", view: null, color: "#1D4ED8", text: "#1D4ED8" }, { name: "Map", view: null, color: "#2F9E5B", text: "#1F7A45" },
+      { name: "Stamps", view: "stamps", color: "#CC0057", text: "#CC0057" }, { name: "Studio", view: "studio", color: "#673AB7", text: "#673AB7" },
     ];
+    var POSTCARDS_HOVER = 0.06;
     function hexColor(h) { return Color.rgb(parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)); }
+    // `t` of the colour over white, as a colour (the page's CSS says color-mix(in srgb, colour t, #fff), which is the same sum)
+    function hexTint(h, t) { function ch(i) { return Math.round(255 - (255 - parseInt(h.slice(i, i + 2), 16)) * t); } return Color.rgb(ch(1), ch(3), ch(5)); }
 
     // The Gallery of that card shows stamps in a grid of three columns and three rows, or the person's own listed postcards. A stamp is 4 wide to 5 high; in a narrow card the nine shrink to fit.
     var GALLERY_COLS = 3, GALLERY_ROWS = 3, STAMP_W = 104, STAMP_GAP_X = 18, STAMP_GAP_Y = 16, GALLERY_PAD = 16, SWITCH_H = 24;
@@ -989,7 +993,7 @@ module("lively.identity.Homestar")
         POSTCARDS_ENTRIES.forEach(function (e) {
           var pw = textW(e.name, 12, true) + 28;
           if (rx > P && rx + pw > P + inner) { rx = P; ry += ENTRY_H + ENTRY_GAP; }        // the row wraps
-          var opts = { w: pw, h: ENTRY_H, color: hexColor(e.color), hover: hexColor(e.hover) };
+          var opts = { w: pw, h: ENTRY_H, color: hexColor(e.color), textColor: hexColor(e.text), tint: hexTint(e.color, POSTCARDS_HOVER) };
           if (e.view) opts.onClick = function () { self._openPostcardsPage(e.view); };
           else opts.disabled = true;
           var p = pill(rx, ry, e.name, opts);

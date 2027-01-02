@@ -16,7 +16,7 @@ module("lively.identity.HomestarUI")
     var CARD_BORDER = Color.rgb(232, 230, 236);
     var INK = Color.rgb(42, 36, 56);
     var MUTED = Color.rgb(122, 115, 144);
-    var PALE_PILL = 0.45;      // how much of itself a coloured pill keeps while it is not built yet (the postcards page's CSS says the same in PostcardsPage.js: tests/keo-postcardart-test.js compares them)
+    var PALE_PILL = 0.45;      // how much of itself an outlined coloured pill keeps while it is not built yet (the postcards page's CSS says the same in PostcardsPage.js: tests/keo-postcardart-test.js compares them)
 
     // The postmark emblem of the Postcards card (the star in its rings, and three waves): the same drawing as the page where postcards are made shows at its head (PostcardArt.js, WAVE). It is a copy,
     // because loading that file (stamps and stickers as well) for one small drawing would weigh on every homestar; tests/keo-postcardart-test.js checks that the two are the same text.
@@ -207,16 +207,17 @@ module("lively.identity.HomestarUI")
 
       // A rounded pill button: a Box that owns the click, with a non-interactive
       // label centered inside. opts: { primary, color, hover, onClick, w, h, disabled }.
-      // `color` (a Color, with `hover`, the shade under the pointer) makes a SOLID pill of that colour with white words, as `primary` does in pink.
-      // A `disabled` pill that has a `color` keeps it but is drawn pale (PALE_PILL) and takes no press: an entry that is there and not built yet. Without a `color`, a disabled pill is grey.
+      // `color` (a Color) makes an OUTLINED pill: white inside, a 1 px outline of that colour and the words in `textColor` (default: the colour; a colour too light for words on white is given a darker `textColor`).
+      // `tint` (a Color) is the faint shade of the colour that the pill takes under the pointer. There is no solid fill: `primary` alone stays a solid pink pill.
+      // A `disabled` pill that has a `color` keeps it but is drawn pale (PALE_PILL), white inside with no change under the pointer, and takes no press: an entry that is there and not built yet. Without a `color`, a disabled pill is grey.
       pill: function (x, y, text, opts) {
         var UI = lively.identity.HomestarUI;
         var px = 12;
         var h = opts.h || 30;
         var w = opts.w || (UI.textW(text, px, true) + 36);
         var tinted = !!opts.color;
-        var fill = tinted ? opts.color : (opts.primary ? PINK : Color.white);
-        var hover = tinted ? (opts.hover || opts.color) : (opts.primary ? Color.rgb(0xA8, 0x00, 0x48) : PINK_SOFT);
+        var fill = tinted ? Color.white : (opts.primary ? PINK : Color.white);
+        var hover = tinted ? (opts.tint || Color.white) : (opts.primary ? Color.rgb(0xA8, 0x00, 0x48) : PINK_SOFT);
         var box = new lively.morphic.Box(lively.rect(x, y, w, h));
         box.applyStyle({ fill: fill, borderRadius: h / 2, borderWidth: 1, borderColor: tinted ? opts.color : (opts.disabled ? CARD_BORDER : PINK), clipMode: "hidden" });
         UI.noDrag(box);
@@ -224,7 +225,7 @@ module("lively.identity.HomestarUI")
         var lineH = 18;
         var t = UI.label(lively.rect(0, Math.round((h - lineH) / 2) - 2, w, lineH + 4), text, {
           px: px, bold: true, align: "center",
-          color: tinted ? Color.white : (opts.disabled ? MUTED : (opts.primary ? Color.white : PINK)),
+          color: tinted ? (opts.textColor || opts.color) : (opts.disabled ? MUTED : (opts.primary ? Color.white : PINK)),
         });
         box.addMorph(t);
         if (!opts.disabled) {
