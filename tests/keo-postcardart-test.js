@@ -35,21 +35,31 @@ ok('the drawings are only drawings: no script, handler, link or address', drawin
   ok('the emblem on the homestar\'s card is the same drawing as the one at the head of the postcards page', !!page && page.length > 300 && page === card, [page && page.length, card && card.length]);
 }
 
-// the four entries (Mailbox, Map, Stamps, Studio) are solid pills on the homestar's card (Homestar.js, drawn by HomestarUI `pill`) and on the postcards page (its CSS, by `data-tab`): they are
-// two modules and cannot share one list, so the two must agree on the order, each colour, the darker shade under the pointer and how pale an entry that is not built yet is drawn
+// the four entries (Mailbox, Map, Stamps, Studio) are outlined pills on the homestar's card (Homestar.js, drawn by HomestarUI `pill`) and on the postcards page (its CSS, by `data-tab`): they are
+// two modules and cannot share one list, so the two must agree on the order, each outline colour and each colour of words, the faint tint under the pointer, the stronger tint and thicker outline of the open
+// one (the page only), and how pale an entry that is not built yet is drawn. Nothing on either is a solid fill of the entry's colour.
 {
   const file = (f) => fs.readFileSync(path.join(KERNEL, 'core', 'lively', 'identity', f), 'utf8');
-  const home = [...file('Homestar.js').matchAll(/\{ name: "(\w+)", view: (?:null|"\w+"), color: "(#[0-9A-Fa-f]{6})", hover: "(#[0-9A-Fa-f]{6})" \}/g)].map((m) => [m[1].toLowerCase(), m[2].toUpperCase(), m[3].toUpperCase()]);
-  const pageCss = [...file('PostcardsPage.js').matchAll(/button\[data-tab=(\w+)\] \{ --pc: (#[0-9A-Fa-f]{6}); --pcd: (#[0-9A-Fa-f]{6}); \}/g)].map((m) => [m[1], m[2].toUpperCase(), m[3].toUpperCase()]);
+  const home = [...file('Homestar.js').matchAll(/\{ name: "(\w+)", view: (?:null|"\w+"), color: "(#[0-9A-Fa-f]{6})", text: "(#[0-9A-Fa-f]{6})" \}/g)].map((m) => [m[1].toLowerCase(), m[2].toUpperCase(), m[3].toUpperCase()]);
+  const pageCss = [...file('PostcardsPage.js').matchAll(/button\[data-tab=(\w+)\] \{ --pc: (#[0-9A-Fa-f]{6}); --pt: (#[0-9A-Fa-f]{6}); \}/g)].map((m) => [m[1], m[2].toUpperCase(), m[3].toUpperCase()]);
   const views = [...(file('PostcardsPage.js').match(/var VIEWS = \[([^\]]*)\]/) || ['', ''])[1].matchAll(/\{ id: "(\w+)", name: "(\w+)"(?:, soon: true)?/g)].map((m) => m[1]);
-  ok('the homestar lists four entries with a colour and a shade under the pointer each', home.length === 4 && home.every((e) => e[1] !== e[2]), home);
+  ok('the homestar lists four entries with an outline colour and a colour for the words each', home.length === 4, home);
   ok('and the postcards page gives the same four the same two colours, and in the same order as its own list of parts', same(home.map((e) => e[0]), views) && same(sorted(home.map((e) => e.join())), sorted(pageCss.map((e) => e.join()))), [home, pageCss, views]);
+  ok('only Map has words darker than its outline (its green is too light for words on white); the other three use one colour for both', home.filter((e) => e[1] !== e[2]).map((e) => e[0]).join() === 'map', home);
   const pale = file('HomestarUI.js').match(/var PALE_PILL = ([0-9.]+);/), paleCss = file('PostcardsPage.js').match(/button\.soon:hover \{[^}]*opacity: ([0-9.]+);/);
   ok('an entry that is not built yet is drawn equally pale on the card and on the page', !!pale && !!paleCss && Number(pale[1]) === Number(paleCss[1]) && Number(pale[1]) === 0.45, [pale && pale[1], paleCss && paleCss[1]]);
-  const white = (h) => { const c = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
-  const ratio = (h) => 1.05 / (white(h) + 0.05);
-  const ratios = Object.fromEntries(home.map((e) => [e[0], Math.round(ratio(e[1]) * 100) / 100]));
-  ok('white words on each colour: at least 3 to 1 on every one (large or bold text) and at least 4.5 to 1 on all but Map (its green is the project\'s button green, 3.41 to 1: a known shortfall, measured here)', home.every((e) => ratio(e[1]) >= 3) && home.filter((e) => ratio(e[1]) < 4.5).map((e) => e[0]).join() === 'map', ratios);
+  const hover = file('Homestar.js').match(/var POSTCARDS_HOVER = ([0-9.]+);/), css = file('PostcardsPage.js');
+  const hoverCss = css.match(/\.kpp-views button:hover \{ background: color-mix\(in srgb, var\(--pc\) (\d+)%, #fff\); \}/), openCss = css.match(/\.kpp-views button\.on, \.kpp-views button\.on:hover \{ padding: 5px 14px; border-width: 2px; background: color-mix\(in srgb, var\(--pc\) (\d+)%, #fff\); \}/);
+  ok('the tint under the pointer is the same on the card and on the page (6 in 100 of the colour over white), and the open one on the page takes 10 in 100', !!hover && !!hoverCss && Math.round(Number(hover[1]) * 100) === Number(hoverCss[1]) && Number(hoverCss[1]) === 6 && !!openCss && Number(openCss[1]) === 10, [hover && hover[1], hoverCss && hoverCss[1], openCss && openCss[1]]);
+  const baseCss = css.match(/\.kpp-views button \{ [^}]*\}/), soonCss = css.match(/\.kpp-views button\.soon, \.kpp-views button\.soon:hover \{[^}]*\}/);
+  ok('the open pill on the page has no ring, and gives up as much padding as its thicker outline takes, so that no pill changes size (1 px outline and 6 x 15 padding become 2 px and 5 x 14)', !!baseCss && /padding: 6px 15px; border: 1px solid var\(--pc\)/.test(baseCss[0]) && !!openCss && !/box-shadow/.test(openCss[0]) && !/\.kpp-views button\.on[^{]*\{[^}]*box-shadow/.test(css), [baseCss && baseCss[0].slice(0, 160)]);
+  ok('nothing is a solid fill of the entry\'s colour: the page draws each pill white inside (also while it is not built), and the card\'s pill is white unless it is the plain pink "primary" one', !!baseCss && /background: #fff/.test(baseCss[0]) && !/background: var\(--pc\)/.test(css) && !!soonCss && /background: #fff/.test(soonCss[0]) && /var fill = tinted \? Color\.white : /.test(file('HomestarUI.js')), [baseCss && baseCss[0].slice(0, 200), soonCss && soonCss[0]]);
+  const lumOf = (h) => { const c = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+  const mixWhite = (h, t) => '#' + [1, 3, 5].map((i) => Math.round(255 - (255 - parseInt(h.slice(i, i + 2), 16)) * t).toString(16).padStart(2, '0')).join('');
+  const ratio = (a, b) => { const x = lumOf(a), y = lumOf(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const words = Object.fromEntries(home.map((e) => [e[0], [Math.round(ratio(e[2], '#FFFFFF') * 100) / 100, Math.round(ratio(e[2], mixWhite(e[1], 0.06)) * 100) / 100, Math.round(ratio(e[2], mixWhite(e[1], 0.10)) * 100) / 100, Math.round(ratio(e[1], '#FFFFFF') * 100) / 100]]));
+  ok('the words of every entry measure at least 4.5 to 1 on white, on the 6 in 100 tint and on the 10 in 100 tint (measured here: [white, 6%, 10%, outline on white])', home.every((e) => ratio(e[2], '#FFFFFF') >= 4.5 && ratio(e[2], mixWhite(e[1], 0.06)) >= 4.5 && ratio(e[2], mixWhite(e[1], 0.10)) >= 4.5), words);
+  ok('and every outline measures at least 3 to 1 on white (a line, not words); Map\'s, the project\'s button green, is the lowest at 3.41', home.every((e) => ratio(e[1], '#FFFFFF') >= 3) && home.filter((e) => ratio(e[1], '#FFFFFF') < 4.5).map((e) => e[0]).join() === 'map', words);
 }
 
 // ---- what the Studio makes, the store keeps and the format takes -----------------------------------------------------------------------------------------

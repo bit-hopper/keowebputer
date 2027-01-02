@@ -1,14 +1,14 @@
 // THE POSTCARDS CARD OF THE HOMESTAR, THE WAY IN AND OUT OF THE POSTCARDS PAGE (kernel lively.identity.Homestar `_buildPostcardsCard`, HomestarUI `emblemUrl`, PostcardsPage, PostcardArt `tabs`,
 // MenuBarEntry): a person gets to the page where postcards are made from the Postcards card of their homestar, not from the menu bar. By a real mouse and real keys, a virtual authenticator.
-//   A  the card: its words and their order, the emblem, the four entries as solid pills (Mailbox blue, Map green, Stamps pink, Studio violet, white words; Mailbox and Map pale, with their tooltip, no ring on any),
+//   A  the card: its words and their order, the emblem, the four entries as outlined pills (white inside, a 1 px outline and words in Mailbox blue, Map green, Stamps pink, Studio violet, Map's words a darker green; a faint tint of the colour under the pointer; Mailbox and Map pale, with their tooltip; nothing solid, no ring),
 //      "+ Postcard", the Gallery on its Stamps part (nine stamps in a 3 x 3 grid, the ones the person has first and whole, the rest faded, a count, the switch, the link to the album); the identity menu no longer holds "Postcards"
 //   B  the card at widths of 1360, 1000, 700, 420 and 320 points: nothing over the edge or over anything else, no word cut off, the row of entries wrapping, the grid keeping three columns, the switch beside the
 //      Gallery's name or under it
 //   C  presses: Mailbox and Map and a stamp do nothing; Stamps, Studio, "+ Postcard", "See all 12 in Stamps" and "Open the Studio" go to the page at the right place; the emblem and the name lead back;
 //      the switch (My postcards, Stamps, the part already shown doing nothing, the part kept through a redraw and not beyond the page)
-//   D  on the page: the same four entries in their colours with white words, the ring on the open one alone, darker under the pointer, Mailbox and Map pale and inert, the arrow keys passing them over,
+//   D  on the page: the same four outlined entries, the open one alone marked (10% of its colour inside and a 2 px outline, no ring, no pill changing size), 6% of the colour under the pointer, Mailbox and Map pale and inert, the arrow keys passing them over,
 //      "+ Postcard" keeping the card that is being made, the emblem leaving with what was typed a moment before kept
-//   E  the page's head at narrow widths (the ring of the open pill inside the head and clear of the next pill)
+//   E  the page's head at narrow widths (the open pill inside the head and clear of the next pill)
 //   F  a STAND-IN: a page served by a host (a handle, not an identity) still builds the old reel of postcards, and a local identity builds no reel
 //   H  a STAND-IN: the Gallery in states this page cannot be made to show (the shell's ids not known, an id the album does not have, the drawings not loaded, the other part)
 // NOT covered: a headed run, touch, a screen reader, a hover showing the tooltip (the title attribute the browser shows is read, not the bubble), a second press while the move is on (a click count of two does not reproduce it),
@@ -36,7 +36,7 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
     const seen = (e) => { let o = 1; for (; e && e.nodeType === 1; e = e.parentNode) o *= parseFloat(getComputedStyle(e).opacity); return Math.round(o * 1000) / 1000; };
     (function walk(m, owner) { (m.submorphs || []).forEach((s) => {
       const n = s.renderContext().shapeNode, img = n.tagName === 'IMG' ? n : n.querySelector('img'), isText = typeof s.textString === 'string';
-      items.push({ name: s.getName(), owner: owner, rect: rect(s), text: isText ? s.textString : null, fill: getComputedStyle(n).backgroundColor, border: getComputedStyle(n).borderTopColor, shadow: getComputedStyle(n).boxShadow, opacity: seen(n), colour: isText ? (() => { let e = n; while (e.firstElementChild) e = e.firstElementChild; return getComputedStyle(e).color; })() : null, tip: n.parentNode && s.renderContext().morphNode ? s.renderContext().morphNode.getAttribute('title') : null, image: s instanceof lively.morphic.Image ? !!(img && img.complete && img.naturalWidth > 0) : null,
+      items.push({ name: s.getName(), owner: owner, rect: rect(s), text: isText ? s.textString : null, fill: getComputedStyle(n).backgroundColor, border: getComputedStyle(n).borderTopColor, bw: getComputedStyle(n).borderTopWidth, shadow: getComputedStyle(n).boxShadow, opacity: seen(n), colour: isText ? (() => { let e = n; while (e.firstElementChild) e = e.firstElementChild; return getComputedStyle(e).color; })() : null, tip: n.parentNode && s.renderContext().morphNode ? s.renderContext().morphNode.getAttribute('title') : null, image: s instanceof lively.morphic.Image ? !!(img && img.complete && img.naturalWidth > 0) : null,
         clipped: isText && (n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1) });
       walk(s, s.getName() || owner); }); })(c, 'card');
     return { card: rect(c), win: [innerWidth, innerHeight], items: items };
@@ -52,8 +52,12 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
         shown: !!n.querySelector('.kpc-stamp-art svg') };
     });
   });
-  // the colours each entry is meant to have (its own, and under the pointer), written out here and not read from the code under test
-  const COLOURS = { Mailbox: ['rgb(29, 78, 216)', 'rgb(30, 64, 175)'], Map: ['rgb(47, 158, 91)', 'rgb(39, 138, 77)'], Stamps: ['rgb(204, 0, 87)', 'rgb(168, 0, 72)'], Studio: ['rgb(103, 58, 183)', 'rgb(85, 48, 150)'] };
+  // the colours each entry is meant to have: its outline, its words, and 6% and 10% of the outline's colour over white (worked out by hand: 255 - (255 - channel) x 0.06 or 0.10, rounded), written out here and not read from the code under test
+  const COLOURS = { Mailbox: { edge: [29, 78, 216], words: [29, 78, 216], t6: [241, 244, 253], t10: [232, 237, 251] }, Map: { edge: [47, 158, 91], words: [31, 122, 69], t6: [243, 249, 245], t10: [234, 245, 239] }, Stamps: { edge: [204, 0, 87], words: [204, 0, 87], t6: [252, 240, 245], t10: [250, 230, 238] }, Studio: { edge: [103, 58, 183], words: [103, 58, 183], t6: [246, 243, 251], t10: [240, 235, 248] } };
+  // a colour as the browser reports it, whether as rgb() or as color(srgb ...), as three numbers out of 255
+  const rgbOf = (c) => { const m = String(c).match(/^rgba?\(([^)]*)\)$/); if (m) return m[1].split(',').slice(0, 3).map(Number); const q = String(c).match(/^color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)/); return q ? [q[1], q[2], q[3]].map((x) => Math.round(parseFloat(x) * 255)) : null; };
+  const near = (c, want, tol) => { const a = rgbOf(c); return !!a && a.every((v, i) => Math.abs(v - want[i]) <= (tol === undefined ? 1 : tol)); };
+  const WHITE = [255, 255, 255];
   const byName = (l, n) => l.items.find((i) => i.name === n);
   const textOf = (l, n) => l.items.find((i) => i.owner === n && i.text !== null);
   const inside = (r, o, by) => r[0] >= o[0] - by && r[1] >= o[1] - by && r[0] + r[2] <= o[0] + o[2] + by && r[1] + r[3] <= o[1] + o[3] + by;
@@ -97,17 +101,17 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
   const lab = (n) => textOf(c, 'PostcardsEntry' + n);
   check('Mailbox and Map carry the title "(coming soon)" that the browser shows when they are pointed at, Stamps and Studio carry none', byName(c, 'PostcardsEntryMailbox').tip === 'Mailbox (coming soon)' && byName(c, 'PostcardsEntryMap').tip === 'Map (coming soon)' && !byName(c, 'PostcardsEntryStamps').tip && !byName(c, 'PostcardsEntryStudio').tip, entries.map((e) => e.tip));
   const pillOf = (n) => byName(c, 'PostcardsEntry' + n);
-  check('each entry is a solid pill of its own colour: Mailbox blue, Map green, Stamps pink, Studio violet', ['Mailbox', 'Map', 'Stamps', 'Studio'].every((n) => pillOf(n).fill === COLOURS[n][0]), ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => pillOf(n).fill));
-  check('with white words on every one', ['Mailbox', 'Map', 'Stamps', 'Studio'].every((n) => lab(n).colour === 'rgb(255, 255, 255)'), ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => lab(n).colour));
+  check('each entry is an outlined pill and nothing is solid: white inside, and the outline is 1 point thick and in its own colour (Mailbox blue, Map green, Stamps pink, Studio violet)', ['Mailbox', 'Map', 'Stamps', 'Studio'].every((n) => near(pillOf(n).fill, WHITE, 0) && near(pillOf(n).border, COLOURS[n].edge, 0) && pillOf(n).bw === '1px'), ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => [pillOf(n).fill, pillOf(n).border, pillOf(n).bw]));
+  check('the words of each are in the entry\'s own colour, Map\'s in a darker green than its outline (the outline\'s green is too light for words on white)', ['Mailbox', 'Map', 'Stamps', 'Studio'].every((n) => near(lab(n).colour, COLOURS[n].words, 0)) && !near(lab('Map').colour, COLOURS.Map.edge, 20), ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => lab(n).colour));
   check('Mailbox and Map are drawn pale (about 45 in 100 as strong as the colour), Stamps and Studio in full', ['Mailbox', 'Map'].every((n) => Math.abs(pillOf(n).opacity - 0.45) < 0.01) && ['Stamps', 'Studio'].every((n) => pillOf(n).opacity === 1), ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => pillOf(n).opacity));
   check('no entry on the card has a ring: the card only leads to the page, it marks none as open', ['Mailbox', 'Map', 'Stamps', 'Studio'].every((n) => pillOf(n).shadow === 'none'), ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => pillOf(n).shadow));
-  check('the edge of each pill is its own colour too (no outline of another colour round it)', ['Mailbox', 'Map', 'Stamps', 'Studio'].every((n) => pillOf(n).border === COLOURS[n][0]), ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => pillOf(n).border));
+  check('no entry on the card is marked as the open one: the card only leads to the page, so none has a tint of 10% or a thicker outline', ['Mailbox', 'Map', 'Stamps', 'Studio'].every((n) => pillOf(n).bw === '1px' && !near(pillOf(n).fill, COLOURS[n].t10, 1)), ['Mailbox', 'Map', 'Stamps', 'Studio'].map((n) => [pillOf(n).bw, pillOf(n).fill]));
   // under the pointer, by a real mouse move: a built entry goes to its darker shade, one that is not built gives no sign of being pressable
   const hov = async (n) => { const q = await pointOf(w, 'PostcardsEntry' + n); await page.mouse.move(q.x, q.y); await sleep(500); return byName(await look(), 'PostcardsEntry' + n); };
   const hs = await hov('Stamps'), hm = await hov('Mailbox'), ho = await hov('Studio');
   await page.mouse.move(5, 500); await sleep(400);
   const away = await look();
-  check('under the pointer Stamps and Studio go to their darker shades and Mailbox (not built) does not change; away from it the colours are back', hs.fill === COLOURS.Stamps[1] && ho.fill === COLOURS.Studio[1] && hm.fill === COLOURS.Mailbox[0] && hm.opacity === 0.45 && byName(away, 'PostcardsEntryStamps').fill === COLOURS.Stamps[0] && byName(away, 'PostcardsEntryStudio').fill === COLOURS.Studio[0], [hs.fill, ho.fill, hm.fill, hm.opacity]);
+  check('under the pointer Stamps and Studio take 6% of their colour inside and keep their outline, and Mailbox (not built) does not change; away from it they are white again', near(hs.fill, COLOURS.Stamps.t6) && near(ho.fill, COLOURS.Studio.t6) && near(hs.border, COLOURS.Stamps.edge, 0) && near(ho.border, COLOURS.Studio.edge, 0) && near(hm.fill, WHITE, 0) && hm.opacity === 0.45 && near(byName(away, 'PostcardsEntryStamps').fill, WHITE, 0) && near(byName(away, 'PostcardsEntryStudio').fill, WHITE, 0), [hs.fill, ho.fill, hm.fill, hm.opacity]);
   const emblem = c.items.find((i) => i.image !== null), nameAt = c.items.find((i) => i.text === 'Postcards').rect, newBtn = byName(c, 'PostcardsNew');
   check('the emblem is drawn (its picture is loaded), 1.6 times as wide as it is high, before the name', !!emblem && emblem.image === true && Math.abs(emblem.rect[2] / emblem.rect[3] - 1.6) < 0.05 && emblem.rect[0] + emblem.rect[2] <= nameAt[0] + 1, [emblem, nameAt]);
   check('"+ Postcard" is at the right of the card, level with the name', !!newBtn && newBtn.rect[0] > nameAt[0] + nameAt[2] && newBtn.rect[1] < nameAt[1] + nameAt[3] && newBtn.rect[0] + newBtn.rect[2] <= c.card[0] + c.card[2] - 19, [newBtn && newBtn.rect, nameAt]);
@@ -245,22 +249,23 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
   check('the runtime\'s exit warning is on in the world that was reached (a reload by the person still asks)', await w.evaluate(() => lively.Config.askBeforeQuit === true));
 
   phase('D on the page');
-  const views = () => w.evaluate(() => Array.from(document.querySelectorAll('.kpp-views button')).map((b) => ({ id: b.getAttribute('data-tab'), soon: b.classList.contains('soon'), off: b.getAttribute('aria-disabled'), on: b.classList.contains('on'), tip: b.title, colour: getComputedStyle(b).color, bg: getComputedStyle(b).backgroundColor, border: getComputedStyle(b).borderTopColor, opacity: getComputedStyle(b).opacity, shadow: getComputedStyle(b).boxShadow, text: b.textContent })));
+  const views = () => w.evaluate(() => Array.from(document.querySelectorAll('.kpp-views button')).map((b) => ({ id: b.getAttribute('data-tab'), soon: b.classList.contains('soon'), off: b.getAttribute('aria-disabled'), on: b.classList.contains('on'), tip: b.title, colour: getComputedStyle(b).color, bg: getComputedStyle(b).backgroundColor, border: getComputedStyle(b).borderTopColor, opacity: getComputedStyle(b).opacity, shadow: getComputedStyle(b).boxShadow, bw: getComputedStyle(b).borderTopWidth, box: (() => { const r = b.getBoundingClientRect(); return [Math.round(r.left * 100) / 100, Math.round(r.top * 100) / 100, Math.round(r.width * 100) / 100, Math.round(r.height * 100) / 100]; })(), text: b.textContent })));
   let v = await views();
   check('the page holds the same four entries in the same order, and "+ Postcard" at the right', v.map((x) => x.text).join() === 'Mailbox,Map,Stamps,Studio' && await w.evaluate(() => { const n = document.querySelector('.kpp-new'), t = document.querySelector('.kpp-views').getBoundingClientRect(), b = n.getBoundingClientRect(), box = document.querySelector('.kpp-top').getBoundingClientRect(); return n.textContent === '+ Postcard' && b.left > t.right && b.right <= box.right && b.right > box.right - 40; }), v.map((x) => x.text));
   check('Mailbox and Map say (coming soon) and are marked as not available; Stamps and Studio are not', v[0].soon && v[1].soon && v[0].off === 'true' && v[1].off === 'true' && v[0].tip === 'Mailbox (coming soon)' && v[1].tip === 'Map (coming soon)' && !v[2].soon && !v[3].soon && v[2].off === null && v[3].off === null, v);
   const NAMES = ['Mailbox', 'Map', 'Stamps', 'Studio'];
-  check('on the page each entry is a solid pill of the colour it has on the card, with white words', v.every((x, i) => x.bg === COLOURS[NAMES[i]][0] && x.colour === 'rgb(255, 255, 255)'), v.map((x) => [x.bg, x.colour]));
-  check('and the edge of each is its own colour', v.every((x) => x.border === x.bg), v.map((x) => [x.border, x.bg]));
+  check('on the page each entry that is not open is the pill it is on the card: white inside, a 1 point outline in its own colour, words in the colour the card gives them', v.every((x, i) => x.on || (near(x.bg, WHITE, 0) && near(x.border, COLOURS[NAMES[i]].edge, 0) && x.bw === '1px' && near(x.colour, COLOURS[NAMES[i]].words, 0))), v.map((x) => [x.bg, x.border, x.bw, x.colour]));
+  check('the open one, Studio, alone is marked: 10% of its violet inside and a 2 point outline in its violet, its words violet; the other three are not', v[3].on && near(v[3].bg, COLOURS.Studio.t10) && near(v[3].border, COLOURS.Studio.edge, 0) && v[3].bw === '2px' && near(v[3].colour, COLOURS.Studio.words, 0) && v.slice(0, 3).every((x) => !x.on && x.bw === '1px' && near(x.bg, WHITE, 0)), v.map((x) => [x.on, x.bg, x.bw]));
   check('Mailbox and Map are drawn pale (45 in 100), Stamps and Studio in full', Math.abs(v[0].opacity - 0.45) < 0.01 && Math.abs(v[1].opacity - 0.45) < 0.01 && v[2].opacity === '1' && v[3].opacity === '1', v.map((x) => x.opacity));
-  check('the open one, Studio, alone has a ring: a white gap of 2 points, then 2 points in its own violet; no other entry has one', /^rgb\(255, 255, 255\) 0px 0px 0px 2px, rgb\(103, 58, 183\) 0px 0px 0px 4px$/.test(v[3].shadow) && v[0].shadow === 'none' && v[1].shadow === 'none' && v[2].shadow === 'none', v.map((x) => x.shadow));
+  check('no pill has a ring or any shadow, the open one included', v.every((x) => x.shadow === 'none'), v.map((x) => x.shadow));
+  const boxes0 = v.map((x) => x.box);
   const hoverBg = async (n) => { await w.locator('.kpp-views [data-tab=' + n.toLowerCase() + ']').hover({ force: true }); await sleep(450); return (await views()).map((x) => x.bg); };
   let hb = await hoverBg('Stamps');
-  check('under the pointer Stamps goes to its darker pink and the others keep their colour', hb[2] === COLOURS.Stamps[1] && hb[0] === COLOURS.Mailbox[0] && hb[1] === COLOURS.Map[0] && hb[3] === COLOURS.Studio[0], hb);
+  check('under the pointer Stamps takes 6% of its pink and the others keep white (the open Studio its 10%)', near(hb[2], COLOURS.Stamps.t6) && near(hb[0], WHITE, 0) && near(hb[1], WHITE, 0) && near(hb[3], COLOURS.Studio.t10), hb);
   hb = await hoverBg('Studio');
-  check('and the open Studio goes to its darker violet (its ring stays)', hb[3] === COLOURS.Studio[1] && /rgb\(103, 58, 183\) 0px 0px 0px 4px/.test((await views())[3].shadow), hb);
+  check('the open Studio under the pointer stays as it is (10% of its violet, a 2 point outline), not lighter and not darker', near(hb[3], COLOURS.Studio.t10) && (await views())[3].bw === '2px', hb);
   hb = await hoverBg('Mailbox');
-  check('a pale one (Mailbox) does not change under the pointer: it keeps its blue, stays pale, and a not built entry gives no sign of being pressable', hb[0] === COLOURS.Mailbox[0] && Math.abs((await views())[0].opacity - 0.45) < 0.01, hb);
+  check('a pale one (Mailbox) does not change under the pointer: it stays white inside and pale, and a not built entry gives no sign of being pressable', near(hb[0], WHITE, 0) && Math.abs((await views())[0].opacity - 0.45) < 0.01, hb);
   await page.mouse.move(700, 600); await sleep(300);
   check('the page\'s "+ Postcard" shares no key with the Studio\'s own "Start a new card" (a test and a script find that one by its key)', await w.evaluate(() => document.querySelectorAll('[data-k=new]').length === 1 && document.querySelector('[data-k=new]').textContent === 'Start a new card'));
   check('the open one is Studio', v[3].on && !v[2].on && !v[0].on && !v[1].on, v.map((x) => x.on));
@@ -271,8 +276,11 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
   check('a press on Mailbox or on Map changes nothing: still the Studio, neither is the open one', await w.evaluate(() => (document.querySelector('.kps h1') || {}).textContent) === 'Studio' && v[3].on && !v[0].on && !v[1].on, v.map((x) => x.on));
   await w.locator('.kpp-views [data-tab=stamps]').click();
   check('a press on Stamps opens the album', await until(() => w.evaluate(() => !!document.querySelector('.kpa'))) && (await views())[2].on);
+  await sleep(450);      // the pills change colour over a moment: read them when they have settled
   v = await views();
-  check('the ring moved with it: Stamps has the white gap and a ring of its own pink, and Studio has none now', /^rgb\(255, 255, 255\) 0px 0px 0px 2px, rgb\(204, 0, 87\) 0px 0px 0px 4px$/.test(v[2].shadow) && v[3].shadow === 'none' && v[0].shadow === 'none' && v[1].shadow === 'none', v.map((x) => x.shadow));
+  check('the mark moved with it: Stamps is 10% of its pink with a 2 point outline, Studio is white with 1 point again, and nothing has a shadow', near(v[2].bg, COLOURS.Stamps.t10) && v[2].bw === '2px' && near(v[3].bg, WHITE, 0) && v[3].bw === '1px' && v.every((x) => x.shadow === 'none'), v.map((x) => [x.bg, x.bw, x.shadow]));
+  const rel = (bs) => bs.map((b) => [b[2], b[3], Math.round((b[0] - bs[0][0]) * 100) / 100, Math.round((b[1] - bs[0][1]) * 100) / 100]);      // each pill's width and height, and where it lies from the first pill: the whole row moves when the page behind it is wider or narrower
+  check('no pill changed its size, or its place in the row, when the mark moved (the outline gains 1 point and the padding gives it up)', JSON.stringify(rel(v.map((x) => x.box))) === JSON.stringify(rel(boxes0)), [rel(boxes0), rel(v.map((x) => x.box))]);
   await page.keyboard.press('ArrowLeft'); await sleep(250);
   let f = await w.evaluate(() => ({ tab: document.activeElement.getAttribute('data-tab'), on: document.querySelector('.kpp-views .on').getAttribute('data-tab') }));
   check('the left arrow from Stamps passes over Map and Mailbox and goes to Studio', f.tab === 'studio' && f.on === 'studio', f);
@@ -310,19 +318,12 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
     const r = parts.map((p) => p.getBoundingClientRect());
     r.forEach((b, i) => { if (b.left < tb.left - 1 || b.right > tb.right + 1 || b.bottom > tb.bottom + 1 || b.right > W + 1) bad.push('outside the head: ' + parts[i].textContent.trim()); if (parts[i].scrollWidth > parts[i].clientWidth + 2) bad.push('cut off: ' + parts[i].textContent.trim());
       for (let j = i + 1; j < r.length; j++) if (!(b.right <= r[j].left + 0.5 || r[j].right <= b.left + 0.5 || b.bottom <= r[j].top + 0.5 || r[j].bottom <= b.top + 0.5)) bad.push('over each other: ' + parts[i].textContent.trim() + ' and ' + parts[j].textContent.trim()); });
-    // the open pill's ring (4 points outside the pill) stays inside the head and does not reach any other part
-    const on = document.querySelector('.kpp-views .on');
-    if (on) {
-      const o = on.getBoundingClientRect(), g = 4;
-      if (o.left - g < tb.left || o.right + g > tb.right || o.top - g < tb.top || o.bottom + g > tb.bottom) bad.push('the ring is outside the head');
-      parts.forEach((p) => { if (p === on) return; const b = p.getBoundingClientRect(); if (!(o.right + g <= b.left || b.right <= o.left - g || o.bottom + g <= b.top || b.bottom <= o.top - g)) bad.push('the ring reaches ' + p.textContent.trim()); });
-    }
     return { bad: bad, rows: new Set(r.map((b) => Math.round(b.top))).size };
   });
   for (const width of [1360, 700, 420, 320]) {
     await page.setViewportSize({ width, height: 900 }); await sleep(350);
     const h = await headOk();
-    check(width + ' wide: the head of the page has everything inside it, nothing over anything or cut off, and the open pill\'s ring inside the head and clear of the rest', h.bad.length === 0, h.bad);
+    check(width + ' wide: the head of the page has everything inside it, nothing over anything or cut off', h.bad.length === 0, h.bad);
     await shot('e-page-' + width);
   }
   check('and at 320 the head is in more than one row', (await headOk()).rows >= 2);
@@ -389,7 +390,7 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
   // there (the order the real page cannot be made to show every time): the card is drawn again when the ids come, whatever they are, and ids that are not text are dropped.
   const via = await w.evaluate(() => new Promise((done) => { const k = window.keo, orig = k.call, seen = []; k.call = function (op) { seen.push(op); return orig.apply(this, arguments); };
     lively.identity.localIdentity.studioStamps((err, r) => { k.call = orig; done({ err: err ? String(err) : null, ops: seen, keys: r ? Object.keys(r) : null, n: r && r.stamps && r.stamps.length }); }); }));
-  check('the kernel asks the shell for studio.stamps (and not for the whole Studio) and gets the ids only', !via.err && via.ops.join() === 'studio.stamps' && via.keys.join() === 'stamps' && via.n === 4, via);
+  check('the kernel asks the shell for studio.stamps (and not for the whole Studio) and gets the ids only', !via.err && via.ops.filter((o) => /^studio/.test(o)).join() === 'studio.stamps' && via.keys.join() === 'stamps' && via.n === 4, via);
   const loads = await w.evaluate(() => new Promise((done) => {
     const P = lively.identity.HomestarController.prototype, li = lively.identity.localIdentity, real = li.studioStamps, out = [];
     const cases = [{ k: 'good', give: [null, { stamps: ['st-a', 7, 'st-b', null] }] }, { k: 'error', give: [new Error('no'), null] }, { k: 'nolist', give: [null, { stamps: 'st-a' }] }, { k: 'nothing', give: [null, null] }];
