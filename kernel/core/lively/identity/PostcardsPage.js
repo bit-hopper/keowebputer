@@ -34,9 +34,13 @@ module("lively.identity.PostcardsPage")
         // the menu bar is above the page, the presence panel lies over its lower right corner
         ".kpp-in { container: kpp / inline-size; max-width: 1280px; margin: 0 auto; padding: 68px 24px 96px; } .kpp-in.stamps { max-width: 1160px; }",
         ".kpp-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; padding: 13px 20px; border: 1px solid var(--line); border-radius: 14px; background: #fff; } .kpp-top > .kpp-home { display: inline-flex; align-items: center; gap: 8px; padding: 0 6px 0 0; border: none; border-radius: 99px; background: none; color: inherit; font-size: 16px; font-weight: 700; text-align: left; } .kpp-top > .kpp-home svg { width: 40px; height: 28px; }",
-        ".kpp-views { display: flex; flex-wrap: wrap; gap: 8px; } .kpp-views button { padding: 6px 15px; border: 1px solid var(--berry); border-radius: 99px; background: #fff; color: var(--berryink); font-size: 13px; font-weight: 700; } .kpp-views button:hover { background: var(--soft); } .kpp-views button.on { background: var(--berry); color: #fff; }",
-        // an entry that is not built yet: grey, and a press does nothing
-        ".kpp-views button.soon, .kpp-views button.soon:hover { border-color: var(--line); background: #fff; color: var(--muted); cursor: default; } .kpp-views button.soon:active { transform: none; }",
+        // each entry is a solid pill of its own colour (--pc, and --pcd under the pointer) with white words: the homestar's Postcards card draws the same four (Homestar.js POSTCARDS_ENTRIES)
+        ".kpp-views { display: flex; flex-wrap: wrap; gap: 8px; } .kpp-views button { --pc: var(--berry); --pcd: var(--berrydark); padding: 6px 15px; border: 1px solid var(--pc); border-radius: 99px; background: var(--pc); color: #fff; font-size: 13px; font-weight: 700; } .kpp-views button:hover { background: var(--pcd); border-color: var(--pcd); }",
+        ".kpp-views button[data-tab=mailbox] { --pc: #1D4ED8; --pcd: #1E40AF; } .kpp-views button[data-tab=map] { --pc: #2F9E5B; --pcd: #278A4D; } .kpp-views button[data-tab=stamps] { --pc: #CC0057; --pcd: #A80048; } .kpp-views button[data-tab=studio] { --pc: #673AB7; --pcd: #553096; }",
+        // the open one alone has a ring: a white gap, then a ring of its own colour
+        ".kpp-views button.on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--pc); }",
+        // an entry that is not built yet: its colour, drawn pale, and a press does nothing
+        ".kpp-views button.soon, .kpp-views button.soon:hover { border-color: var(--pc); background: var(--pc); opacity: .45; cursor: default; } .kpp-views button.soon:active { transform: none; }",
         ".kpp-new { margin-left: auto; padding: 6px 16px; font-size: 13px; }",
         ".kpp-view { padding: 22px 0; animation: kpp-in 190ms ease-out both; } @keyframes kpp-in { from { opacity: 0; translate: 0 6px; } }",
         ".kpp-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 13px; border-bottom: 1px solid var(--line); } .kpp-names { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; } .kpp-head h1 { margin: 0; font-size: 24px; line-height: 1.1; font-weight: 700; } .kpp-count { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }",

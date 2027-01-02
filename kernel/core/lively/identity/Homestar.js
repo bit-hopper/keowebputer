@@ -61,12 +61,17 @@ module("lively.identity.Homestar")
     var TRANSIT_REFRESH_MS = 60 * 1000;   // matches how long the transit proxy keeps an answer
 
     // The Postcards card of a local identity (_buildPostcardsCard): its inner margin, and its entries in the order they are drawn.
-    // `view` is what the postcards page calls the part, or null for one that is not built (Mailbox, Map).
+    // `view` is what the postcards page calls the part, or null for one that is not built (Mailbox, Map). `color` is the entry's solid colour (white words on it) and `hover` the shade
+    // under the pointer. The postcards page draws the same four (PostcardsPage.js, its CSS by `data-tab`); tests/keo-postcardart-test.js compares the two lists.
     var POSTCARDS_PAD = 20;
     var POSTCARDS_ENTRIES = [
-      { name: "Mailbox", view: null }, { name: "Map", view: null },
-      { name: "Stamps", view: "stamps" }, { name: "Studio", view: "studio" },
+      { name: "Mailbox", view: null, color: "#1D4ED8", hover: "#1E40AF" }, { name: "Map", view: null, color: "#2F9E5B", hover: "#278A4D" },
+      { name: "Stamps", view: "stamps", color: "#CC0057", hover: "#A80048" }, { name: "Studio", view: "studio", color: "#673AB7", hover: "#553096" },
     ];
+    function hexColor(h) { return Color.rgb(parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)); }
+
+    // The Gallery of that card shows stamps in a grid of three columns and three rows, or the person's own listed postcards. A stamp is 4 wide to 5 high; in a narrow card the nine shrink to fit.
+    var GALLERY_COLS = 3, GALLERY_ROWS = 3, STAMP_W = 104, STAMP_GAP_X = 18, STAMP_GAP_Y = 16, GALLERY_PAD = 16, SWITCH_H = 24;
 
     // Centred words that wrap to width `w`, added to `parent` at (x, y). The lines are counted from the text's estimated width (HomestarUI.textW,
     // which is a little more than the real one), so a line too many shows as air and never as a clipped word. Returns the y below the last line.
@@ -165,6 +170,8 @@ module("lively.identity.Homestar")
         this._avatarLoading = {};
         this._orbitT0 = null;       // when the rings started turning
         this._renderTimer = null;
+        this._heldStamps = null;    // a local identity's Gallery: the ids of the stamps the person has; null = not asked yet, or the shell could not say (every stamp is then drawn faded)
+        this._postcardsView = "stamps";   // which of its two parts the Gallery shows, "stamps" or "mine"; kept through every redraw of this page, and not beyond it: the page opens on the stamps
       },
     },
 
@@ -206,6 +213,7 @@ module("lively.identity.Homestar")
         this._loadTransit();
         this._loadBadges();
         this._loadWiki();
+        this._loadStamps();
         if (this._viewer && !this._isOwner) {
           getJSON(base + "/friend-status", function (err, body) {
             self._friendStatus = (body && body.status) || "none";
@@ -222,6 +230,20 @@ module("lively.identity.Homestar")
           var ok = body && Array.isArray(body.constellations);
           self._constellations = ok && !body.locked ? body.constellations : null;
           self._constellationsInfo = ok ? { hiddenCount: body.hiddenCount || 0, visibility: body.visibility || null } : null;
+          self._scheduleRender();
+        });
+      },
+
+      // A local identity's Postcards card draws the stamps in its Gallery. What it needs comes in two parts, each of which only ever redraws the page: the module that holds the twelve
+      // drawings (PostcardArt.js, loaded here and only for a local identity: a page a host serves never shows a stamp and should not weigh more for it) and the ids of the stamps the person
+      // has, asked of the shell (`studio.stamps`: ids and nothing else). If either does not come, the stamps are drawn faded (or not at all) and the rest of the card is whole.
+      _loadStamps: function () {
+        var self = this, li = lively.identity.localIdentity;
+        if (!this._isLocalId()) return;
+        lively.require("lively.identity.PostcardArt").toRun(function () { self._scheduleRender(); });
+        if (!li || !li.studioStamps) return;
+        li.studioStamps(function (err, r) {
+          self._heldStamps = !err && r && Array.isArray(r.stamps) ? r.stamps.filter(function (id) { return typeof id === "string"; }) : null;
           self._scheduleRender();
         });
       },
@@ -938,8 +960,10 @@ module("lively.identity.Homestar")
       },
 
       // The card of a local identity: the emblem and "Postcards" with a line
-      // under them and "+ Postcard" at the right; the four entries in a row that wraps; under a line the Gallery, which has nothing in it yet.
-      // Mailbox and Map are not built: they are drawn grey, say so in their tooltip, and a press does nothing. Returns the y below the card.
+      // under them and "+ Postcard" at the right; the four entries in a row that wraps, each a solid pill of its own colour with white words; under a line the Gallery.
+      // Mailbox and Map are not built: they keep their colour but are drawn pale, say so in their tooltip, and a press does nothing. No entry is marked as the open one: the card only leads to the page.
+      // The Gallery has two parts, chosen by a small switch at the right of its head (Stamps | My postcards): the stamps (nine of them, the ones the person has first) or the postcards the person
+      // has chosen to list, which are only their own and which nothing can list yet. Returns the y below the card.
       _buildPostcardsCard: function (x, y, w) {
         var self = this, P = POSTCARDS_PAD, inner = w - P * 2;
         var card = panel(lively.rect(x, y, w, 300));
@@ -965,7 +989,7 @@ module("lively.identity.Homestar")
         POSTCARDS_ENTRIES.forEach(function (e) {
           var pw = textW(e.name, 12, true) + 28;
           if (rx > P && rx + pw > P + inner) { rx = P; ry += ENTRY_H + ENTRY_GAP; }        // the row wraps
-          var opts = { w: pw, h: ENTRY_H };
+          var opts = { w: pw, h: ENTRY_H, color: hexColor(e.color), hover: hexColor(e.hover) };
           if (e.view) opts.onClick = function () { self._openPostcardsPage(e.view); };
           else opts.disabled = true;
           var p = pill(rx, ry, e.name, opts);
@@ -982,29 +1006,104 @@ module("lively.identity.Homestar")
         rule.eventsAreIgnored = true;
         card.addMorph(rule);
         yy += 12;
-        card.addMorph(label(lively.rect(P - 4, yy, textW("Gallery", 12, true) + 8, 20), "Gallery", { px: 12, bold: true }));
-        card.addMorph(label(lively.rect(P - 4 + textW("Gallery", 12, true) + 8, yy, textW("0 cards", 12, false) + 8, 20), "0 cards", { px: 12, color: MUTED }));
-        yy += 28;
+        // The head of the Gallery: its name and what it holds, and the switch between its two parts. The switch sits at the right when all three fit in a row, else under them.
+        var art = lively.identity.postcardArt, mine = this._postcardsView === "mine";
+        var total = art ? art.STAMPS.length : 0;
+        var heldIds = this._heldStamps;
+        var held = art && heldIds ? art.STAMPS.filter(function (s) { return heldIds.indexOf(s.id) >= 0; }).map(function (s) { return s.id; }) : null;    // null: not known, so every stamp is drawn faded
+        var countText = mine ? "0 cards" : !art ? "" : held ? held.length + " of " + total + " stamps" : total + " stamps";
+        var gw = textW("Gallery", 12, true) + 8, cw = countText ? textW(countText, 12, false) + 8 : 0;
+        card.addMorph(label(lively.rect(P - 4, yy, gw, 20), "Gallery", { px: 12, bold: true }));
+        if (countText) card.addMorph(label(lively.rect(P - 4 + gw, yy, cw, 20), countText, { px: 12, color: MUTED }));
 
-        // Nothing is shown here yet: the cards a person chooses to show will be drawn in this tray
+        var SEGS = [{ key: "stamps", text: "Stamps" }, { key: "mine", text: "My postcards" }];
+        var segW = SEGS.map(function (s) { return Math.ceil(textW(s.text, 12, true)) + 24; });
+        var swW = segW[0] + segW[1] + 2, sameRow = gw + cw + 12 + swW <= inner;
+        var sw = new lively.morphic.Box(lively.rect(sameRow ? P + inner - swW : P, sameRow ? yy - 2 : yy + 24, swW, SWITCH_H));
+        sw.applyStyle({ fill: PAGE_FILL, borderRadius: SWITCH_H / 2, borderWidth: 1, borderColor: CARD_BORDER, clipMode: "hidden" });
+        noDrag(sw);
+        sw.setName("PostcardsSwitch");
+        var sx = 1;
+        SEGS.forEach(function (s, i) {
+          var on = (s.key === "mine") === mine;
+          var seg = new lively.morphic.Box(lively.rect(sx, 1, segW[i], SWITCH_H - 2));
+          seg.applyStyle({ fill: on ? PINK_SOFT : PAGE_FILL, borderRadius: (SWITCH_H - 2) / 2, borderWidth: 0, handStyle: on ? "default" : "pointer" });
+          noDrag(seg);
+          seg.setName("PostcardsSwitch_" + s.key);
+          seg.addMorph(label(lively.rect(0, 1, segW[i], 20), s.text, { px: 12, bold: true, color: on ? PINK : MUTED, align: "center" }));
+          // the part shown is kept on this page and drawn again at once; the segment that is shown does nothing
+          if (!on) seg.onMouseUp = function (evt) { evt.stop(); self._postcardsView = s.key; self._scheduleRender(); return true; };
+          sw.addMorph(seg);
+          sx += segW[i];
+        });
+        card.addMorph(sw);
+        yy += sameRow ? 28 : 24 + SWITCH_H + 10;
+
         var tray = new lively.morphic.Box(lively.rect(P, yy, inner, 140));
         tray.applyStyle({ fill: PAGE_FILL, borderRadius: 12, borderWidth: 1, borderColor: CARD_BORDER, clipMode: "hidden" });
         noDrag(tray);
         tray.setName("PostcardsGallery");
         card.addMorph(tray);
-        var ty = 18, TW = inner - 32;
-        ty = centredWords(tray, "You show no postcards here yet", 14, true, INK, 16, ty, TW, 20) + 4;
-        ty = centredWords(tray, "Showing your cards here comes later. Until then you can make one in the Studio.", 12, false, MUTED, 16, ty, TW, 18) + 14;
-        var OPEN_W = 128;
-        var open = pill(Math.round((inner - OPEN_W) / 2), ty, "Open the Studio", { w: OPEN_W, h: 30, onClick: function () { self._openPostcardsPage("studio"); } });
-        open.setName("PostcardsOpenStudio");
-        tray.addMorph(open);
-        ty += 30 + 18;
+        var ty = mine ? this._galleryMine(tray, inner) : this._galleryStamps(tray, inner, art, held, total);
         tray.setExtent(lively.pt(inner, ty));
 
         var h = yy + ty + P;
         card.setExtent(lively.pt(w, h));
         return y + h;
+      },
+
+      // The stamps part of the Gallery: the first nine of the album, the ones the person has first (in the album's order) and then the rest, faded, each a drawing of PostcardArt's
+      // put into a morph of its own (the page that holds the album draws the same ones), and under them a link to the whole album. The tray has the height it will have when the
+      // drawings are there, so the card does not jump when they arrive; until then it is empty. `held` is null when the shell has not said, and then every stamp is faded.
+      // Returns the tray's height.
+      _galleryStamps: function (tray, inner, art, held, total) {
+        var self = this, PAD = GALLERY_PAD, avail = inner - PAD * 2;
+        var gapX = STAMP_GAP_X, gapY = STAMP_GAP_Y;
+        var sw = Math.floor((avail - gapX * (GALLERY_COLS - 1)) / GALLERY_COLS);
+        if (sw < 72) { gapX = 10; gapY = 10; sw = Math.floor((avail - gapX * (GALLERY_COLS - 1)) / GALLERY_COLS); }       // a narrow card: the same nine, closer together
+        sw = Math.max(40, Math.min(STAMP_W, sw));
+        var sh = Math.round(sw * 5 / 4), gx = Math.round((inner - (sw * GALLERY_COLS + gapX * (GALLERY_COLS - 1))) / 2), ty = PAD;
+        if (art) {
+          art.ensureStyle();       // the stamp's own rules; a stamp does not add them itself
+          var has = held || [];
+          var got = function (s) { return has.indexOf(s.id) >= 0; };
+          art.STAMPS.filter(got).concat(art.STAMPS.filter(function (s) { return !got(s); })).slice(0, GALLERY_COLS * GALLERY_ROWS).forEach(function (s, i) {
+            var tile = new lively.morphic.Box(lively.rect(gx + (i % GALLERY_COLS) * (sw + gapX), ty + Math.floor(i / GALLERY_COLS) * (sh + gapY), sw, sh));
+            tile.applyStyle({ fill: null, borderWidth: 0 });
+            noDrag(tile);
+            tile.setName("PostcardsStamp_" + s.id);
+            var n = art.stamp(s.id, { small: true, got: got(s) });
+            n.style.width = sw + "px";
+            n.setAttribute("title", s.name + (held && !got(s) ? ", not collected" : ""));
+            tile.renderContext().shapeNode.appendChild(n);      // as the postcards page's own morph holds its page
+            tray.addMorph(tile);
+          });
+        }
+        ty += GALLERY_ROWS * sh + (GALLERY_ROWS - 1) * gapY + 14;
+        if (art) {
+          var text = "See all " + total + " in Stamps \u203A", lw = Math.ceil(textW(text, 12, true)) + 16;
+          var link = new lively.morphic.Box(lively.rect(Math.round((inner - lw) / 2), ty, lw, 20));
+          link.applyStyle({ fill: null, borderWidth: 0, handStyle: "pointer" });
+          noDrag(link);
+          link.setName("PostcardsSeeAll");
+          link.addMorph(label(lively.rect(0, 0, lw, 20), text, { px: 12, bold: true, color: PINK, align: "center" }));
+          link.onMouseUp = function (evt) { evt.stop(); self._openPostcardsPage("stamps"); return true; };
+          tray.addMorph(link);
+        }
+        return ty + 20 + PAD;
+      },
+
+      // The other part: the postcards a person has chosen to list here. They are only ever the person's own, and nothing can list one yet, so it says so and leads to the Studio.
+      // Returns the tray's height.
+      _galleryMine: function (tray, inner) {
+        var self = this, ty = 18, TW = inner - 32;
+        ty = centredWords(tray, "You list no postcards here yet", 14, true, INK, 16, ty, TW, 20) + 4;
+        ty = centredWords(tray, "Only postcards you choose to list show here, and only yours. Make one in the Studio.", 12, false, MUTED, 16, ty, TW, 18) + 14;
+        var OPEN_W = 128;
+        var open = pill(Math.round((inner - OPEN_W) / 2), ty, "Open the Studio", { w: OPEN_W, h: 30, onClick: function () { self._openPostcardsPage("studio"); } });
+        open.setName("PostcardsOpenStudio");
+        tray.addMorph(open);
+        return ty + 30 + 18;
       },
 
       // Goes to the page where postcards are made: a world of its own. A second press while the move is on does nothing; a move that

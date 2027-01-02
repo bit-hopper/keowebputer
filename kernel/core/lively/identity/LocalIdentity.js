@@ -429,12 +429,14 @@ module("lively.identity.LocalIdentity")
       // ─── the postcard Studio: the card being made, kept sealed on this device (shell/keo-studio.js). Nothing is sent from here. ───────
       //   studioOpen()            -> { draft, stamps, limits, pictures, note }   the card or null, the ids of the stamps the person has, what a card is held to, their own
       //                              photos and stickers ({ id, role, tray, mime, w, h, bytes }), and a sentence when something kept could not be read
+      //   studioStamps()          -> { stamps }   only the ids of the stamps the person has (the homestar's Gallery draws them): none of the card, photos or stickers
       //   studioSave(draft)       -> true   the whole card as it is now; null forgets it
       //   studioAdd(role, bytes)  -> { id, role, tray, mime, w, h }   role: "photo" or "sticker"; the shell checks that it is a picture and nothing besides
       //   studioRemove(id)        -> whether the card still holds the picture (it then stays until it is taken off the card)
       //   studioHere(view)        where a refresh comes back to; only the postcards page may say it
       //   postcardsGo(view)       moves to the postcards page ("studio" or "stamps"), a world of its own like the wiki's index
       studioOpen: function studioOpen(thenDo) { this._run("studio.open", {}, 30000, thenDo); },
+      studioStamps: function studioStamps(thenDo) { this._run("studio.stamps", {}, 30000, thenDo); },
       studioSave: function studioSave(draft, thenDo) { this._run("studio.save", { draft: draft }, 30000, thenDo); },
       studioAdd: function studioAdd(role, bytes, thenDo) { this._run("studio.add", { role: role, bytes: bytes }, 30000, thenDo); },
       studioRemove: function studioRemove(id, thenDo) { this._run("studio.remove", { id: id }, 30000, thenDo); },
