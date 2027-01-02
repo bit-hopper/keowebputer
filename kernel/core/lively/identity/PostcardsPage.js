@@ -2,7 +2,8 @@
  * lively.identity.PostcardsPage
  *
  * A person's postcards, kept on this device: a page that fills its world, as the wiki's index fills its own. Two parts so far, the Studio, where a card is made (PostcardStudio.js), and
- * Stamps, the album of the stamps keo issues and which of them the person has.
+ * Stamps, the album of the stamps keo issues and which of them the person has. The way in is the Postcards card of the homestar (Homestar.js); at the head of the page the emblem and the
+ * word "Postcards" lead back to the homestar, and the row of Mailbox, Map, Stamps and Studio is the card's own (Mailbox and Map are drawn grey: they are not built), with "+ Postcard" at the right.
  *
  * The page owns what is being made and keeps it: the card (`draft`), the person's own photos and stickers (`pictures`), the stamps they have and the limits a card is held to. All of it
  * comes from the shell's sealed store (shell/keo-studio.js, over studio.* in LocalIdentity), and every change goes back there a moment after it was made. There is no Save button, so when
@@ -19,7 +20,7 @@ module("lively.identity.PostcardsPage")
   .toRun(function () {
 
     var art = lively.identity.postcardArt, el = art.el, icon = art.icon;
-    var VIEWS = [{ id: "studio", name: "Studio" }, { id: "stamps", name: "Stamps" }];
+    var VIEWS = [{ id: "mailbox", name: "Mailbox", soon: true }, { id: "map", name: "Map", soon: true }, { id: "stamps", name: "Stamps" }, { id: "studio", name: "Studio" }];
     var KEEP_AFTER = 400, AGAIN_AFTER = 5000;          // ms: from the last change to keeping it, and from a failure to the next try
 
     function ensureStyle() {
@@ -32,8 +33,11 @@ module("lively.identity.PostcardsPage")
         ".kpp button:focus-visible, .kpp select:focus-visible, .kpp input[type=checkbox]:focus-visible { outline: 2px solid var(--berry); outline-offset: 2px; }",
         // the menu bar is above the page, the presence panel lies over its lower right corner
         ".kpp-in { container: kpp / inline-size; max-width: 1280px; margin: 0 auto; padding: 68px 24px 96px; } .kpp-in.stamps { max-width: 1160px; }",
-        ".kpp-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; padding: 13px 20px; border: 1px solid var(--line); border-radius: 14px; background: #fff; } .kpp-top > b { display: inline-flex; align-items: center; gap: 8px; font-size: 16px; } .kpp-top > b svg { width: 40px; height: 28px; }",
-        ".kpp-views { display: flex; gap: 8px; } .kpp-views button { padding: 6px 15px; border: 1px solid var(--berry); border-radius: 99px; background: #fff; color: var(--berryink); font-size: 13px; font-weight: 700; } .kpp-views button:hover { background: var(--soft); } .kpp-views button.on { background: var(--berry); color: #fff; }",
+        ".kpp-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; padding: 13px 20px; border: 1px solid var(--line); border-radius: 14px; background: #fff; } .kpp-top > .kpp-home { display: inline-flex; align-items: center; gap: 8px; padding: 0 6px 0 0; border: none; border-radius: 99px; background: none; color: inherit; font-size: 16px; font-weight: 700; text-align: left; } .kpp-top > .kpp-home svg { width: 40px; height: 28px; }",
+        ".kpp-views { display: flex; flex-wrap: wrap; gap: 8px; } .kpp-views button { padding: 6px 15px; border: 1px solid var(--berry); border-radius: 99px; background: #fff; color: var(--berryink); font-size: 13px; font-weight: 700; } .kpp-views button:hover { background: var(--soft); } .kpp-views button.on { background: var(--berry); color: #fff; }",
+        // an entry that is not built yet: grey, and a press does nothing
+        ".kpp-views button.soon, .kpp-views button.soon:hover { border-color: var(--line); background: #fff; color: var(--muted); cursor: default; } .kpp-views button.soon:active { transform: none; }",
+        ".kpp-new { margin-left: auto; padding: 6px 16px; font-size: 13px; }",
         ".kpp-view { padding: 22px 0; animation: kpp-in 190ms ease-out both; } @keyframes kpp-in { from { opacity: 0; translate: 0 6px; } }",
         ".kpp-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 13px; border-bottom: 1px solid var(--line); } .kpp-names { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; } .kpp-head h1 { margin: 0; font-size: 24px; line-height: 1.1; font-weight: 700; } .kpp-count { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }",
         ".kpp-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--tint); } .kpp-seg button { padding: 6px 13px; border: none; border-radius: 7px; background: none; color: var(--muted); font-size: 13px; white-space: nowrap; } .kpp-seg button:hover { color: var(--ink); } .kpp-seg button.on { background: #fff; color: var(--ink); font-weight: 700; box-shadow: 0 1px 2px rgba(23,23,27,.1); }",
@@ -225,13 +229,28 @@ module("lively.identity.PostcardsPage")
         var self = this, root = this.root;
         ensureStyle();
         this.inside = root.appendChild(el("div", "kpp-in"));
-        var top = this.inside.appendChild(el("header", "kpp-top")), name = top.appendChild(el("b"));
-        name.appendChild(art.wave()); name.appendChild(el("span", null, "Postcards"));
+        var top = this.inside.appendChild(el("header", "kpp-top")), home = top.appendChild(el("button", "kpp-home", null, { "data-k": "home", "aria-label": "Postcards, back to your homestar", title: "Back to your homestar" }));
+        home.appendChild(art.wave()); home.appendChild(el("span", null, "Postcards"));
+        home.addEventListener("click", function () { self.leave(); });
         this.tabs = art.tabs(VIEWS, { cls: "kpp-views", label: "Postcards", pick: function (id) { self.show(id); } });
         top.appendChild(this.tabs.node);
         this.tabs.set(this.view);
+        // the card that is being made, at its first tab
+        top.appendChild(el("button", "kpp-pill kpp-new", "+ Postcard", { "data-k": "plus" })).addEventListener("click", function () { self.show("studio", "collage"); });
         this.body = this.inside.appendChild(el("div", "kpp-view"));
         this.body.appendChild(el("p", "kpp-wait", "Opening your postcards …"));
+      },
+
+      // Back to the homestar: a world of its own. What was changed in the last moments is kept first (the shell waits for it, keo-boot.js), and a move that cannot be made stops here and says why.
+      // A second press while the move is on does nothing.
+      leave: function () {
+        var local = lively.identity.localIdentity, self = this;
+        if (this.leaving) return;
+        this.leaving = true;
+        local.go("homestar", undefined, function (err) {
+          self.leaving = false;
+          if (err) $world.setStatusMessage(err.message || String(err), Color.red, 5);
+        });
       },
 
       // Asks the shell for what this identity has here, then draws

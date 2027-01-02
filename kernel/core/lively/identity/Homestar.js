@@ -11,7 +11,8 @@
  * Everything is rebuilt from current state by _render(), which runs on load,
  * whenever a fetch lands, and (debounced) on window resize.
  *
- * So far: identity header, an orbit panel, the postcard reel (PostcardReel.js),
+ * So far: identity header, an orbit panel, the postcard reel (PostcardReel.js;
+ * for a local identity, the card that leads to the page where postcards are made),
  * a worlds panel and a map of the located postcards (HomestarMap.js), each with
  * its empty state. Audience control and the
  * remaining widgets are separate steps (homestar.md §8).
@@ -58,6 +59,23 @@ module("lively.identity.Homestar")
     var TEXT_X = PAD + AVATAR + 20;   // hero text column, right of the avatar
     var BIO_LINE_H = 21, BIO_MAX_LINES = 3;
     var TRANSIT_REFRESH_MS = 60 * 1000;   // matches how long the transit proxy keeps an answer
+
+    // The Postcards card of a local identity (_buildPostcardsCard): its inner margin, and its entries in the order they are drawn.
+    // `view` is what the postcards page calls the part, or null for one that is not built (Mailbox, Map).
+    var POSTCARDS_PAD = 20;
+    var POSTCARDS_ENTRIES = [
+      { name: "Mailbox", view: null }, { name: "Map", view: null },
+      { name: "Stamps", view: "stamps" }, { name: "Studio", view: "studio" },
+    ];
+
+    // Centred words that wrap to width `w`, added to `parent` at (x, y). The lines are counted from the text's estimated width (HomestarUI.textW,
+    // which is a little more than the real one), so a line too many shows as air and never as a clipped word. Returns the y below the last line.
+    function centredWords(parent, text, px, bold, color, x, y, w, lineH) {
+      var lines = Math.max(1, Math.ceil(textW(text, px, bold) / w));
+      // the label's own inset takes 4 px off each side of its rectangle, so the rectangle is that much wider and starts that much earlier
+      parent.addMorph(label(lively.rect(x - 4, y, w + 8, lines * lineH + 4), text, { px: px, bold: bold, color: color, align: "center", wrap: true }));
+      return y + lines * lineH;
+    }
 
     var SIGNS  = ["Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo",
                   "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces"];
@@ -897,9 +915,13 @@ module("lively.identity.Homestar")
     },
 
     "postcards", {
+      // A local identity's card leads to the page where postcards are made and kept on this device (PostcardsPage.js): the way in is from
+      // here, not from the menu bar. It holds no state of its own and is drawn afresh by every _render(). A page served by a host keeps the
+      // reel of the postcards it shows (below).
       // The reel is one long-lived object with its own morphs (so a resize does
       // not restart the card); this only positions it.
       _buildPostcards: function (x, y, w) {
+        if (this._isLocalId()) return this._buildPostcardsCard(x, y, w);
         if (!this._reel) {
           var self = this;
           this._reel = new lively.identity.PostcardReel({
@@ -913,6 +935,89 @@ module("lively.identity.Homestar")
           });
         }
         return this._reel.attach(x, y, w);
+      },
+
+      // The card of a local identity: the emblem and "Postcards" with a line
+      // under them and "+ Postcard" at the right; the four entries in a row that wraps; under a line the Gallery, which has nothing in it yet.
+      // Mailbox and Map are not built: they are drawn grey, say so in their tooltip, and a press does nothing. Returns the y below the card.
+      _buildPostcardsCard: function (x, y, w) {
+        var self = this, P = POSTCARDS_PAD, inner = w - P * 2;
+        var card = panel(lively.rect(x, y, w, 300));
+        card.setName("HomestarPostcards");
+        this._add(card);
+
+        var mark = new lively.morphic.Image(lively.rect(P - 2, 22, 48, 30), UI.emblemUrl());      // 64 : 40, as the drawing is
+        mark.applyStyle({ fill: null, borderWidth: 0 });
+        noDrag(mark);
+        mark.eventsAreIgnored = true;
+        card.addMorph(mark);
+        // each label's rectangle is as wide as its words need (the label's own inset is 4 px on each side), so no two rectangles of the card lie over each other
+        card.addMorph(label(lively.rect(76, 16, textW("Postcards", 17, true) + 8, 24), "Postcards", { px: 17, bold: true }));
+        card.addMorph(label(lively.rect(76, 40, textW("Shared by you", 12, false) + 8, 20), "Shared by you", { px: 12, color: MUTED }));
+
+        // At the right of the name when there is room for both; in a very narrow window under it, and everything below moves down with it
+        var NEW_W = 112, beside = w >= 76 + 120 + NEW_W + P + 8;
+        var newBtn = pill(beside ? w - P - NEW_W : P, beside ? 18 : 68, "+ Postcard", { primary: true, w: NEW_W, onClick: function () { self._openPostcardsPage("studio"); } });
+        newBtn.setName("PostcardsNew");
+        card.addMorph(newBtn);
+
+        var ENTRY_H = 28, ENTRY_GAP = 8, rx = P, ry = beside ? 76 : 112;
+        POSTCARDS_ENTRIES.forEach(function (e) {
+          var pw = textW(e.name, 12, true) + 28;
+          if (rx > P && rx + pw > P + inner) { rx = P; ry += ENTRY_H + ENTRY_GAP; }        // the row wraps
+          var opts = { w: pw, h: ENTRY_H };
+          if (e.view) opts.onClick = function () { self._openPostcardsPage(e.view); };
+          else opts.disabled = true;
+          var p = pill(rx, ry, e.name, opts);
+          p.setName("PostcardsEntry" + e.name);
+          if (!e.view) p.setToolTip(e.name + " (coming soon)");      // not `p.toolTip = ...`: that sets a property nothing draws; this puts a title on the node
+          card.addMorph(p);
+          rx += pw + ENTRY_GAP;
+        });
+
+        var yy = ry + ENTRY_H + 14;
+        var rule = new lively.morphic.Box(lively.rect(P, yy, inner, 1));
+        rule.applyStyle({ fill: CARD_BORDER, borderWidth: 0 });
+        noDrag(rule);
+        rule.eventsAreIgnored = true;
+        card.addMorph(rule);
+        yy += 12;
+        card.addMorph(label(lively.rect(P - 4, yy, textW("Gallery", 12, true) + 8, 20), "Gallery", { px: 12, bold: true }));
+        card.addMorph(label(lively.rect(P - 4 + textW("Gallery", 12, true) + 8, yy, textW("0 cards", 12, false) + 8, 20), "0 cards", { px: 12, color: MUTED }));
+        yy += 28;
+
+        // Nothing is shown here yet: the cards a person chooses to show will be drawn in this tray
+        var tray = new lively.morphic.Box(lively.rect(P, yy, inner, 140));
+        tray.applyStyle({ fill: PAGE_FILL, borderRadius: 12, borderWidth: 1, borderColor: CARD_BORDER, clipMode: "hidden" });
+        noDrag(tray);
+        tray.setName("PostcardsGallery");
+        card.addMorph(tray);
+        var ty = 18, TW = inner - 32;
+        ty = centredWords(tray, "You show no postcards here yet", 14, true, INK, 16, ty, TW, 20) + 4;
+        ty = centredWords(tray, "Showing your cards here comes later. Until then you can make one in the Studio.", 12, false, MUTED, 16, ty, TW, 18) + 14;
+        var OPEN_W = 128;
+        var open = pill(Math.round((inner - OPEN_W) / 2), ty, "Open the Studio", { w: OPEN_W, h: 30, onClick: function () { self._openPostcardsPage("studio"); } });
+        open.setName("PostcardsOpenStudio");
+        tray.addMorph(open);
+        ty += 30 + 18;
+        tray.setExtent(lively.pt(inner, ty));
+
+        var h = yy + ty + P;
+        card.setExtent(lively.pt(w, h));
+        return y + h;
+      },
+
+      // Goes to the page where postcards are made: a world of its own. A second press while the move is on does nothing; a move that
+      // cannot be made says why in the status line (what was typed on the page being left is saved first, as the shell waits for it).
+      _openPostcardsPage: function (view) {
+        var self = this, li = lively.identity.localIdentity;
+        if (this._goingToPostcards) return;
+        if (!li || !li.postcardsGo) return void $world.setStatusMessage("The postcards page can't be opened here.", Color.red, 5);
+        this._goingToPostcards = true;
+        li.postcardsGo(view, function (err) {
+          self._goingToPostcards = false;
+          if (err) $world.setStatusMessage(err.message || String(err), Color.red, 5);
+        });
       },
     },
 

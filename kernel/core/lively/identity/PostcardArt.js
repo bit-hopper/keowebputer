@@ -96,21 +96,27 @@ module("lively.identity.PostcardArt")
     }
     // a Material Symbols Rounded glyph, `px` tall
     function icon(name, px) { var n = el("span", "kpc-ms", name, { "aria-hidden": "true" }); n.style.fontSize = (px || 16) + "px"; return n; }
-    // A row of tabs. items: [{ id, name }]; opts: { cls, label, pick(id) }. -> { node, set(id): marks the one that is open }. The arrow keys go along the row.
+    // A row of tabs. items: [{ id, name, soon }]; opts: { cls, label, pick(id) }. -> { node, set(id): marks the one that is open }. The arrow keys go along the row.
+    // An item that is `soon` is not built yet: it is drawn (its button has the class "soon" and says so in its tooltip), but it is never the open one, a press on it does nothing, and the
+    // arrow keys pass it over.
     function tabs(items, opts) {
       var row = el("div", opts.cls, null, { role: "tablist", "aria-label": opts.label });
       items.forEach(function (it) {
-        var b = el("button", null, it.name, { role: "tab", "data-tab": it.id });
-        b.addEventListener("click", function () { opts.pick(it.id); });
+        var b = el("button", it.soon ? "soon" : null, it.name, { role: "tab", "data-tab": it.id, "aria-disabled": it.soon ? "true" : null, title: it.soon ? it.name + " (coming soon)" : null });
+        if (!it.soon) b.addEventListener("click", function () { opts.pick(it.id); });
         row.appendChild(b);
       });
       row.addEventListener("keydown", function (e) {
-        var by = { ArrowLeft: -1, ArrowRight: 1 }[e.key], all = row.children;
+        var by = { ArrowLeft: -1, ArrowRight: 1 }[e.key], all = row.children, at = Array.prototype.indexOf.call(all, document.activeElement);
         if (!by) return;
         e.preventDefault();
-        var to = all[(Array.prototype.indexOf.call(all, document.activeElement) + by + all.length) % all.length];
-        to.focus({ preventScroll: true });
-        to.click();
+        for (var n = 1; n <= all.length; n++) {
+          var to = all[(((at + by * n) % all.length) + all.length) % all.length];
+          if (to.classList.contains("soon")) continue;
+          to.focus({ preventScroll: true });
+          to.click();
+          return;
+        }
       });
       return { node: row, set: function (id) {
         Array.prototype.forEach.call(row.children, function (b) { var on = b.getAttribute("data-tab") === id; b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1; });

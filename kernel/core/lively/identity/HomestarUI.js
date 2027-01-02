@@ -17,6 +17,10 @@ module("lively.identity.HomestarUI")
     var INK = Color.rgb(42, 36, 56);
     var MUTED = Color.rgb(122, 115, 144);
 
+    // The postmark emblem of the Postcards card (the star in its rings, and three waves): the same drawing as the page where postcards are made shows at its head (PostcardArt.js, WAVE). It is a copy,
+    // because loading that file (stamps and stickers as well) for one small drawing would weigh on every homestar; tests/keo-postcardart-test.js checks that the two are the same text.
+    var EMBLEM = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 40" fill="none"><circle cx="20" cy="20" r="16.5" stroke="#CC0057" stroke-width="1.5"/><circle cx="20" cy="20" r="12" stroke="#CC0057" stroke-width="0.9" stroke-opacity="0.6"/><path d="M20 11.5L21.9 16.5L27 17.1L23 20.4L24.2 25.5L20 22.6L15.8 25.5L17 20.4L13 17.1L18.1 16.5L20 11.5Z" stroke="#CC0057" stroke-width="1.25" stroke-linejoin="round" fill="#FDEBF3"/><circle cx="20" cy="20" r="1.4" fill="#CC0057"/><circle cx="11.5" cy="14" r="0.9" fill="#CC0057"/><circle cx="28.5" cy="26.5" r="0.9" fill="#CC0057"/><path d="M39 12.5C43 9.5 47 15.5 51 12.5C54.5 9.8 58 12.8 61 12" stroke="#CC0057" stroke-width="1.5" stroke-linecap="round"/><path d="M40 20C44 17 48 23 52 20C55.5 17.3 59 20.3 62 19.5" stroke="#CC0057" stroke-width="1.5" stroke-linecap="round"/><path d="M39 27.5C43 24.5 47 30.5 51 27.5C54.5 24.8 58 27.8 61 27" stroke="#CC0057" stroke-width="1.5" stroke-linecap="round"/></svg>';
+
     // The three signs are drawn as the page a host publishes draws them (keo-server lib/page.js,
     // `.chip.sign`): a light grey pill with a hairline, the Sun, Moon or Rising mark in the page
     // pink, and the sign itself in bold in the colour of its element. The signs run fire, earth,
@@ -79,6 +83,8 @@ module("lively.identity.HomestarUI")
       PINK: PINK,
       PINK_SOFT: PINK_SOFT,
       PAGE_FILL: Color.rgb(250, 248, 252),
+      // The emblem as an address an Image morph can show (64 x 40 units: draw it 1.6 times as wide as it is high).
+      emblemUrl: function () { return "data:image/svg+xml;utf8," + encodeURIComponent(EMBLEM); },
       CARD_BORDER: CARD_BORDER,
       INK: INK,
       MUTED: MUTED,
