@@ -97,6 +97,7 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
   c = await still();
 
   phase('C presses');
+  t.dialogs.length = 0;      // the browser's own questions are recorded by the rig; none may come from these moves
   await pressMorph(page, w, 'PostcardsEntryMailbox'); await sleep(1500);
   check('a press on Mailbox does nothing: the same world, still the homestar', (await kind()) === 'homestar' && worldOf(page) === w && !!(await look()));
   await pressMorph(page, w, 'PostcardsEntryMap'); await sleep(1500);
@@ -126,6 +127,9 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
   w = await reach('a press on "Open the Studio"', 'postcards');
   check('"Open the Studio" in the empty Gallery opens the Studio', await w.evaluate(() => (document.querySelector('.kps h1') || {}).textContent) === 'Studio');
   check('the menu bar names the page', await until(() => w.evaluate(() => { const e = $world.get(/^MenuBar/).submorphs.find((m) => m.name === 'WorldNameMenuBarEntry'); return e.textString === 'Postcards'; })));
+  // Every one of these moves was made by a real press, after which the browser asks "Leave site?" unless the world lifted its exit warning for the call
+  check('none of these moves (the four buttons, and the emblem on the way back each time) raised the browser\'s leave-site question', t.dialogs.length === 0, t.dialogs);
+  check('the runtime\'s exit warning is on in the world that was reached (a reload by the person still asks)', await w.evaluate(() => lively.Config.askBeforeQuit === true));
 
   phase('D on the page');
   const views = () => w.evaluate(() => Array.from(document.querySelectorAll('.kpp-views button')).map((b) => ({ id: b.getAttribute('data-tab'), soon: b.classList.contains('soon'), off: b.getAttribute('aria-disabled'), on: b.classList.contains('on'), tip: b.title, colour: getComputedStyle(b).color, text: b.textContent })));
@@ -214,4 +218,21 @@ start(args, { viewport: { width: 1360, height: 1000 } }, async (page, t) => {
 
   check('nothing was asked for outside the package', t.asked.length === 0, t.asked);
   check('no error on the page', t.errors.length === 0, t.errors);
+
+  // Only the moves between the homestar and the postcards page lift the warning (world/keo-bridge.js): any other move keeps it, whichever page it starts from.
+  // Each step first clicks in the world it is in (the browser asks "Leave site?" only of a page the person has clicked in).
+  phase('G other moves keep the warning');
+  const keeps = async (what, to, at) => {
+    if (at) await page.mouse.click(at[0], at[1]); else await pressMorph(page, w, 'PostcardsEntryMailbox');      // the press on a grey entry does nothing
+    t.dialogs.length = 0;
+    await w.evaluate((k) => { const li = lively.identity.localIdentity; if (k === 'postcards') li.postcardsGo('studio'); else li.go(k); }, to);
+    await until(() => t.dialogs.length > 0, 8000);
+    check(what + ' still raises the browser\'s leave-site question', t.dialogs.indexOf('beforeunload') >= 0, t.dialogs);
+    w = await world(page, to); await sleep(1500);
+  };
+  w = worldOf(page);
+  await keeps('a move from the homestar to a blank world', 'blank', null);
+  await keeps('a move from a blank world to the postcards page', 'postcards', [700, 500]);
+  await keeps('a move from the postcards page to a blank world', 'blank', [20, 500]);
+  await keeps('a move home from a blank world', 'homestar', [700, 500]);
 });

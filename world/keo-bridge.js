@@ -49,14 +49,22 @@
   var nextId = 1, pending = {};
 
   // Calls that END by replacing this world frame or reloading the whole page: signing out, removing the identity that is signed in,
-  // and the sign-in landing ('enter'). The runtime's exit warning (Config.askBeforeQuit, which makes the browser ask "Leave site?")
+  // the sign-in landing ('enter') and the moves between the homestar and the postcards page. The runtime's exit warning (Config.askBeforeQuit, which makes the browser ask "Leave site?")
   // would stop each of them on a prompt the person did not cause. It is lifted only around such a call and put back two seconds
   // after the call settles (a reload or a new world frame ends this page before then, so the new page starts with it on). Closing
   // the tab, a reload by the person and every other move between pages keep the warning, and so does everything else the runtime
   // does with it: the kernel switches it off the same way before its own redirects. While a removal waits for the person's
   // confirmation the warning is lifted too: the world cannot tell whether it is the signed-in identity being removed.
   function leavesPage(op, args) {
-    return op === 'session.signOut' || op === 'identity.remove' || (op === 'world.go' && !!args && args.kind === 'enter');
+    return op === 'session.signOut' || op === 'identity.remove' || (op === 'world.go' && !!args && (args.kind === 'enter' || betweenHomestarAndPostcards(args)));
+  }
+  // The buttons of the homestar's Postcards card take the person to the postcards page, and the emblem on that page brings them back: a move
+  // the person asked for, from a page that holds nothing the warning could save (the postcards page keeps what is typed, see beforeLeave below).
+  // Only these two moves, judged by the page this world is now: a move home from a blank world with unsaved edits, or to a wiki page or a
+  // lounge, keeps the warning.
+  function betweenHomestarAndPostcards(args) {
+    var here = window.keo && window.keo.init && window.keo.init.startup && window.keo.init.startup.kind;
+    return (args.kind === 'postcards' && (here === 'homestar' || here === 'postcards')) || (args.kind === 'homestar' && here === 'postcards');
   }
   // The calls after which this world is no longer there: another page replaces the world frame, and signing out or removing an identity
   // reloads the page. (leavesPage above is narrower: only the ones that must not raise the browser's own warning.)
