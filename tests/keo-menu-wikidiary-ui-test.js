@@ -85,8 +85,8 @@ async function partRect(page, frame, name) {
     const sub = await identityItems(frame);
     const at = items.indexOf('My files');
     check('signed in: Wiki and Diary are in the top level, right after My files, in that order', at >= 0 && items[at + 1] === 'Wiki' && items[at + 2] === 'Diary', items);
-    check('and the entries after them: Postcards, then Messages', items[at + 3] === 'Postcards' && items[at + 4] === 'Messages', items);
-    check('neither is in the Identity submenu', Array.isArray(sub) && sub.indexOf('Wiki') < 0 && sub.indexOf('Diary') < 0 && sub.indexOf('My profile ...') >= 0, sub);
+    check('and the entry after them is Messages: postcards are reached from the homestar\'s card, so there is no Postcards entry', items[at + 3] === 'Messages' && items.indexOf('Postcards') < 0, items);
+    check('neither is in the Identity submenu, and nor is Postcards', Array.isArray(sub) && sub.indexOf('Wiki') < 0 && sub.indexOf('Diary') < 0 && sub.indexOf('Postcards') < 0 && sub.indexOf('My profile ...') >= 0, sub);
 
     phase = '3 Diary';
     // The shell's list of worlds is answered 1.5 s late (only delayed and counted), so the window's first list arrives after the form is drawn.

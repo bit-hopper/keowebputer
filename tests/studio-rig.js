@@ -1,4 +1,4 @@
-// What the two browser tests of the postcards page share (keo-studio-wire-test.js, keo-studio-ui-test.js): a browser with the package loaded and a virtual authenticator, an identity, the
+// What the browser tests of the postcards page share (keo-studio-wire-test.js, keo-studio-ui-test.js, keo-homestar-postcards-ui-test.js): a browser with the package loaded and a virtual authenticator, an identity, the
 // page itself, and pictures made here. Nothing in it is a check of its own.
 // Headed unless KEO_HEADLESS=1 (the mode is printed first). A headless pass is not a headed pass.
 const fs = require('fs'), path = require('path'), zlib = require('zlib');
@@ -33,6 +33,23 @@ const call = (frame, op, args) => frame.evaluate(([o, a]) => window.keo.call(o, 
 // A move to another world ends the frame that asked, so its answer may never come
 const go = async (page, frame, args, kind) => { await frame.evaluate((a) => { window.keo.call('world.go', a, 60000).catch(() => {}); }, args).catch(() => {}); await sleep(300); return world(page, kind || args.kind); };
 
+// Where a morph of the world is on the browser window, in points, for a real mouse: the middle of the morph named `name` and the rectangle. The world frame lies inside the shell's page, so its
+// own coordinates are moved by the frame's place. A morph is built again whenever the homestar is drawn again (a resize, an answer), so the place is read until two readings a moment apart are
+// the same, and null is given when there is no such morph.
+async function pointOf(frame, name) {
+  const read = () => frame.evaluate((n) => { const m = window.$world && $world.get(n); if (!m) return null; const b = m.renderContext().shapeNode.getBoundingClientRect(); return [b.x, b.y, b.width, b.height]; }, name).catch(() => null);
+  let a = null;
+  for (let i = 0; i < 40; i++) { const b = await read(); if (b && a && b.every((v, k) => Math.abs(v - a[k]) < 0.5)) { const off = await (await frame.frameElement()).boundingBox(); return { x: off.x + b[0] + b[2] / 2, y: off.y + b[1] + b[3] / 2, rect: [off.x + b[0], off.y + b[1], b[2], b[3]] }; } a = b; await sleep(250); }
+  return null;
+}
+// A real press and release at the middle of a morph of the world
+async function pressMorph(page, frame, name) {
+  const p = await pointOf(frame, name);
+  if (!p) throw new Error('no morph named ' + name + ' held still');
+  await page.mouse.move(p.x, p.y); await page.mouse.down(); await page.mouse.up();
+  return p;
+}
+
 // run(page, tools): what a test does. tools: { ctx, outside(): what was asked for outside the package, errors }
 async function start({ REPO, EXT, WORK }, opts, run) {
   const { chromium } = require(path.join(REPO, 'node_modules', 'playwright-core')), headless = !!process.env.KEO_HEADLESS;
@@ -60,4 +77,4 @@ async function start({ REPO, EXT, WORK }, opts, run) {
   console.log((state.failed ? 'FAILED: ' + state.failed + ', passed ' : 'ALL PASSED: ') + state.passed);
   process.exit(state.failed ? 1 : 0);
 }
-module.exports = { ID, sleep, until, check, note, png, world, worldOf, call, go, start, phase: (p) => { state.phase = p; } };
+module.exports = { ID, sleep, until, check, note, png, world, worldOf, call, go, start, pointOf, pressMorph, phase: (p) => { state.phase = p; } };

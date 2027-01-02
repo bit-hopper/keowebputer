@@ -28,6 +28,13 @@ ok('a paper brings a border and an ink that exist', A.THEMES.every((t) => C.FRAM
 const drawings = A.STICKERS.concat(A.STAMPS, A.LAYOUTS);
 ok('the drawings are only drawings: no script, handler, link or address', drawings.every((d) => /^<svg [\s\S]*<\/svg>$/.test(d.svg) && !/<(script|foreignObject|image|use|a|style)\b|\son\w+=|href|url\(|@import/i.test(d.svg)), drawings.filter((d) => /href|url\(/.test(d.svg)).map((d) => d.id));
 
+// the homestar's Postcards card shows the emblem at the head of the page; it holds its own copy of the drawing (a loaded copy of PostcardArt for one small picture would weigh on every homestar), so the two must stay one text
+{
+  const text = (f, name) => { const m = fs.readFileSync(path.join(KERNEL, 'core', 'lively', 'identity', f), 'utf8').match(new RegExp('var ' + name + " = '(<svg[^']*</svg>)';")); return m && m[1]; };
+  const page = text('PostcardArt.js', 'WAVE'), card = text('HomestarUI.js', 'EMBLEM');
+  ok('the emblem on the homestar\'s card is the same drawing as the one at the head of the postcards page', !!page && page.length > 300 && page === card, [page && page.length, card && card.length]);
+}
+
 // ---- what the Studio makes, the store keeps and the format takes -----------------------------------------------------------------------------------------
 const clean = (d) => { try { return S.cleanDraft(JSON.parse(JSON.stringify(d))); } catch (e) { return e.message; } };
 const flat = (v) => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((n) => [n, x[n]])) : x);

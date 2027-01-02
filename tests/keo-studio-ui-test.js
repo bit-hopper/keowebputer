@@ -1,6 +1,6 @@
 // THE STUDIO AND THE STAMP ALBUM AS A PERSON USES THEM (kernel lively.identity.PostcardsPage, PostcardStudio, PostcardArt) over the shell's sealed store: a real mouse, real keys, the
 // browser's own file chooser, pictures made here. What is looked at:
-//   A  getting there from the identity menu; the page under the menu bar and behind the other morphs; a card nobody has made anything of;
+//   A  getting there from the Postcards card of the homestar (tests/keo-homestar-postcards-ui-test.js looks at that card itself); the page under the menu bar and behind the other morphs; a card nobody has made anything of;
 //   B  layouts, spacing, frames; a photo chosen, made smaller, free of what the camera wrote, put in the chosen frame; dragging one from the sheet into another frame; swap and cycle;
 //   C  a scrapbook: prints dragged, turned, sized, layered, their look and caption, taken off; its limits;
 //   D  stickers: pressed, dragged onto the card and about on it, with the keys, doubled, taken off; a sticker of the person's own, from a picture with a see-through edge;
@@ -12,7 +12,7 @@
 // NOT covered: a headed run, touch, a screen reader, a real phone's photo, another browser.
 // Usage: [KEO_HEADLESS=1] [KEO_PART=1|2|3] node keo-studio-ui-test.js <repo root> <package folder> <work dir>     parts: 1 = A B C, 2 = A D F, 3 = A E G H; all when none is named
 const fs = require('fs'), path = require('path');
-const args = require('./args.js')(), { check, note, until, sleep, png, world, call, go, start, phase } = require('./studio-rig.js');
+const args = require('./args.js')(), { check, note, until, sleep, png, world, call, go, start, phase, pressMorph } = require('./studio-rig.js');
 const sorted = (v) => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((n) => [n, x[n]])) : x);
 const part = (n) => !process.env.KEO_PART || Number(process.env.KEO_PART) === n;
 const near = (a, b, by) => Math.abs(a - b) <= by;
@@ -37,17 +37,16 @@ start(args, {}, async (page, t) => {
   const me = await page.evaluate(() => window.keoIdentity.create({ label: 'Maya' }));
   w = await go(page, w, { kind: 'enter' }, 'homestar');
   const entries = await until(() => w.evaluate(() => { const l = $world.get('IdentityMenuBarEntry').morphMenuItems().map((i) => i[0]); return l.indexOf('Sign out') >= 0 ? l : null; }));
-  check('the identity menu holds "Postcards", after the Diary', !!entries && entries.indexOf('Postcards') === entries.indexOf('Diary') + 1, entries);
-  await w.evaluate(() => { $world.get('IdentityMenuBarEntry').morphMenuItems().find((i) => i[0] === 'Postcards')[1](); });
-  await sleep(300);
+  check('the identity menu holds no "Postcards": the way in is the homestar\'s Postcards card', !!entries && entries.indexOf('Postcards') < 0, entries);
+  await pressMorph(page, w, 'PostcardsEntryStudio');
   w = await world(page, 'postcards');
   const first = await w.evaluate(() => {
     const P = lively.identity.PostcardsPage.current, n = document.querySelector('.kpp').getBoundingClientRect(), top = document.querySelector('.kpp-top').getBoundingClientRect(), bar = $world.get(/^MenuBar/).globalBounds();
-    return { fills: [n.x, n.y, n.width, n.height], win: [innerWidth, innerHeight], below: top.y - bar.bottom(), last: $world.submorphs.indexOf(P), head: document.querySelector('.kps h1').textContent, count: document.querySelector('.kpp-count').textContent, text: document.querySelector('.kpp').innerText };
+    return { fills: [n.x, n.y, n.width, n.height], win: [innerWidth, innerHeight], below: top.y - bar.bottom(), last: $world.submorphs.indexOf(P), head: document.querySelector('.kps h1').textContent, count: document.querySelector('.kpp-count').textContent, text: document.querySelector('.kpp').innerText, views: Array.from(document.querySelectorAll('.kpp-views button')).map((b) => [b.textContent, b.classList.contains('soon'), b.getAttribute('aria-disabled')]) };
   });
   check('it opens the Studio, over the whole window, below the menu bar and behind every other morph', first.head === 'Studio' && first.fills[0] === 0 && first.fills[1] === 0 && first.fills[2] === first.win[0] && first.fills[3] === first.win[1] && first.below > 8 && first.last === 0, first);
   check('a card nobody has made anything of: one photo, no stickers', first.count === '1 photo · 0 stickers', first.count);
-  check('and only what there is: no Mailbox, no Map', !/Mailbox|Map\b/.test(first.text));
+  check('Mailbox and Map are there, grey, and not available; Stamps and Studio are the two that are', JSON.stringify(first.views) === JSON.stringify([['Mailbox', true, 'true'], ['Map', true, 'true'], ['Stamps', false, null], ['Studio', false, null]]), first.views);
   check('the side that is turned away cannot be reached', await w.evaluate(() => document.querySelector('.kps-desk .kpc-side.back').inert && !document.querySelector('.kps-desk .kpc-side.front').inert));
   check('the menu bar names the page', await until(() => w.evaluate(() => { const e = $world.get(/^MenuBar/).submorphs.find((m) => m.name === 'WorldNameMenuBarEntry'); return e.textString === 'Postcards' && e.currentWorldDisplayName() === 'Postcards'; })));
   check('nothing was kept just because it was opened', (await kept()).draft === null);
